@@ -54,7 +54,15 @@ export async function browserApp(t) {
       }
       if (pathname.endsWith('/11/media'))
         return json({
-          data: [{ id: '25', caption: 'Hidden spring', timestamp: '2026-07-01T12:00:00Z' }],
+          data: [
+            {
+              id: '25',
+              caption: 'Hidden spring',
+              media_type: 'VIDEO',
+              thumbnail_url: 'https://mock.cdninstagram.com/thumb',
+              timestamp: '2026-07-01T12:00:00Z',
+            },
+          ],
         })
       if (pathname.endsWith('/25/comments'))
         return json({
@@ -70,6 +78,19 @@ export async function browserApp(t) {
       if (pathname.endsWith('/11/messages')) {
         seen.sends.push(JSON.parse(init.body))
         return json({ message_id: 'receipt' })
+      }
+    }
+    if (host === 'https://graph.facebook.com') {
+      if (pathname.endsWith('/oauth/access_token')) return json({ access_token: 'fb-fixture' })
+      if (pathname.endsWith('/33'))
+        return json({ id: '33', name: 'Trail Test Page', access_token: 'fb-page' })
+      if (pathname.endsWith('/33/subscribed_apps')) {
+        seen.registered.push(init.body.get('subscribed_fields'))
+        return json({ success: true })
+      }
+      if (pathname.endsWith('/33/messages')) {
+        seen.sends.push(JSON.parse(init.body))
+        return json({ message_id: 'fb-receipt' })
       }
     }
     if (host === 'https://business-api.tiktok.com') {
@@ -105,6 +126,8 @@ export async function browserApp(t) {
     const req = route.request(),
       url = new URL(req.url())
     try {
+      if (req.url() === 'https://mock.cdninstagram.com/thumb')
+        return route.fulfill({ path: 'public/mark.svg' })
       if (req.url().startsWith(origin)) {
         const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
         if (!/^(assets\/[a-zA-Z0-9_.-]+|index\.html|mark\.svg)$/.test(file))
@@ -127,7 +150,11 @@ export async function browserApp(t) {
           body: await r.text(),
         })
       }
-      if (['https://www.instagram.com', 'https://www.tiktok.com'].includes(url.origin)) {
+      if (
+        ['https://www.instagram.com', 'https://www.tiktok.com', 'https://www.facebook.com'].includes(
+          url.origin,
+        )
+      ) {
         seen.consents.push(url)
         const state = url.searchParams.get('state')
         assert.match(state, /^[a-f0-9-]{36}$/)

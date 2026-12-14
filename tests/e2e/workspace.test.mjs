@@ -46,12 +46,14 @@ test('Private workspace in Chromium', async (t) => {
   if (!(await btn('Channels').count())) return
   await click('Channels')
   const setup = async (name, appId) => {
+    await click(name)
     await click('Set up ' + name)
     const set = (key, value) => page.locator('[name=' + key + ']').fill(value)
     const tt = name === 'TikTok'
-    const verify = tt ? null : await page.getByLabel(/Verification token/).inputValue()
+    const verify = tt ? null : await page.getByLabel(/^Verification token/).inputValue()
     await set('appId', appId)
     await set('secret', secret)
+    if (name === 'Facebook') await set('pageId', '33')
     if (tt) {
       await set('clientKey', 'fixture-client')
       await set('clientSecret', 'fixture-secret')
@@ -64,7 +66,9 @@ test('Private workspace in Chromium', async (t) => {
     if (!tt) {
       const challenge = await handler(
         new Request(
-          'https://test.invalid/mychats/hooks/instagram?hub.mode=subscribe&hub.challenge=ok&hub.verify_token=' +
+          'https://test.invalid/mychats/hooks/' +
+            name.toLowerCase() +
+            '?hub.mode=subscribe&hub.challenge=ok&hub.verify_token=' +
             verify,
         ),
       )
@@ -105,6 +109,9 @@ test('Private workspace in Chromium', async (t) => {
     await setup('TikTok', '222')
     await consent('TikTok')
     await btn('Reconnect TikTok').waitFor()
+    await click('Create automation')
+    assert.equal(await field('Channel').inputValue(), 'tiktok')
+    await click('Close')
     assert.equal(seen.consents.at(-1).searchParams.get('disable_auto_auth'), '1')
     assert.deepEqual(seen.exchanges.at(-1), ['approved', origin])
     assert.deepEqual(seen.registered.at(-1), [
@@ -118,8 +125,10 @@ test('Private workspace in Chromium', async (t) => {
     await click('New automation')
     await field('Automation name').fill(name)
     await page.getByLabel(/^Channel/).selectOption(channel)
-    if (channel === 'instagram') await page.getByLabel(/^Post or Reel/).selectOption('25')
-    else
+    if (channel === 'instagram') {
+      await click('Choose Hidden spring')
+      assert.equal(await field('Post or Reel').inputValue(), '25')
+    } else
       assert.equal(
         await page
           .getByLabel(/^When someone/)
@@ -222,6 +231,51 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Old question')
     assert.equal(seen.sends.length, 3)
   })
+  await t.test('An erased contact cannot pass a draft to another conversation', async () => {
+    await click('Inbox')
+    await page.locator('.contacts button').filter({ hasText: 'guest' }).click()
+    await page.getByPlaceholder('Write a private message').fill('Draft just for this person')
+    const thread = (await (await request('workspace')).json()).threads.find(
+      (x) => x.channel === 'tiktok',
+    )
+    assert.equal((await request('erase', { id: thread.id })).status, 200)
+    await click('Refresh')
+    await visible('Select a conversation')
+    assert.equal(await btn('Send reply').count(), 0)
+    await page.locator('.contacts button').filter({ hasText: 'reader' }).first().click()
+    assert.equal(await page.getByPlaceholder('Write a private message').inputValue(), '')
+    assert.equal(seen.sends.length, 3)
+  })
+  await t.test('Facebook Page consent and user-initiated Messenger reply', async () => {
+    await click('Channels')
+    await setup('Facebook', '333')
+    await consent('Facebook')
+    await visible('Trail Test Page')
+    assert.equal(seen.registered.at(-1), 'messages')
+    await click('Automations')
+    await create('Page map', 'facebook', 'Here is the link')
+    await event('facebook', {
+      object: 'page',
+      entry: [
+        {
+          id: '33',
+          messaging: [
+            {
+              sender: { id: '999' },
+              recipient: { id: '33' },
+              timestamp: Date.now(),
+              message: { mid: 'q1', text: 'link' },
+            },
+          ],
+        },
+      ],
+    })
+    assert.deepEqual(seen.sends.at(-1), {
+      recipient: { id: '999' },
+      message: { text: 'Here is the link' },
+      messaging_type: 'RESPONSE',
+    })
+  })
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {
@@ -231,6 +285,11 @@ test('Private workspace in Chromium', async (t) => {
         name + ' overflows',
       )
     }
+    await click('Create automation')
+    assert.ok(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    await click('Close')
+    await click('Channels')
+    await click('Instagram')
     await btn('Disconnect').first().click()
     await settle()
     await consent('Instagram')

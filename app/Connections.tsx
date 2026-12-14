@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
 import { api, date, Dialog, endpoint, Icon, names, Status, usable, type Link, type Task } from './shared'
 import { origin } from '../supabase/functions/mychats/providers'
 const instructions = {
@@ -19,8 +19,15 @@ function CopyField({ title, value }: { title: string; value: string }) {
         <input readOnly value={value} onClick={(e) => e.currentTarget.select()} />
         <button
           type="button"
-          onClick={async () => {
-            await navigator.clipboard.writeText(value)
+          aria-label={'Copy ' + title}
+          onClick={async (e) => {
+            const input = e.currentTarget.previousElementSibling
+            try {
+              await navigator.clipboard.writeText(value)
+            } catch {
+              if (input instanceof HTMLInputElement) input.select()
+              return
+            }
             set(true)
             setTimeout(() => set(false), 1600)
           }}
@@ -149,84 +156,145 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
     </Dialog>
   )
 }
-export default function Connections({ connections, run }: { connections: Link[]; run: Task }) {
+type Channel = Link['channel']
+const descriptions = {
+  instagram:
+    'Reply privately to post and Reel comments or respond to incoming DMs. Use a professional Instagram account.',
+  tiktok:
+    'Respond to incoming DMs on your TikTok Business account. Comment replies are unavailable for accounts registered in Israel.',
+  facebook: 'Respond to incoming Messenger conversations on a Facebook Page you manage.',
+}
+function status(item: Link) {
+  if (usable(item)) return 'Connected'
+  if (item.connected)
+    return item.issue || (item.expires && Date.parse(item.expires) <= Date.now())
+      ? 'Reconnect'
+      : 'Verify webhook'
+  return item.configured ? 'Ready for login' : 'Setup required'
+}
+export default function Connections({
+  connections,
+  run,
+  selected,
+  select,
+  create,
+}: {
+  connections: Link[]
+  run: Task
+  selected: Channel
+  select: (c: Channel) => void
+  create: () => void
+}) {
   const [edit, set] = useState<Link | null>(null)
+  const item = connections.find((i) => i.channel === selected) ?? connections[0]
+  if (!item) return <p>Refresh to load your channels.</p>
+  const c = item.channel,
+    title = names[c],
+    ready = usable(item)
+  const pending = status(item) === 'Verify webhook'
   return (
-    <div className="stack">
-      {connections
-        .slice()
-        .sort((a, b) => (a.channel === 'instagram' ? -1 : b.channel === 'instagram' ? 1 : 0))
-        .map((item) => {
-          const channel = item.channel
-          return (
-            <section className="panel connect" key={channel}>
-              <div className="line">
-                <Icon channel={channel} />
-                <h3>{names[channel]}</h3>
-                <Status active={usable(item)}>
-                  {usable(item)
-                    ? 'Connected'
-                    : item.connected
-                      ? !item.issue && channel !== 'tiktok' && !item.verified_at && !item.received_at
-                        ? 'Verify webhook'
-                        : 'Reconnect'
-                      : item.configured
-                        ? 'Ready for login'
-                        : 'Setup required'}
-                </Status>
-              </div>
+    <>
+      <div className="panel channels">
+        <div className="channelMenu">
+          {(['instagram', 'tiktok', 'facebook'] as const).map((k) => {
+            const link = connections.find((l) => l.channel === k)
+            if (!link) return null
+            return (
+              <button
+                key={k}
+                aria-label={names[k]}
+                aria-pressed={c === k}
+                className={c === k ? 'selected' : ''}
+                onClick={() => select(k)}
+              >
+                <Icon channel={k} />
+                <span>
+                  {names[k]}
+                  <small>{status(link)}</small>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        <section className="channelDetail">
+          <Icon channel={c} />
+          <div>
+            <h2>{item.label || 'Connect ' + title}</h2>
+            <p>{descriptions[c]}</p>
+          </div>
+          {item.issue && <p className="error">{item.issue}</p>}
+          {!item.configured ? (
+            <div className="stack">
               <p>
-                {item.label ||
-                  {
-                    instagram: 'Post and Reel comments, private replies and incoming DMs.',
-                    tiktok: 'Incoming direct messages only for accounts registered in Israel.',
-                    facebook: 'Incoming Messenger conversations on a Facebook Page.',
-                  }[channel]}
+                Register your developer app once. Then you can sign in with {title} each time you
+                connect.
               </p>
-              {item.issue && <p className="error">{item.issue}</p>}
-              {item.configured && (
-                <small>
-                  {channel !== 'tiktok' &&
-                    (item.verified_at ? 'Callback verified · ' : 'Callback unverified · ')}
-                  {item.received_at ? 'Last inbound ' + date(item.received_at) : 'No inbound events yet'}
-                  {item.expires ? ' · Token expires ' + date(item.expires) : ''}
-                </small>
+              <button className="primary" onClick={() => set(item)}>
+                <Settings2 size={16} />
+                Set up {title}
+              </button>
+            </div>
+          ) : (
+            <>
+              {item.connected && <Status active={ready}>{status(item)}</Status>}
+              {pending && (
+                <p>Verify the webhook URL and token in Meta, then refresh to enable automations.</p>
               )}
-              <div className="line wrap">
-                {item.configured && (
+              {ready ? (
+                <button className="primary" onClick={create}>
+                  Create automation <ArrowRight size={16} />
+                </button>
+              ) : (
+                <>
+                  {!item.connected && (
+                    <p>
+                      Sign in to {title} and approve access. MyChats will subscribe to new{' '}
+                      {c === 'instagram' ? 'comments and messages' : 'messages'}.
+                    </p>
+                  )}
                   <button className="primary" onClick={() => connect(item, run)}>
                     <Link2 size={16} />
-                    {(item.connected ? 'Reconnect ' : 'Continue with ') + names[channel]}
+                    {(item.connected ? 'Reconnect ' : 'Continue with ') + title}
                   </button>
-                )}
-                {!item.connected && (
-                  <button className={item.configured ? '' : 'primary'} onClick={() => set(item)}>
-                    <Settings2 size={16} />
-                    {item.configured ? 'Developer settings' : 'Set up ' + names[channel]}
+                </>
+              )}
+              <small>
+                {c !== 'tiktok' &&
+                  (item.verified_at ? 'Callback verified · ' : 'Callback unverified · ')}
+                {item.received_at ? 'Last inbound ' + date(item.received_at) : 'No inbound events yet'}
+                {item.expires ? ' · Token expires ' + date(item.expires) : ''}
+              </small>
+              <div className="line wrap">
+                {!item.connected ? (
+                  <button className="link" onClick={() => set(item)}>
+                    Developer settings
                   </button>
-                )}
-                {item.connected && (
-                  <button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          'Pause automations and remove this account token? Developer settings will be kept. Revoke consent with the provider too.',
+                ) : (
+                  <>
+                    {ready && <button onClick={() => connect(item, run)}>Reconnect {title}</button>}
+                    <button
+                      onClick={() => {
+                        if (
+                          confirm(
+                            'Pause automations and remove this account token? Developer settings will be kept. Revoke consent with the provider too.',
+                          )
                         )
-                      )
-                        void run(async () => {
-                          await api('disconnect', { channel })
-                        }, 'Account disconnected. Automations paused.')
-                    }}
-                  >
-                    <Unplug size={16} />
-                    Disconnect
-                  </button>
+                          void run(async () => {
+                            await api('disconnect', { channel: c })
+                          }, 'Account disconnected. Automations paused.')
+                      }}
+                    >
+                      <Unplug size={16} />
+                      Disconnect
+                    </button>
+                  </>
                 )}
               </div>
-            </section>
-          )
-        })}
+            </>
+          )}
+        </section>
+      </div>
       {edit && <Setup item={edit} run={run} close={() => set(null)} />}
-    </div>
+    </>
   )
 }

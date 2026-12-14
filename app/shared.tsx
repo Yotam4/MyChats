@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useRef, useEffect, type ReactNode } from 'react'
 import { CheckCircle2, X } from 'lucide-react'
 import type { Rule, Channel } from '../supabase/functions/mychats/engine.ts'
 
@@ -141,6 +141,35 @@ export function Dialog({
   children: ReactNode
   wide?: boolean
 }) {
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const dialog = panel.current!
+    const before = document.activeElement
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    if (!dialog.contains(before)) dialog.querySelector('button')?.focus()
+    function keepFocus(e: KeyboardEvent) {
+      if (e.key !== 'Tab') return
+      const elements = Array.from(
+        dialog.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary'),
+      ).filter((node) => !node.matches(':disabled') && node.getClientRects().length)
+      const first = elements[0],
+        last = elements.at(-1)
+      if (
+        !dialog.contains(document.activeElement) ||
+        document.activeElement === (e.shiftKey ? first : last)
+      ) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first)?.focus()
+      }
+    }
+    document.addEventListener('keydown', keepFocus)
+    return () => {
+      document.body.style.overflow = overflow
+      document.removeEventListener('keydown', keepFocus)
+      if (before instanceof HTMLElement) before.focus()
+    }
+  }, [])
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -152,6 +181,7 @@ export function Dialog({
     <div className="scrim">
       <div
         className={'dialog ' + (wide ? 'wide' : '')}
+        ref={panel}
         role="dialog"
         aria-modal="true"
         aria-label={title}

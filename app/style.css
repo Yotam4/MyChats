@@ -949,3 +949,380 @@ footer {
     font-size: 10px;
   }
 }
+
+/* Pick a channel, then manage one account at a time. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.channels {
+  display: grid;
+  grid-template-columns: minmax(210px, 26%) 1fr;
+  min-height: min(575px, 68dvh);
+}
+.channelMenu {
+  border-right: 1px solid var(--line);
+  padding: 15px;
+}
+.channelMenu button {
+  width: 100%;
+  text-align: left;
+  justify-content: start;
+  border: none;
+  margin-bottom: 6px;
+  padding: 14px;
+  gap: 12px;
+}
+.channelMenu small {
+  margin-top: 3px;
+}
+.channelDetail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 20px;
+  min-width: 0;
+  padding: 40px 26px;
+}
+.channelDetail > .provider {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+}
+.channelDetail > .provider svg {
+  width: 36px;
+  height: 36px;
+}
+.channelDetail h2 {
+  overflow-wrap: anywhere;
+  margin-bottom: 10px;
+}
+.channelDetail p {
+  max-width: 380px;
+  margin: auto;
+}
+.channelDetail .stack {
+  align-items: center;
+}
+.channelDetail .primary {
+  min-height: 44px;
+  min-width: 210px;
+}
+.channelDetail .line {
+  justify-content: center;
+}
+.templates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 15px;
+}
+.templates button {
+  min-width: 0;
+  padding: 24px;
+  text-align: left;
+  gap: 16px;
+}
+.templates small {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.templates button:hover {
+  border-color: var(--accent);
+}
+.templates + .toolbar {
+  margin-top: 16px;
+}
+.toolbar h2 {
+  margin-right: auto;
+}
+.toolbar .search {
+  max-width: 275px;
+}
+.ruleState {
+  color: var(--sub);
+  font-size: 13px;
+}
+.ruleState.on {
+  color: #0b775b;
+}
+.dialog.wide {
+  width: min(100%, 1080px);
+  display: flex;
+  flex-direction: column;
+}
+.wide form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.wide .builder {
+  grid-template-columns: 1fr 1.05fr;
+  min-height: 0;
+  overflow: auto;
+}
+.wide .builder > .stack {
+  padding: 26px 32px;
+  gap: 24px;
+}
+.step {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.step details[open] {
+  display: grid;
+  gap: 12px;
+}
+.step details[open] .pair {
+  margin: 12px 0;
+}
+.step summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+  padding-block: 5px;
+}
+.step summary::after {
+  content: '+';
+  margin-left: auto;
+  font-size: 17px;
+}
+.step details[open] summary::after {
+  content: '−';
+}
+.step select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.preview {
+  padding: 32px;
+  min-width: 0;
+}
+.testPanel {
+  width: min(100%, 370px);
+  margin: auto;
+  position: sticky;
+  top: 32px;
+}
+.simulator header {
+  justify-content: start;
+  padding: 18px 20px;
+}
+.simulator header small {
+  width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.exchange {
+  padding: 24px 20px;
+}
+.exchange .bubble {
+  border-bottom-left-radius: 3px;
+}
+.exchange .sent {
+  border-bottom-left-radius: 15px;
+  border-bottom-right-radius: 3px;
+  max-height: 200px;
+  overflow: auto;
+}
+.exchange .right {
+  text-align: right;
+}
+.exchange small.right {
+  margin-top: 24px;
+}
+.contactSearch {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.contacts .snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  margin: 3px 0;
+}
+.contacts button > span:last-child {
+  min-width: 0;
+}
+.contacts .provider {
+  flex-shrink: 0;
+}
+.inbox .threadList {
+  min-height: 0;
+}
+.inbox .threadList,
+.inbox .history {
+  overscroll-behavior: contain;
+}
+.inbox .empty {
+  align-content: center;
+}
+.thread .grow {
+  overflow-wrap: anywhere;
+}
+.thread header button {
+  flex-shrink: 0;
+}
+@media (min-width: 951px) {
+  nav {
+    position: sticky;
+    top: 0;
+    max-height: 100dvh;
+    overflow: auto;
+  }
+}
+@media (max-width: 1100px) {
+  .toolbar {
+    gap: 10px;
+  }
+  .toolbar h2 {
+    width: 100%;
+  }
+  .toolbar .search {
+    max-width: none;
+  }
+  .templates button {
+    padding: 18px;
+  }
+}
+@media (max-width: 735px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .heading {
+    margin-bottom: 20px;
+  }
+  .templates {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .templates button {
+    gap: 12px;
+    padding: 15px;
+  }
+  .channels {
+    display: block;
+    min-height: 0;
+  }
+  .channelMenu {
+    display: flex;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 9px;
+  }
+  .channelMenu button {
+    flex: 1;
+    flex-direction: column;
+    padding: 10px 0;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+  }
+  .channelMenu small {
+    display: none;
+  }
+  .channelDetail {
+    padding: 32px 20px;
+  }
+  .wide .builder {
+    display: block;
+  }
+  .wide .builder > .stack,
+  .preview {
+    padding: 20px;
+  }
+  .preview {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  .scrim {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wide footer {
+    flex-wrap: wrap;
+  }
+  .wide footer span {
+    order: -1;
+    width: 100%;
+    text-align: right;
+  }
+  .inbox {
+    grid-template-columns: minmax(0, 1fr);
+    height: max(540px, 76dvh);
+  }
+  .inbox .threadList {
+    display: block;
+    max-height: none;
+    overflow: hidden;
+  }
+  .threadList .contactSearch {
+    grid-template-columns: 1fr 1fr;
+    margin: 0;
+  }
+  .threadList .contactSearch input {
+    display: block;
+  }
+  .contacts {
+    display: flex;
+    gap: 4px;
+    overflow: auto;
+    margin-top: 6px;
+  }
+  .contacts button {
+    width: 165px;
+    padding: 8px;
+  }
+  .contacts .snippet {
+    display: none;
+  }
+  .inbox .empty {
+    padding: 20px;
+  }
+  .thread form {
+    padding: 12px;
+  }
+  .toast {
+    bottom: 12px;
+    font-size: 13px;
+  }
+}
+
+.mediaStrip {
+  display: flex;
+  gap: 7px;
+  overflow: auto;
+}
+.mediaStrip button {
+  padding: 3px;
+  flex-shrink: 0;
+}
+.mediaStrip button[hidden] {
+  display: none;
+}
+.mediaStrip button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.mediaStrip img {
+  width: 56px;
+  height: 70px;
+  object-fit: cover;
+  border-radius: 6px;
+}

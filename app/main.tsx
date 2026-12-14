@@ -24,6 +24,7 @@ import {
 import '@fontsource-variable/inter'
 import './style.css'
 import { Logo, Icon, api, type Task, type Workspace } from './shared'
+import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections from './Connections'
 import Rules from './Rules'
 import Recovery from './Recovery'
@@ -38,6 +39,9 @@ const pages = {
 } as const
 type Page = keyof typeof pages
 const params = new URLSearchParams(location.search)
+const returning = params.has('state')
+  ? JSON.parse(sessionStorage.getItem('oauth') || '{}').channel
+  : undefined
 // Confirmation links can contain bearer tokens. Never persist a session from an
 // unsolicited URL. Drop the fragment before rendering, then use password login.
 const confirmation = (() => {
@@ -212,6 +216,8 @@ function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
   const [page, go] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [starter, start] = useState<Channel>()
+  const [channel, select] = useState<Channel>(returning ?? 'instagram')
   const [thread, focusThread] = useState('')
   const [notice, notify] = useState('')
   const timer = useRef<number>(0)
@@ -305,9 +311,11 @@ function App() {
                   <button
                     key={p}
                     onClick={() => {
+                      start(undefined)
                       focusThread('')
                       go(p)
                     }}
+                    aria-current={page === p ? 'page' : undefined}
                     className={page === p ? 'selected' : ''}
                   >
                     <Icon size={18} />
@@ -316,7 +324,12 @@ function App() {
                 )
               })}
             </div>
-            <button className="account" title={'Sign out ' + ws.email} onClick={() => void run(logout)}>
+            <button
+              className="account"
+              aria-label="Sign out"
+              title={'Sign out ' + ws.email}
+              onClick={() => void run(logout)}
+            >
               <AtSign size={16} />
               <span>{ws.email}</span>
               <LogOut size={17} />
@@ -337,9 +350,26 @@ function App() {
               </button>
             </div>
             {page === 'Channels' ? (
-              <Connections connections={ws.connections} run={run} />
+              <Connections
+                connections={ws.connections}
+                run={run}
+                selected={channel}
+                select={select}
+                create={() => {
+                  start(channel)
+                  go('Automations')
+                }}
+              />
             ) : page === 'Automations' ? (
-              <Rules ws={ws} run={run} setup={() => go('Channels')} />
+              <Rules
+                ws={ws}
+                run={run}
+                starter={starter}
+                setup={(c) => {
+                  select(c)
+                  go('Channels')
+                }}
+              />
             ) : page === 'Inbox' ? (
               <Inbox ws={ws} run={run} initial={thread} />
             ) : page === 'Recovery' ? (

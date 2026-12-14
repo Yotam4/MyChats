@@ -196,11 +196,26 @@ export async function renew(channel: Channel, c: Config, token: Tokens) {
   )
   return tokenInfo(result.access_token, result.expires_in)
 }
+function imageUrl(value?: string) {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    if (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      (url.hostname.endsWith('.cdninstagram.com') || url.hostname.endsWith('.fbcdn.net'))
+    )
+      return url.href
+  } catch {
+    /* Some media have no usable thumbnail. The caption and ID remain selectable. */
+  }
+}
 export async function media(account: string, token: Tokens) {
   const { data } = await call(
     base('instagram') +
       account +
-      '/media?fields=id,caption,permalink,timestamp,media_product_type&limit=50',
+      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url&limit=50',
     { headers: bearer(token.access) },
   )
   return data.map((item: Record<string, string>) => ({
@@ -208,6 +223,7 @@ export async function media(account: string, token: Tokens) {
     caption: (item.caption ?? '').slice(0, 80),
     date: item.timestamp,
     url: item.permalink,
+    thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
   }))
 }
 export async function send(

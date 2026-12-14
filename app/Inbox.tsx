@@ -48,10 +48,20 @@ export function Activity({ ws }: { ws: Workspace }) {
 }
 export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial: string }) {
   const [picked, pick] = useState(initial)
-  const [body, set] = useState('')
+  const [draft, compose] = useState({ thread: '', text: '' })
+  const [channel, change] = useState('')
+  const latest = new Map<string, string>()
+  for (const item of ws.events)
+    if (!latest.has(item.thread)) latest.set(item.thread, item.body || item.reply || 'Non-text message')
   const [filter, find] = useState('')
-  const list = ws.threads.filter((t) => t.label.toLowerCase().includes(filter.toLowerCase()))
-  const t = list.find((t) => t.id === picked) ?? list[0]
+  const list = ws.threads.filter(
+    (t) => (!channel || t.channel === channel) && t.label.toLowerCase().includes(filter.toLowerCase()),
+  )
+  const t = picked ? list.find((t) => t.id === picked) : list[0]
+  const body = draft.thread === t?.id ? draft.text : ''
+  function set(text: string) {
+    compose({ text, thread: t?.id ?? '' })
+  }
   const open = t?.last_dm && !t.stopped && windowOpen(t.channel, Date.parse(t.last_dm))
   if (!ws.threads.length)
     return (
@@ -64,32 +74,66 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
   return (
     <div className="panel inbox">
       <div className="threadList">
-        <input
-          type="search"
-          placeholder="Find a contact"
-          value={filter}
-          onChange={(e) => {
-            find(e.target.value)
-            set('')
-          }}
-        />
-        {list.map((v) => (
-          <button
-            className={v.id === t.id ? 'selected' : ''}
-            key={v.id}
-            onClick={() => {
-              pick(v.id)
+        <div className="contactSearch">
+          <input
+            aria-label="Find a contact"
+            type="search"
+            placeholder="Find a contact"
+            value={filter}
+            onChange={(e) => {
+              pick('')
+              find(e.target.value)
+              set('')
+            }}
+          />
+          <select
+            aria-label="Inbox channel"
+            value={channel}
+            onChange={(e) => {
+              change(e.target.value)
+              pick('')
               set('')
             }}
           >
-            <Icon channel={v.channel} />
-            <span>
-              {v.label}
-              <small>{v.stopped ? 'Opted out' : v.paused ? 'Manual' : date(v.updated)}</small>
-            </span>
-          </button>
-        ))}
+            <option value="">All channels</option>
+            {ws.connections
+              .filter((c) => c.connected)
+              .map((c) => (
+                <option key={c.channel} value={c.channel}>
+                  {names[c.channel]}
+                </option>
+              ))}
+          </select>
+        </div>
+        <div className="contacts">
+          {list.map((v) => (
+            <button
+              className={v.id === t?.id ? 'selected' : ''}
+              key={v.id}
+              onClick={() => {
+                pick(v.id)
+                set('')
+              }}
+            >
+              <Icon channel={v.channel} />
+              <span>
+                <b dir="auto">{v.label}</b>
+                <small className="snippet" dir="auto">
+                  {latest.get(v.id)}
+                </small>
+                <small>{v.stopped ? 'Opted out' : v.paused ? 'Manual' : date(v.updated)}</small>
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
+      {!t && (
+        <Empty title={list.length ? 'Select a conversation' : 'No matching contacts'} icon={<Tray />}>
+          <p>
+            {list.length ? 'The selected conversation is unavailable.' : 'Try another name or channel.'}
+          </p>
+        </Empty>
+      )}
       {t && (
         <div className="thread">
           <header>
