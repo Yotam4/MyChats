@@ -1,9 +1,15 @@
 import { PGlite } from '@electric-sql/pglite'
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
-export async function start(t) {
+export const tuning = () =>
+  readFileSync(
+    'supabase/migrations/' +
+      readdirSync('supabase/migrations').find((f) => f.endsWith('_optimize_workspace_reads.sql')),
+    'utf8',
+  )
+export async function schema() {
   const db = new PGlite()
   // The hosted extensions are outside this test. Emulate Vault with a disposable table.
   await db.exec(`
@@ -20,6 +26,11 @@ export async function start(t) {
       .replace("encode(extensions.gen_random_bytes(32),'hex')", "'worker'"),
   )
   await db.exec(readFileSync('supabase/migrations/20261214085206_review_outcomes.sql', 'utf8'))
+  return db
+}
+export async function start(t) {
+  const db = await schema()
+  await db.exec('begin;' + tuning() + 'commit;')
   const socket = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1', maxConnections: 3 })
   await socket.start()
   const conn = socket.getServerConn()

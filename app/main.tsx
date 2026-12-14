@@ -215,7 +215,33 @@ function Login({ run }: { run: Task }) {
 function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
-  const [page, go] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const activePage = useRef(page)
+  const requestID = useRef(0)
+  const summary = (p: Page) => p === 'Channels' || p === 'Automations'
+  function go(p: Page) {
+    activePage.current = p
+    setPage(p)
+  }
+  async function navigate(p: Page) {
+    if (summary(page) && !summary(p)) {
+      if (running.current) return
+      running.current = true
+      lock(true)
+      try {
+        await refresh(p)
+      } catch (e) {
+        say(e instanceof Error ? e.message : 'Could not load conversations.')
+        return
+      } finally {
+        running.current = false
+        lock(false)
+      }
+    }
+    focusThread('')
+    start(undefined)
+    go(p)
+  }
   const [starter, start] = useState<Channel>()
   const [channel, select] = useState<Channel>(returning ?? 'instagram')
   const [thread, focusThread] = useState('')
@@ -226,11 +252,12 @@ function App() {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => notify(''), 7000)
   }
-  async function refresh() {
+  async function refresh(target = activePage.current) {
+    const current = ++requestID.current
     const token = sessionStorage.getItem('session')
     if (!token) return
-    const value = await api<Workspace>('workspace')
-    if (token === sessionStorage.getItem('session')) set(value)
+    const value = await api<Workspace>('workspace', { summary: summary(target) })
+    if (current === requestID.current && token === sessionStorage.getItem('session')) set(value)
   }
   const running = useRef(false)
   const run: Task = async (task, message) => {
@@ -310,11 +337,7 @@ function App() {
                 return (
                   <button
                     key={p}
-                    onClick={() => {
-                      start(undefined)
-                      focusThread('')
-                      go(p)
-                    }}
+                    onClick={() => void navigate(p)}
                     aria-current={page === p ? 'page' : undefined}
                     className={page === p ? 'selected' : ''}
                   >

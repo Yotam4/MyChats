@@ -115,6 +115,10 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   await event('comment-2', 'link!')
   assert.deepEqual(sends, [{ recipient: { comment_id: 'comment-1' }, message: { text: 'Test' } }])
   const ws = await api('workspace')
+  const summary = await api('workspace', { summary: true })
+  assert.deepEqual(summary.rules, ws.rules)
+  assert.deepEqual(summary.events, [])
+  assert.deepEqual(summary.threads, [])
   assert.equal(ws.events.length, 2)
   assert.equal(ws.rules[0].accepted, 1)
   const id = ws.threads[0].id
@@ -136,6 +140,19 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   await api('review', { id: candidate.id, outcome: 'resolved', note: 'Handled elsewhere' })
   assert.equal((await api('discover', { media: '25' })).known, 1)
   assert.equal((await api('workspace')).events.find((e) => e.id === candidate.id).outcome, 'resolved')
+  assert.equal(sends.length, 2)
+  const { discover } = await import('../supabase/functions/mychats/store.ts')
+  const batch = Array.from({ length: 100 }, (_, i) => ({
+    id: 'fixture-' + i,
+    from: { id: String(1000 + (i % 5)) },
+    timestamp: new Date(Date.now() - 86400000).toISOString(),
+    text: 'link',
+  }))
+  assert.deepEqual(await discover('11', '25', batch), { scanned: 100, added: 100, skipped: 0, known: 0 })
+  assert.equal((await discover('11', '25', batch)).known, 100)
+  const full = await api('workspace')
+  assert.equal(full.threads.length, 7)
+  assert.equal(full.events.filter((e) => e.reason === 'Imported for review').length, 101)
   assert.equal(sends.length, 2)
   await api('disconnect', { channel: 'instagram' })
   const final = await api('workspace')

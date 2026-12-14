@@ -172,38 +172,54 @@ export async function recover() {
 // deadline or queue a send. Preserve original times and existing decisions on rescan.
 export async function discover(account: string, post: string, items: Record<string, any>[]) {
   const now = Date.now()
-  let added = 0,
-    skipped = 0,
-    known = 0
-  await sql.begin(async (tx) => {
+  const candidates = items.flatMap((item) => {
+    const actor = item.from?.id
+    const occurred = Date.parse(item.timestamp)
+    if (
+      !actor ||
+      String(actor) === account ||
+      !item.id ||
+      !Number.isFinite(occurred) ||
+      occurred > now - 3600000 ||
+      occurred < now - 30 * day
+    )
+      return []
+    return [
+      {
+        person: String(actor),
+        label: item.from.username || String(actor),
+        external: String(item.id),
+        body: String(item.text ?? '').slice(0, 10000),
+        occurred: new Date(occurred).toISOString(),
+      },
+    ]
+  })
+  return await sql.begin(async (tx) => {
     const [current] =
       await tx`select account from mychats.channels where channel='instagram' and account=${account} and token_secret is not null for share`
     if (!current) throw new Problem('Account changed. Refresh the workspace.')
-    for (const item of items) {
-      const actor = item.from?.id
-      const occurred = Date.parse(item.timestamp)
-      if (
-        !actor ||
-        actor === account ||
-        !item.id ||
-        !Number.isFinite(occurred) ||
-        occurred > now - 3600000 ||
-        occurred < now - 30 * day
-      ) {
-        skipped++
-        continue
-      }
-      const [thread] =
-        await tx`insert into mychats.threads as t(channel,account,person,label,destination,updated)
-   values('instagram',${account},${actor},${item.from.username || actor},${actor},${new Date(occurred)})
-   on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated) returning id`
-      const result =
-        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,status,reason)
-   values(${thread.id},${item.id},'comment',${post},${String(item.text ?? '').slice(0, 10000)},${new Date(occurred)},'skipped','Imported for review')
-   on conflict(thread,kind,external) do nothing returning id`
-      if (result.length) added++
-      else known++
+    // One thread upsert per person. A rescan does not change existing decisions
+    // or create a new reply window. Use RETURNING to see newly created threads.
+    const imported = await tx`
+      with input as (
+        select * from jsonb_to_recordset(${JSON.stringify(candidates)}::text::jsonb)
+          as x(person text,label text,external text,body text,occurred timestamptz)
+      ), people as (
+        insert into mychats.threads as t(channel,account,person,label,destination,updated)
+        select distinct on(person) 'instagram',${account},person,label,person,occurred
+          from input order by person,occurred desc,external
+        on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated)
+        returning id,person
+      )
+      insert into mychats.events(thread,external,kind,media,body,occurred,status,reason)
+        select p.id,i.external,'comment',${post},i.body,i.occurred,'skipped','Imported for review'
+        from input i join people p using(person)
+      on conflict(thread,kind,external) do nothing returning id`
+    return {
+      scanned: items.length,
+      added: imported.length,
+      skipped: items.length - candidates.length,
+      known: candidates.length - imported.length,
     }
   })
-  return { scanned: items.length, added, skipped, known }
 }

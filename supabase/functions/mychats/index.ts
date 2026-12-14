@@ -96,22 +96,51 @@ async function operator(req: Request) {
   const user = await auth('user', { headers: { authorization } })
   if (!user.email_confirmed_at || !user.email || user.is_anonymous)
     throw new Problem('Confirm your email first.', 403)
-  await allowed(user.email)
-  // Require a session that has not been revoked.
+  // Require both workspace membership and an unrevoked Auth session in one snapshot.
   const claims = JSON.parse(atob(authorization.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
-  const [session] =
-    await sql`select id from auth.sessions where id=${uuid.parse(claims.session_id)} and user_id=${user.id}`
-  if (!session) throw new Problem('Sign in again.', 401)
+  const [session] = await sql`
+    select s.id from mychats.operators o left join auth.sessions s
+      on s.id=${uuid.parse(claims.session_id)} and s.user_id=${user.id}
+    where o.email=${user.email.toLowerCase()}`
+  if (!session) throw new Problem('Check your login, email confirmation and workspace access.', 403)
+  if (!session.id) throw new Problem('Sign in again.', 401)
   return { id: session.id, email: user.email }
 }
-async function workspace(email: string) {
-  const [connections, rules, threads, events] = await Promise.all([
-    sql`select channel,app_secret is not null as configured,token_secret is not null as connected,label,account,expires,verified_at,received_at,issue from mychats.channels order by channel`,
-    sql`select r.*, (select count(*)::int from mychats.events e where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r order by priority desc,updated desc`,
-    sql`select t.* from mychats.threads t join mychats.channels c using(channel,account) order by updated desc limit 200`,
-    sql`select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,e.created,e.media,e.outcome,e.review_note from mychats.events e join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account) order by e.created desc limit 500`,
-  ])
-  return { connections, rules, threads, events, email }
+async function workspace(email: string, summary: boolean) {
+  // Only fetch message bodies on screens that display conversations.
+  const [info] = await sql`
+    select
+      (select json_agg(c order by c.channel) from (
+        select channel,app_secret is not null as configured,token_secret is not null as connected,
+          label,account,expires,verified_at,received_at,issue from mychats.channels
+      ) c) as connections,
+      (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
+        select r.*, (select count(*)::int from mychats.events e
+          where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
+      ) r) as rules`
+  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [] }
+  if (summary) return { ...base, threads: [], events: [] }
+  // Keep contacts for every event in the review queue, including imported history
+  // with an older thread timestamp. Never join across disconnected accounts.
+  const [activity] = await sql`
+    with recent as materialized (
+      select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
+        e.created,e.media,e.outcome,e.review_note
+      from mychats.events e join mychats.threads t on t.id=e.thread
+      join mychats.channels c using(channel,account)
+      order by e.created desc,e.id desc limit 500
+    ), contacts as (
+      (select t.id from mychats.threads t join mychats.channels c using(channel,account)
+        order by t.updated desc, t.id desc limit 200)
+      union select thread from recent
+    )
+    select
+      (select json_agg(e order by created desc,id desc) from recent e) as events,
+      (select json_agg(detail order by detail.updated desc,detail.id desc) from (
+        select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
+        from contacts join mychats.threads t using(id)
+      ) detail) as threads`
+  return { ...base, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 async function api(req: Request, action: string, b: Record<string, unknown>) {
   const redirect = '?redirect_to=' + encodeURIComponent(origin + '/')
@@ -137,7 +166,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return { access: data.access_token }
   }
   const user = await operator(req)
-  if (action === 'workspace') return workspace(user.email)
+  if (action === 'workspace') return workspace(user.email, b.summary === true)
   if (action === 'logout') {
     const result = await fetch(base + '/auth/v1/logout?scope=local', {
       method: 'POST',

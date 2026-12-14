@@ -19,7 +19,6 @@ export type Thread = {
   id: string
   label: string
   channel: Channel
-  person: string
   last_dm: string | null
   paused: boolean
   stopped: boolean

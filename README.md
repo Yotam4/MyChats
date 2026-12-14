@@ -10,6 +10,10 @@ MyChats manages automated replies for El Hamaayan. A rule connects an inbound ev
 | Facebook Page | Messenger DM | Page access token and subscribed Page |
 | TikTok in Israel | Incoming DM | Approved TikTok for Business app and Business Messaging access |
 
+## Interface
+
+See the [before and after editor](docs/editor-comparison.png). The [ManyChat trigger flow](https://mobbin.com/flows/d553aa32-0b01-48c9-813f-dbb72f03b2aa?tab=screens&utm_source=chatgpt&utm_medium=ai-assistant&utm_source_platform=mcp) informed the trigger choices and side-by-side reply preview. [Channel settings](https://mobbin.com/screens/92dc2e01-21ec-441d-a87d-bd23b3c2eaf1?utm_source=chatgpt&utm_medium=ai-assistant&utm_source_platform=mcp) and the [inbox](https://mobbin.com/screens/fabe9c7f-1d2e-4e15-9d1d-aba47c29e07e?utm_source=chatgpt&utm_medium=ai-assistant&utm_source_platform=mcp) informed the selected account panel, conversation previews and channel filter. All screenshots of MyChats use synthetic data.
+
 ## First run
 
 1. Open **First time here? Set up your login**. Use the approved email address and choose a password. Confirm your email, then sign in. Never paste provider secrets into GitHub.
@@ -25,11 +29,16 @@ Use Node 24 or newer and the committed npm lockfile.
 
 ```sh
 npm ci
-npm test
-npm run check:edge
-npm run build
+npx playwright install --with-deps chromium
+npm run verify
 npm run start
 ```
+
+**Verification** runs the matching and database tests, Edge Function type check, production build and Chromium journeys. The browser uses an installed Chromium at `/usr/bin/chromium`, an explicit `CHROMIUM_PATH` or Playwright's bundled Chromium. The suite intercepts app traffic, runs the real handler against an ephemeral database and mocks Auth and provider consent, signing, media, subscriptions and delivery. The mock Vault is a local test table. No live messages, credentials or accounts are needed.
+
+- `npm run test:e2e` rebuilds and runs the browser suite alone.
+- `npm run benchmark` compares the workspace queries with and without the latest indexes using 20,000 synthetic events, 2,000 conversations and 40 rules. It checks result equality and prints medians of five warm runs. Local timings vary by machine.
+- `npm run check:redirect` is a separate hosted Auth check for the production [URL settings](docs/setup.md). It does not send email.
 
 The browser build is a React and Vite client. The production API accepts browser requests from the registered origin only. A local preview can render login. For an isolated development workspace deploy the schema and function to a separate Supabase project and update the endpoint, browser origin, redirect URL and CSP together. Do not relax production CORS or point test credentials at real accounts.
 
@@ -40,4 +49,4 @@ The browser build is a React and Vite client. The production API accepts browser
 
 ## Operational scope
 
-All approved operators have the same privileges. The dashboard shows the latest 200 threads and 500 events. Sessions are tab-scoped and require a fresh login after access token expiry. Supabase owns the database, Auth, encrypted Vault records and background jobs. Vercel serves static assets without provider or database secrets. The endpoint and OAuth redirect are public identifiers.
+All approved operators have the same privileges. Automations and Channels skip message history on refresh. The other views load the latest 500 captured events and the 200 most recently updated conversations plus any contacts needed to display those events. Sessions are tab-scoped and require a fresh login after access token expiry. Supabase owns the database, Auth, encrypted Vault records and background jobs. Vercel serves static assets without provider or database secrets. The endpoint and OAuth redirect are public identifiers.
