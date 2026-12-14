@@ -171,9 +171,11 @@ test('Legacy Instagram Login exchange registers owned Instagram events and priva
 test('Unified login resolves an assigned Instagram ID, preserves the portfolio and refuses ambiguous grants', async (t) => {
   const c = { appId: '123', configId: '567', secret: crypto.randomUUID() } as Config
   let business: string | undefined = '800'
-  const profile = { id: '600', username: 'Ela.Maayan' }
-  let accounts = [profile]
+  const assignment = { id: '600' }
+  let profile = { id: '600', username: 'Ela.Maayan' }
+  let accounts: Array<{ id: string; username?: string }> = [assignment]
   let more = false
+  let profileReads = 0
   let subscribed = 0
   const access = crypto.randomUUID()
   const mock = t.mock.method(
@@ -191,8 +193,15 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
       }
       assert.ok(new Headers(init?.headers).get('authorization') === 'Bearer ' + access)
       if (u.pathname.endsWith('/me')) return Response.json({ id: '900', client_business_id: business })
-      if (u.pathname.endsWith('/me/assigned_instagram_accounts'))
+      if (u.pathname.endsWith('/me/assigned_instagram_accounts')) {
+        assert.equal(u.search, '')
         return Response.json({ data: accounts, paging: more ? { next: 'more' } : {} })
+      }
+      if (u.pathname === '/v27.0/600') {
+        assert.equal(u.search, '?fields=id,username')
+        profileReads++
+        return Response.json(profile)
+      }
       if (u.pathname.endsWith('/600/subscribed_apps')) {
         assert.equal(init?.method, 'POST')
         assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments')
@@ -205,12 +214,19 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
   const connect = (prev?: string) => exchange('instagram', c, 'example', '', prev)
   accounts = []
   await assert.rejects(connect(), /No professional account/)
-  accounts = [profile, { id: '601', username: 'other' }]
+  accounts = [assignment, { id: '601' }]
   await assert.rejects(connect(), /only one/)
-  accounts = [profile]
+  accounts = [assignment]
   more = true
   await assert.rejects(connect(), /only one/)
   more = false
+  accounts = [{ ...assignment, username: 'el.amaayan' }]
+  await assert.rejects(connect(), /Only @ela\.maayan /)
+  accounts = [{ id: '600/messages' }]
+  await assert.rejects(connect(), /valid Instagram account ID/)
+  accounts = [assignment]
+  await assert.rejects(connect('601'), /previous account/)
+  assert.equal(profileReads, 0)
   for (const username of [
     'el.amaayan',
     'personal_example',
@@ -219,12 +235,15 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
     'ela.maayan ',
     '@ela.maayan',
   ]) {
-    accounts = [{ ...profile, username }]
+    profile = { ...profile, username }
     await assert.rejects(connect(), /Only @ela\.maayan /)
     await assert.rejects(connect('600'), /Only @ela\.maayan /)
   }
-  accounts = [profile]
-  await assert.rejects(connect('601'), /previous account/)
+  profile = { id: '601', username: 'Ela.Maayan' }
+  await assert.rejects(connect(), /profile ID did not match/)
+  profile = { id: '600', username: '' }
+  await assert.rejects(connect(), /profile access/)
+  profile = { id: '600', username: 'Ela.Maayan' }
   business = undefined
   await assert.rejects(connect(), /system-user/)
   assert.equal(subscribed, 0)
@@ -258,7 +277,8 @@ test('Unified login reports only the failed Graph stage and bounded numeric diag
   const stages = [
     ['code_exchange', 'Code exchange'],
     ['portfolio_lookup', 'Portfolio lookup'],
-    ['account_lookup', 'Instagram account lookup'],
+    ['account_lookup', 'Instagram assignment lookup'],
+    ['profile_lookup', 'Instagram profile lookup'],
     ['account_subscription', 'Webhook subscription'],
   ]
   let failed = ''
@@ -268,7 +288,8 @@ test('Unified login reports only the failed Graph stage and bounded numeric diag
     const responses: Record<string, [string, unknown]> = {
       access_token: ['code_exchange', { access_token: privateText }],
       me: ['portfolio_lookup', { client_business_id: '77' }],
-      assigned_instagram_accounts: ['account_lookup', { data: [{ id: '11', username: 'ela.maayan' }] }],
+      assigned_instagram_accounts: ['account_lookup', { data: [{ id: '11' }] }],
+      '11': ['profile_lookup', { id: '11', username: 'ela.maayan' }],
       subscribed_apps: ['account_subscription', { success: true }],
     }
     const [stage, data] = responses[route]
@@ -327,4 +348,54 @@ test('Unified login reports only the failed Graph stage and bounded numeric diag
     })
   }
   assert.equal(warnings.length, 0)
+})
+
+test('Instagram assignment and profile failures stay distinct, redacted and read-only', async (t) => {
+  const config = { appId: '123', configId: '456', secret: crypto.randomUUID() } as Config
+  const privateValue = crypto.randomUUID()
+  const id = '123456789012345678'
+  const diagnostics: string[] = []
+  t.mock.method(console, 'warn', (line: string) => {
+    diagnostics.push(line)
+  })
+  let assignmentFailed = true
+  let calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(url))
+    assert.equal(u.origin, 'https://graph.facebook.com')
+    if (u.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: privateValue })
+    assert.ok(new Headers(init?.headers).get('authorization') === 'Bearer ' + privateValue)
+    assert.equal(init?.method ?? 'GET', 'GET')
+    if (u.pathname.endsWith('/me')) return Response.json({ client_business_id: '33' })
+    calls.push(u.pathname + u.search)
+    if (u.pathname.endsWith('/assigned_instagram_accounts') && !assignmentFailed)
+      return Response.json({ data: [{ id, username: 'ela.maayan' }] })
+    const detail = assignmentFailed ? 'Unsupported get request' : 'Tried accessing nonexisting field'
+    return Response.json(
+      { error: { code: 100, message: detail + ' ' + privateValue, fbtrace_id: privateValue } },
+      { status: 400 },
+    )
+  })
+  const path = '/v27.0/me/assigned_instagram_accounts'
+  for (const [stage, category] of [
+    ['account_lookup', 'unsupported_request'],
+    ['profile_lookup', 'unsupported_field'],
+  ]) {
+    assignmentFailed = stage === 'account_lookup'
+    calls = []
+    await assert.rejects(
+      exchange('instagram', config, privateValue, ''),
+      (e: Error) => e.message.includes('failed (Meta 100)') && !e.message.includes(privateValue),
+    )
+    assert.deepEqual(calls, assignmentFailed ? [path] : [path, '/v27.0/' + id + '?fields=id,username'])
+    assert.equal(diagnostics.length, 1)
+    assert.deepEqual(JSON.parse(diagnostics.shift()!), {
+      event: 'instagram_login_failed',
+      stage,
+      status: 400,
+      code: 100,
+      subcode: null,
+      category,
+    })
+  }
 })

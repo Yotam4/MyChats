@@ -90,11 +90,10 @@ export async function browserApp(t) {
       }
       if (pathname.endsWith('/me') && searchParams.get('fields') === 'client_business_id')
         return json({ id: '999', client_business_id: '99999' })
-      if (
-        pathname.endsWith('/me/assigned_instagram_accounts') &&
-        searchParams.get('fields') === 'id,username'
-      )
-        return json({ data: [{ id: '11', username: 'ela.maayan' }] })
+      if (pathname.endsWith('/me/assigned_instagram_accounts') && !searchParams.size)
+        return json({ data: [{ id: '11' }] })
+      if (pathname.endsWith('/11') && searchParams.get('fields') === 'id,username')
+        return json({ id: '11', username: 'ela.maayan' })
       if (pathname.endsWith('/11/subscribed_apps')) {
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })

@@ -8,6 +8,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const { request, handler, email, user, sql, db, pending } = await start(t)
   let revoked = false
   let username
+  let profileId = '11'
   let subscriptions = 0
   let rejectSubscription = false
   const sends = []
@@ -18,8 +19,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     if (url.startsWith('https://graph.facebook.com/v27.0/oauth/access_token?'))
       return Response.json({ access_token: randomUUID(), expires_in: 5184000 })
     if (url.endsWith('/me?fields=client_business_id')) return Response.json({ client_business_id: '33' })
-    if (url.endsWith('/me/assigned_instagram_accounts?fields=id,username'))
-      return Response.json({ data: [{ id: '11', username }] })
+    if (url.endsWith('/me/assigned_instagram_accounts')) return Response.json({ data: [{ id: '11' }] })
+    if (url.endsWith('/11?fields=id,username')) return Response.json({ id: profileId, username })
     if (url.endsWith('/11/subscribed_apps')) {
       if (rejectSubscription)
         return Response.json({ error: { code: 100, message: 'private' } }, { status: 400 })
@@ -114,6 +115,14 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     assert.equal(subscriptions, 0)
   }
   username = 'ela.maayan'
+  profileId = '12'
+  const mismatched = await request('callback', await grant())
+  assert.equal(mismatched.status, 400)
+  assert.match((await mismatched.json()).error, /profile ID did not match/)
+  assert.equal(await countSecrets(), initialCount)
+  assert.deepEqual(await instagram(), before)
+  assert.equal(subscriptions, 0)
+  profileId = '11'
   rejectSubscription = true
   const log = t.mock.method(console, 'warn', () => {})
   const failed = await request('callback', await grant())

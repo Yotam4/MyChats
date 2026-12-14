@@ -54,8 +54,12 @@ const loginStages = {
   code_exchange: ['Code exchange', 'Check the Meta app credentials and exact OAuth redirect URL.'],
   portfolio_lookup: ['Portfolio lookup', 'Check the Instagram-compatible system-user configuration.'],
   account_lookup: [
-    'Instagram account lookup',
-    'Check instagram_basic and the Instagram asset assignment.',
+    'Instagram assignment lookup',
+    'Check the Instagram-compatible system-user configuration, instagram_basic and the shared asset.',
+  ],
+  profile_lookup: [
+    'Instagram profile lookup',
+    'Check instagram_basic and access to the assigned professional profile.',
   ],
   account_subscription: [
     'Webhook subscription',
@@ -63,14 +67,41 @@ const loginStages = {
   ],
 } as const
 type LoginStage = keyof typeof loginStages
-function loginFailure(stage: LoginStage, status: number, code?: unknown, subcode?: unknown): never {
+// Graph uses error 100 for several failures. Only emit fixed categories, never
+// provider strings (which can contain IDs, fields, credentials or user data).
+function lookupReason(message: unknown) {
+  if (typeof message !== 'string') return
+  if (/nonexisting field|non-existent field|unknown field/i.test(message)) return 'unsupported_field'
+  if (/unsupported get request/i.test(message)) return 'unsupported_request'
+  if (/appsecret_proof/i.test(message)) return 'app_proof'
+  if (/permission/i.test(message)) return 'permission'
+  if (/invalid parameter/i.test(message)) return 'invalid_parameter'
+}
+function loginFailure(
+  stage: LoginStage,
+  status: number,
+  code?: unknown,
+  subcode?: unknown,
+  message?: unknown,
+): never {
   // Never log request URLs, exception details, Graph bodies, IDs or the OAuth code.
   const diagnostic = (n: unknown) =>
     typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n < 100000000 ? n : null
   const metaCode = diagnostic(code)
   const detail = diagnostic(subcode)
+  const category =
+    metaCode === 100 && (stage === 'account_lookup' || stage === 'profile_lookup')
+      ? lookupReason(message)
+      : undefined
   console.warn(
-    JSON.stringify({ event: 'instagram_login_failed', stage, status, code: metaCode, subcode: detail }),
+    JSON.stringify({
+      event: 'instagram_login_failed',
+      stage,
+      status,
+      code: metaCode,
+      subcode: detail,
+      category,
+    }),
   )
   const [label, hint] = loginStages[stage]
   const reason = metaCode
@@ -96,7 +127,14 @@ async function call(url: string, init: RequestInit = {}, stage?: LoginStage) {
   }
   if (stage && (!data || typeof data !== 'object')) loginFailure(stage, status)
   if (!res.ok || data.error || (data.code != null && Number(data.code) !== 0)) {
-    if (stage) loginFailure(stage, status, data.error?.code ?? data.code, data.error?.error_subcode)
+    if (stage)
+      loginFailure(
+        stage,
+        status,
+        data.error?.code ?? data.code,
+        data.error?.error_subcode,
+        data.error?.message,
+      )
     const code = String(data.error?.code ?? data.code ?? res.status)
       .replace(/[^\d]/g, '')
       .slice(0, 12)
@@ -196,6 +234,11 @@ function instagramLabel(username: unknown) {
     )
   return '@' + instagramHandle
 }
+function instagramId(id: unknown) {
+  if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id)
+  if (typeof id === 'string' && /^[1-9]\d*$/.test(id)) return id
+  throw new Problem('Meta did not return a valid Instagram account ID.')
+}
 // Unified Login returns a portfolio system user, never an Instagram user or Page.
 async function unifiedGrant(c: Config, configId: string, code: string, previous?: string) {
   const api = base('facebook')
@@ -212,9 +255,11 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   if (typeof grant.access_token !== 'string' || !grant.access_token)
     throw new Problem('Meta did not return a system-user token. Check the configuration ID.')
   const headers = bearer(grant.access_token)
+  // Use the bare assignment edge in Meta's migration guide (step 7). Read
+  // profile fields on the IG User node, only after establishing one assignment.
   const [business, assigned] = await Promise.all([
     call(api + 'me?fields=client_business_id', { headers }, 'portfolio_lookup'),
-    call(api + 'me/assigned_instagram_accounts?fields=id,username', { headers }, 'account_lookup'),
+    call(api + 'me/assigned_instagram_accounts', { headers }, 'account_lookup'),
   ])
   const businessId = String(business.client_business_id ?? '')
   if (!/^\d+$/.test(businessId))
@@ -223,17 +268,27 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
     throw new Problem(
       'No professional account was shared. Choose your portfolio and Instagram account in Meta.',
     )
-  if (assigned.data.length !== 1 || assigned.paging?.next)
+  if (
+    assigned.data.length !== 1 ||
+    assigned.paging?.next ||
+    assigned.paging?.previous ||
+    (assigned.summary?.total_count != null && Number(assigned.summary.total_count) !== 1)
+  )
     throw new Problem(
       'Share only one Instagram account with MyChats. Review access in Meta and reconnect.',
     )
-  const profile = assigned.data[0]
-  const account = String(profile?.id ?? '')
-  if (!/^\d+$/.test(account) || !profile?.username)
-    throw new Problem('Check Instagram profile access in Meta.')
-  const label = instagramLabel(profile.username)
+  const assignment = assigned.data[0]
+  const account = instagramId(assignment?.id)
+  if (assignment.username != null) instagramLabel(assignment.username)
   if (previous && previous !== account)
     throw new Problem('Disconnect the previous account before changing it.')
+  const profile = await call(api + account + '?fields=id,username', { headers }, 'profile_lookup')
+  if (instagramId(profile.id) !== account)
+    throw new Problem(
+      'The Instagram profile ID did not match the assigned account. Check access in Meta.',
+    )
+  if (!profile.username) throw new Problem('Check Instagram profile access in Meta.')
+  const label = instagramLabel(profile.username)
   // A minimal grant has no business_management permission. Cap our local
   // authorization at 60 days, even if the provider omits expiry.
   const maxAge = 60 * 86400
