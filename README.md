@@ -6,7 +6,7 @@ MyChats manages automated replies for El Hamaayan. A rule connects an inbound ev
 
 | Channel | Supported triggers | Delivery requirement |
 | --- | --- | --- |
-| Instagram professional | Post or Reel comment, direct message | Instagram Login, message and comment grants, subscribed public account |
+| Instagram professional | Post or Reel comment, direct message | Meta Unified Login, an Instagram-compatible configuration, a professional account and approved message and comment grants |
 | Facebook Page | Messenger DM | Page access token and subscribed Page |
 | TikTok in Israel | Incoming DM | Approved TikTok for Business app and Business Messaging access |
 
@@ -17,7 +17,7 @@ See the [before and after editor](docs/editor-comparison.png). The [ManyChat tri
 ## First run
 
 1. Open **First time here? Set up your login**. Use the approved email address and choose a password. Confirm your email, then sign in. Never paste provider secrets into GitHub.
-2. In **Channels**, select Instagram, register the callback and complete authorization using the [connection guide](docs/setup.md). Connection alone does not enable sends.
+2. In **Channels**, select Instagram, register Meta Unified Login, verify the webhook and choose **Continue with Meta** using the [connection guide](docs/setup.md). Connection alone does not enable sends.
 3. Open **Automations → New automation**. Select the account, trigger and media. Add keywords, exclusions and a private reply. Check matches on the right and save.
 4. Review the exact scope and enable the switch only when ready to send real replies. Saving an edit turns the rule off again. Use **Recovery** to review missed requests and scan a recent Instagram post without sending. Check **Activity** for provider acceptance and **Inbox** for human takeover. An accepted API call is not proof of delivery.
 

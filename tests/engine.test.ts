@@ -18,6 +18,9 @@ import {
   callback,
   exchange,
   send,
+  renew,
+  media,
+  type Tokens,
   type Config,
 } from '../supabase/functions/mychats/providers.ts'
 
@@ -126,7 +129,7 @@ test('Fail closed near deadlines and when no DM has arrived', () => {
   assert.ok(!windowOpen('tiktok', now - 2 * day, now))
   assert.ok(windowOpen('instagram', now - 90000, now))
 })
-test('Login exchange registers owned Instagram events and private replies target the comment ID', async (t) => {
+test('Legacy Instagram Login exchange registers owned Instagram events and private replies target the comment ID', async (t) => {
   const config = { appId: '123', secret: 'secret' } as Config
   const auth = new URL(authorize('instagram', config, 'random'))
   assert.equal(auth.searchParams.get('state'), 'random')
@@ -152,4 +155,70 @@ test('Login exchange registers owned Instagram events and private replies target
   const calls = mock.mock.calls
   assert.ok(String(calls[3].arguments[0]).endsWith('/11/subscribed_apps'))
   assert.deepEqual(JSON.parse(String(calls[4].arguments[1]?.body)).recipient, { comment_id: '34' })
+})
+
+test('Unified login resolves an assigned Instagram ID, preserves the portfolio and refuses ambiguous grants', async (t) => {
+  const c = { appId: '123', configId: '567', secret: crypto.randomUUID() } as Config
+  let business: string | undefined = '800'
+  const profile = { id: '600', username: 'spring' }
+  let accounts = [profile]
+  let more = false
+  let subscribed = 0
+  const access = crypto.randomUUID()
+  const mock = t.mock.method(
+    globalThis,
+    'fetch',
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(url))
+      assert.equal(u.origin, 'https://graph.facebook.com')
+      assert.equal(u.searchParams.has('access_token'), false)
+      if (u.pathname.endsWith('/oauth/access_token')) {
+        assert.ok(u.searchParams.get('client_secret') === c.secret)
+        assert.equal(u.searchParams.get('client_id'), '123')
+        assert.equal(u.searchParams.get('redirect_uri'), callback)
+        return Response.json({ access_token: access })
+      }
+      assert.ok(new Headers(init?.headers).get('authorization') === 'Bearer ' + access)
+      if (u.pathname.endsWith('/me')) return Response.json({ id: '900', client_business_id: business })
+      if (u.pathname.endsWith('/me/assigned_instagram_accounts'))
+        return Response.json({ data: accounts, paging: more ? { next: 'more' } : {} })
+      if (u.pathname.endsWith('/600/subscribed_apps')) {
+        assert.equal(init?.method, 'POST')
+        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments')
+        subscribed++
+        return Response.json({ success: true })
+      }
+      throw Error('Unexpected Graph route')
+    },
+  )
+  const connect = (prev?: string) => exchange('instagram', c, 'example', '', prev)
+  accounts = []
+  await assert.rejects(connect(), /No professional account/)
+  accounts = [profile, { id: '601', username: 'other' }]
+  await assert.rejects(connect(), /only one/)
+  accounts = [profile]
+  more = true
+  await assert.rejects(connect(), /only one/)
+  more = false
+  await assert.rejects(connect('601'), /previous account/)
+  business = undefined
+  await assert.rejects(connect(), /system-user/)
+  assert.equal(subscribed, 0)
+  business = '800'
+  const before = Date.now()
+  const result = await connect('600')
+  assert.equal(result.account, '600')
+  assert.equal(result.label, '@spring')
+  assert.equal(subscribed, 1)
+  const tokens: Tokens = result.tokens
+  assert.deepEqual(tokens.unified, { account: '600', businessId: '800', configId: '567' })
+  assert.ok(
+    result.expires &&
+      result.expires.getTime() >= before + 60 * day &&
+      result.expires.getTime() <= Date.now() + 60 * day,
+  )
+  const count = mock.mock.calls.length
+  await assert.rejects(renew('instagram', c, tokens), /Reconnect/)
+  await assert.rejects(media('601', tokens), /changed/)
+  assert.equal(mock.mock.calls.length, count)
 })

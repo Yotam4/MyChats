@@ -1,22 +1,35 @@
 import { useState } from 'react'
 import { ArrowRight, ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
 import { api, date, Dialog, endpoint, Icon, names, Status, usable, type Link, type Task } from './shared'
-import { origin } from '../supabase/functions/mychats/providers'
+import { callback } from '../supabase/functions/mychats/providers'
 const instructions = {
-  instagram:
-    'Use a public professional account. Add Instagram Login, request basic, manage comments and manage messages. Subscribe to comments and messages.',
+  instagram: 'Use a public professional account and a Meta business portfolio.',
   facebook:
     'Use Facebook Login with Page list, metadata and messaging permissions. Subscribe to Page messages. Sign in as a manager of the selected Page.',
   tiktok:
     'Request Business Messaging access and complete the data privacy review. Use a dedicated developer app. Connecting registers the direct message webhook for that app.',
 }
-function CopyField({ title, value }: { title: string; value: string }) {
+function CopyField({
+  title,
+  value,
+  masked = false,
+}: {
+  title: string
+  value: string
+  masked?: boolean
+}) {
   const [ok, set] = useState(false)
   return (
     <label>
       {title}
       <div className="line">
-        <input readOnly value={value} onClick={(e) => e.currentTarget.select()} />
+        <input
+          type={masked ? 'password' : 'text'}
+          autoComplete="off"
+          readOnly
+          value={value}
+          onClick={(e) => e.currentTarget.select()}
+        />
         <button
           type="button"
           aria-label={'Copy ' + title}
@@ -47,10 +60,11 @@ function connect(item: Link, run: Task) {
 }
 function Setup({ item, run, close }: { item: Link; run: Task; close: () => void }) {
   const c = item.channel,
-    tt = c === 'tiktok'
+    tt = c === 'tiktok',
+    ig = c === 'instagram'
   const [verify] = useState(() => crypto.randomUUID().replaceAll('-', ''))
   return (
-    <Dialog title={names[c] + ' developer settings'} onClose={close}>
+    <Dialog title={ig ? 'Instagram · Unified Login' : names[c] + ' developer settings'} onClose={close}>
       <form
         className="stack"
         onSubmit={(e) => {
@@ -67,10 +81,23 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
           )
         }}
       >
-        <p>
-          Register a developer app once for this workspace. After that, anyone with workspace access can
-          sign in with {names[c]}. {instructions[c]}
-        </p>
+        {ig ? (
+          <div className="stack">
+            <p>
+              In Meta, choose <b>API setup with Unified login</b>. {instructions.instagram}
+            </p>
+            <p>
+              Use a 60-day system-user configuration marked <b>Instagram Login Compatible</b>. Choose
+              Instagram accounts only. Select <b>instagram_basic</b>, <b>instagram_manage_comments</b>{' '}
+              and <b>instagram_manage_messages</b>.
+            </p>
+            {item.instagram_login === 'legacy' && (
+              <p>Saving replaces your previous Instagram Login registration.</p>
+            )}
+          </div>
+        ) : (
+          <p>{instructions[c]}</p>
+        )}
         <a
           href={tt ? 'https://business-api.tiktok.com/portal/' : 'https://developers.facebook.com/apps/'}
           target="_blank"
@@ -78,28 +105,34 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
         >
           Open developer dashboard <ArrowUpRight size={15} />
         </a>
-        <CopyField title="OAuth redirect URL" value={origin + '/'} />
+        <CopyField title="OAuth redirect URL" value={callback} />
         <CopyField title="Webhook callback URL" value={endpoint + '/hooks/' + c} />
-        {!tt && <CopyField title="Verification token · copy before saving" value={verify} />}
+        {!tt && <CopyField masked title="Verification token · copy before saving" value={verify} />}
         <div className="pair">
           <label>
-            {c === 'instagram' ? 'Instagram app ID' : 'App ID'}
+            {ig ? 'Meta app ID' : 'App ID'}
             <input name="appId" required inputMode="numeric" pattern="[0-9]+" />
           </label>
           <label>
-            {c === 'instagram' ? 'Instagram app secret' : 'App secret'}
+            {ig ? 'Meta app secret' : 'App secret'}
             <input name="secret" type="password" autoComplete="off" required minLength={10} />
           </label>
         </div>
-        {c === 'instagram' && (
+        {ig && (
           <label>
-            Webhook signing secret, if different
+            Configuration ID
             <input
-              name="signingSecret"
-              type="password"
-              autoComplete="off"
-              placeholder="Defaults to Instagram app secret"
+              aria-label="Configuration ID"
+              name="configId"
+              required
+              inputMode="numeric"
+              pattern="[0-9]{1,40}"
+              placeholder="From the Unified Login configuration"
             />
+            <small>
+              Use the numeric config_id from the login URL. Use the app secret from Meta’s Basic settings
+              to sign webhooks.
+            </small>
           </label>
         )}
         {c === 'facebook' && (
@@ -191,6 +224,7 @@ export default function Connections({
   const c = item.channel,
     title = names[c],
     ready = usable(item)
+  const unified = c === 'instagram' && item.instagram_login !== 'legacy'
   const pending = status(item) === 'Verify webhook'
   return (
     <>
@@ -226,8 +260,11 @@ export default function Connections({
           {!item.configured ? (
             <div className="stack">
               <p>
-                Register your developer app once. Then you can sign in with {title} each time you
-                connect.
+                {unified
+                  ? 'Set up Meta Unified Login once. You can then sign in with Instagram or Facebook.'
+                  : 'Register your developer app once. Then you can sign in with ' +
+                    title +
+                    ' each time you connect.'}
               </p>
               <button className="primary" onClick={() => set(item)}>
                 <Settings2 size={16} />
@@ -236,9 +273,22 @@ export default function Connections({
             </div>
           ) : (
             <>
+              {unified && (
+                <p>
+                  <b>Meta Unified Login</b> · Share one Instagram professional account. MyChats reads its
+                  profile and posts, matches comments and sends private replies to eligible messages.
+                </p>
+              )}
+              {c === 'instagram' && !unified && <small>Existing Instagram Login registration</small>}
               {item.connected && <Status active={ready}>{status(item)}</Status>}
               {pending && (
                 <p>Verify the webhook URL and token in Meta, then refresh to enable automations.</p>
+              )}
+              {unified && !item.verified_at && !item.connected && (
+                <p>
+                  Verify your webhook in Meta, subscribe to comments and messages, then refresh. Sign-in
+                  never enables an automation.
+                </p>
               )}
               {ready ? (
                 <button className="primary" onClick={create}>
@@ -246,7 +296,7 @@ export default function Connections({
                 </button>
               ) : (
                 <>
-                  {!item.connected && (
+                  {!item.connected && !unified && (
                     <p>
                       Sign in to {title} and approve access. MyChats will subscribe to new{' '}
                       {c === 'instagram' ? 'comments and messages' : 'messages'}.
@@ -254,15 +304,19 @@ export default function Connections({
                   )}
                   <button className="primary" onClick={() => connect(item, run)}>
                     <Link2 size={16} />
-                    {(item.connected ? 'Reconnect ' : 'Continue with ') + title}
+                    {(item.connected ? 'Reconnect ' : 'Continue with ') +
+                      (!item.connected && unified ? 'Meta' : title)}
                   </button>
                 </>
               )}
               <small>
                 {c !== 'tiktok' &&
                   (item.verified_at ? 'Callback verified · ' : 'Callback unverified · ')}
+                {c === 'instagram' && item.signed_at && 'Signed webhook ' + date(item.signed_at) + ' · '}
                 {item.received_at ? 'Last inbound ' + date(item.received_at) : 'No inbound events yet'}
-                {item.expires ? ' · Token expires ' + date(item.expires) : ''}
+                {item.expires
+                  ? (unified ? ' · Reconnect by ' : ' · Token expires ') + date(item.expires)
+                  : ''}
               </small>
               <div className="line wrap">
                 {!item.connected ? (

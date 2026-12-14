@@ -4,6 +4,7 @@ export const callback = origin + '/'
 export const graph = 'v27.0'
 export type Config = {
   appId: string
+  configId?: string
   secret: string
   verify: string
   pageId: string
@@ -12,7 +13,11 @@ export type Config = {
   clientSecret: string
   signingSecret: string
 }
-export type Tokens = { access: string; refresh?: string }
+export type Tokens = {
+  access: string
+  refresh?: string
+  unified?: { businessId: string; configId: string; account: string }
+}
 export class Problem extends Error {
   constructor(
     message: string,
@@ -21,10 +26,21 @@ export class Problem extends Error {
     super(message)
   }
 }
+export class AccessRevoked extends Problem {
+  constructor() {
+    super('Account access expired or was revoked. Reconnect in Channels.', 422)
+  }
+}
 const base = (channel: Channel) =>
   channel === 'tiktok'
     ? 'https://business-api.tiktok.com/open_api/v1.3/'
     : 'https://graph.' + channel + '.com/' + graph + '/'
+function graphFor(channel: Channel, token: Tokens, account: string) {
+  if (!token.unified) return base(channel)
+  if (channel !== 'instagram' || token.unified.account !== account)
+    throw new Problem('Instagram account changed. Reconnect in Channels.')
+  return base('facebook')
+}
 const query = (url: string, params: Record<string, string>) => url + '?' + new URLSearchParams(params)
 const post = (body: unknown, headers: Record<string, string> = {}) => ({
   method: 'POST',
@@ -39,6 +55,7 @@ async function call(url: string, init: RequestInit = {}) {
     const code = String(data.error?.code ?? data.code ?? res.status)
       .replace(/[^\d]/g, '')
       .slice(0, 12)
+    if (data.error?.code === 190) throw new AccessRevoked()
     throw new Problem(
       'Provider rejected request (' + code + '). Check permissions and account settings.',
       422,
@@ -74,6 +91,17 @@ export function authorize(channel: Channel, c: Config, state: string) {
     return url.toString()
   }
   const ig = channel === 'instagram'
+  if (ig && c.configId) {
+    // The configuration owns the scopes and assets. Never request extra scope.
+    return query('https://www.facebook.com/dialog/oauth', {
+      client_id: c.appId,
+      config_id: c.configId,
+      redirect_uri: callback,
+      response_type: 'code',
+      prompt: 'login',
+      state,
+    })
+  }
   return query(
     ig
       ? 'https://www.instagram.com/oauth/authorize'
@@ -111,7 +139,68 @@ async function ttToken(c: Config, params: Record<string, string>) {
     ...tokenInfo(data.access_token, data.expires_in, data.refresh_token),
   }
 }
-export async function exchange(channel: Channel, c: Config, code: string, hook: string) {
+// Unified Login returns a portfolio system user, never an Instagram user or Page.
+async function unifiedGrant(c: Config, configId: string, code: string, previous?: string) {
+  const api = base('facebook')
+  const grant = await call(
+    query(api + 'oauth/access_token', {
+      client_id: c.appId,
+      client_secret: c.secret,
+      redirect_uri: callback,
+      code,
+    }),
+  )
+  if (typeof grant.access_token !== 'string' || !grant.access_token)
+    throw new Problem('Meta did not return a system-user token. Check the configuration ID.')
+  const headers = bearer(grant.access_token)
+  const [business, assigned] = await Promise.all([
+    call(api + 'me?fields=client_business_id', { headers }),
+    call(api + 'me/assigned_instagram_accounts?fields=id,username', { headers }),
+  ])
+  const businessId = String(business.client_business_id ?? '')
+  if (!/^\d+$/.test(businessId))
+    throw new Problem('Choose an Instagram Login Compatible system-user configuration in Meta.')
+  if (!Array.isArray(assigned.data) || !assigned.data.length)
+    throw new Problem(
+      'No professional account was shared. Choose your portfolio and Instagram account in Meta.',
+    )
+  if (assigned.data.length !== 1 || assigned.paging?.next)
+    throw new Problem(
+      'Share only one Instagram account with MyChats. Review access in Meta and reconnect.',
+    )
+  const profile = assigned.data[0]
+  const account = String(profile?.id ?? '')
+  if (!/^\d+$/.test(account) || !profile?.username)
+    throw new Problem('Check Instagram profile access in Meta.')
+  if (previous && previous !== account)
+    throw new Problem('Disconnect the previous account before changing it.')
+  // A minimal grant has no business_management permission. Cap our local
+  // authorization at 60 days, even if the provider omits expiry.
+  const maxAge = 60 * 86400
+  const seconds = Number(grant.expires_in ?? 0)
+  if (!Number.isFinite(seconds) || seconds < 0)
+    throw new Problem('Invalid grant expiry. Reconnect in Meta.')
+  const expires = new Date(Date.now() + Math.min(seconds || maxAge, maxAge) * 1000)
+  const tokens: Tokens = { access: grant.access_token, unified: { businessId, configId, account } }
+  await subscribe(api, account, tokens.access, 'messages,comments')
+  return { tokens, expires, account, label: '@' + profile.username }
+}
+async function subscribe(api: string, account: string, access: string, fields: string) {
+  const subscribed = await call(api + account + '/subscribed_apps', {
+    method: 'POST',
+    headers: bearer(access),
+    body: new URLSearchParams({ subscribed_fields: fields }),
+  })
+  if (!subscribed.success) throw new Problem('Webhook subscription did not succeed.')
+}
+export async function exchange(
+  channel: Channel,
+  c: Config,
+  code: string,
+  hook: string,
+  previous?: string,
+) {
+  if (channel === 'instagram' && c.configId) return unifiedGrant(c, c.configId, code, previous)
   const api = base(channel)
   if (channel === 'tiktok') {
     const grant = await ttToken(c, {
@@ -174,20 +263,16 @@ export async function exchange(channel: Channel, c: Config, code: string, hook: 
     access = page.access_token
   }
   if (!/^\d+$/.test(account) || !access) throw new Problem('Missing account or permissions.')
-  const subscribed = await call(api + account + '/subscribed_apps', {
-    method: 'POST',
-    headers: bearer(access),
-    body: new URLSearchParams({
-      subscribed_fields: channel === 'instagram' ? 'messages,comments' : 'messages',
-    }),
-  })
-  if (!subscribed.success) throw new Problem('Webhook subscription did not succeed.')
+  if (previous && previous !== account)
+    throw new Problem('Disconnect the previous account before changing it.')
+  await subscribe(api, account, access, channel === 'instagram' ? 'messages,comments' : 'messages')
   return { account, label, ...tokenInfo(access, ttl) }
 }
 export async function renew(channel: Channel, c: Config, token: Tokens) {
   if (channel === 'tiktok' && token.refresh)
     return ttToken(c, { grant_type: 'refresh_token', refresh_token: token.refresh })
-  if (channel !== 'instagram') throw new Problem('Reconnect this channel.')
+  if (channel !== 'instagram' || token.unified || c.configId)
+    throw new Problem('Reconnect this channel.')
   const result = await call(
     query('https://graph.instagram.com/refresh_access_token', {
       grant_type: 'ig_refresh_token',
@@ -213,7 +298,7 @@ function imageUrl(value?: string) {
 }
 export async function media(account: string, token: Tokens) {
   const { data } = await call(
-    base('instagram') +
+    graphFor('instagram', token, account) +
       account +
       '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url&limit=50',
     { headers: bearer(token.access) },
@@ -236,7 +321,7 @@ export async function send(
 ) {
   const tt = channel === 'tiktok'
   const result = await call(
-    base(channel) + (tt ? 'business/message/send/' : account + '/messages'),
+    graphFor(channel, token, account) + (tt ? 'business/message/send/' : account + '/messages'),
     post(
       payload(channel, account, recipient, comment, body),
       tt ? { 'Access-Token': token.access } : bearer(token.access),
@@ -253,7 +338,10 @@ export async function comments(account: string, token: Tokens, post: string) {
   if (!owned.some((item: { id: string }) => item.id === post))
     throw new Problem('Choose a recent post from this account.')
   const page = await call(
-    query(base('instagram') + post + '/comments', { fields: 'id,from,text,timestamp', limit: '100' }),
+    query(graphFor('instagram', token, account) + post + '/comments', {
+      fields: 'id,from,text,timestamp',
+      limit: '100',
+    }),
     { headers: bearer(token.access) },
   )
   if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')

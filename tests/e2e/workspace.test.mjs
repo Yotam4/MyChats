@@ -53,6 +53,11 @@ test('Private workspace in Chromium', async (t) => {
     const verify = tt ? null : await page.getByLabel(/^Verification token/).inputValue()
     await set('appId', appId)
     await set('secret', secret)
+    if (name === 'Instagram') {
+      await set('configId', '123456')
+      assert.equal(await page.getByLabel('Meta app ID').inputValue(), appId)
+      assert.equal(await page.locator('[name=signingSecret]').count(), 0)
+    }
     if (name === 'Facebook') await set('pageId', '33')
     if (tt) {
       await set('clientKey', 'fixture-client')
@@ -76,7 +81,7 @@ test('Private workspace in Chromium', async (t) => {
     }
   }
   const consent = async (name, what = 'Allow') => {
-    await btn('Continue with ' + name).click()
+    await btn('Continue with ' + (name === 'Instagram' ? 'Meta' : name)).click()
     await page.getByRole('link', { name: what }).click()
     await btn('Channels').waitFor()
     await settle()
@@ -93,8 +98,21 @@ test('Private workspace in Chromium', async (t) => {
       await consent('Instagram')
       await visible('@trail_test')
       const url = seen.consents.at(-1)
-      assert.equal(url.pathname, '/oauth/authorize')
-      assert.match(url.searchParams.get('scope'), /instagram_business_manage_comments/)
+      assert.equal(url.origin + url.pathname, 'https://www.facebook.com/dialog/oauth')
+      assert.equal(url.searchParams.get('client_id'), '111')
+      assert.equal(url.searchParams.get('config_id'), '123456')
+      assert.equal(url.searchParams.get('prompt'), 'login')
+      assert.equal(url.searchParams.get('response_type'), 'code')
+      assert.equal(url.searchParams.has('scope'), false)
+      assert.equal(url.searchParams.has('client_secret'), false)
+      const ws = await (await request('workspace')).json()
+      const connected = ws.connections.find((c) => c.channel === 'instagram')
+      assert.equal(connected.instagram_login, 'unified')
+      assert.equal(connected.account, '11')
+      assert.ok(connected.verified_at)
+      assert.equal(ws.rules.length, 0)
+      assert.equal(JSON.stringify(ws).includes('synthetic-system-user'), false)
+      assert.equal(seen.sends.length, 0)
       assert.deepEqual(seen.exchanges, [['approved', origin]])
       assert.deepEqual(seen.registered, ['messages,comments'])
       const replay = await request('callback', {
@@ -103,6 +121,34 @@ test('Private workspace in Chromium', async (t) => {
         code: 'approved',
       })
       assert.equal(replay.status, 400)
+    },
+  )
+  await t.test(
+    'Signed dashboard samples prove reception without activating rules or entering the inbox',
+    async () => {
+      const sample = {
+        object: 'instagram',
+        entry: [
+          {
+            id: '4488',
+            time: Date.now(),
+            changes: [
+              {
+                field: 'comments',
+                value: { id: 'demo', from: { id: '42' }, media: { id: '1' }, text: 'demo' },
+              },
+            ],
+          },
+        ],
+      }
+      assert.equal((await request('hooks/instagram', sample)).status, 403)
+      await event('instagram', sample)
+      const ws = await (await request('workspace')).json()
+      const channel = ws.connections.find((c) => c.channel === 'instagram')
+      assert.ok(channel.signed_at)
+      assert.equal(channel.received_at, null)
+      assert.deepEqual(ws.events, [])
+      assert.deepEqual(seen.sends, [])
     },
   )
   await t.test('TikTok account consent automatically registers direct messages', async () => {

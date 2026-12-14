@@ -12,6 +12,8 @@ export type Link = {
   connected: boolean
   expires: string | null
   issue: string | null
+  instagram_login: 'unified' | 'legacy' | null
+  signed_at: string | null
   verified_at: string | null
   received_at: string | null
 }
@@ -70,7 +72,7 @@ export async function api<T = unknown>(action: string, body: unknown = {}): Prom
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(action === 'callback' ? 40000 : 25000),
   })
   const data = await r.json()
   if (!r.ok) {

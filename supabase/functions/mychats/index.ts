@@ -10,7 +10,17 @@ import {
   type Config,
   type Tokens,
 } from './providers.ts'
-import { sql, readSecret, saveSecret, ingest, discover, manual, drain, recover } from './store.ts'
+import {
+  sql,
+  markRevoked,
+  readSecret,
+  saveSecret,
+  ingest,
+  discover,
+  manual,
+  drain,
+  recover,
+} from './store.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -46,6 +56,11 @@ const ruleSchema = z.object({
   priority: z.number().int().min(0).max(100),
 })
 const appSchema = z.object({
+  configId: z
+    .string()
+    .trim()
+    .regex(/^\d{1,40}$/)
+    .optional(),
   appId: z.string().trim().regex(/^\d+$/),
   secret: z.string().trim().min(10),
   verify: z.string().trim().min(20),
@@ -112,7 +127,7 @@ async function workspace(email: string, summary: boolean) {
     select
       (select json_agg(c order by c.channel) from (
         select channel,app_secret is not null as configured,token_secret is not null as connected,
-          label,account,expires,verified_at,received_at,issue from mychats.channels
+          label,account,expires,verified_at,received_at,issue,instagram_login,signed_at from mychats.channels
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.*, (select count(*)::int from mychats.events e
@@ -231,22 +246,30 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
  where e.thread=t.id and e.id=${uuid.parse(b.id)} and e.kind<>'manual'
  and e.status not in ('queued','sending') returning e.id`
     if (!updated.length) throw new Problem('Case unavailable or still sending. Refresh the workspace.')
-  } else if (action === 'discover') {
+  } else if (action === 'discover' || action === 'media') {
     const [link] =
-      await sql`select * from mychats.channels where channel='instagram' and token_secret is not null`
-    if (!link) throw new Problem('Connect Instagram to scan comments.')
-    const post = z.string().regex(/^\d+$/).parse(b.media)
-    const page = await comments(link.account, await readSecret<Tokens>(sql, link.token_secret), post)
-    return { ...(await discover(link.account, post, page.items)), more: page.more }
-  } else if (action === 'media') {
-    const [link] =
-      await sql`select * from mychats.channels where channel='instagram' and token_secret is not null`
-    if (!link) throw new Problem('Connect Instagram to list your posts.')
-    return { items: await media(link.account, await readSecret<Tokens>(sql, link.token_secret)) }
+      await sql`select account,token_secret from mychats.channels where channel='instagram' and token_secret is not null and issue is null and (expires is null or expires>now())`
+    if (!link) throw new Problem('Connect Instagram to read posts and comments.')
+    const tokens = await readSecret<Tokens>(sql, link.token_secret)
+    try {
+      if (action === 'media') return { items: await media(link.account, tokens) }
+      const post = z.string().regex(/^\d+$/).parse(b.media)
+      const page = await comments(link.account, tokens, post)
+      return { ...(await discover(link.account, post, page.items)), more: page.more }
+    } catch (error) {
+      await markRevoked(link.token_secret, error)
+      throw error
+    }
   } else {
     const channel = platform.parse(b.channel)
     if (action === 'configure') {
       const c = appSchema.parse(b.config)
+      if (channel === 'instagram') {
+        if (!c.configId || c.appId === c.configId)
+          throw new Problem('Enter the separate Meta app ID and Unified Login configuration ID.')
+        if (c.signingSecret)
+          throw new Problem('Unified Login uses the Meta app secret for webhook signatures.')
+      } else if (c.configId) throw new Problem('Configuration IDs apply to Instagram only.')
       if (channel === 'facebook' && !/^\d+$/.test(c.pageId))
         throw new Problem('Enter the numeric Facebook Page ID.')
       if (channel === 'tiktok') {
@@ -258,13 +281,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
         if (row.token_secret) throw new Problem('Disconnect first to change credentials.')
         const ref = await saveSecret(tx, c, row.app_secret)
-        await tx`update mychats.channels set app_secret=${ref},generation=gen_random_uuid(),issue=null,verified_at=null where channel=${channel}`
+        await tx`update mychats.channels set app_secret=${ref},instagram_login=${channel === 'instagram' ? 'unified' : null},signed_at=null,generation=gen_random_uuid(),issue=null,verified_at=null where channel=${channel}`
       })
     } else if (action === 'forget') {
       await sql.begin(async (tx) => {
         const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
         if (row.token_secret) throw new Problem('Disconnect before removing developer settings.')
-        await tx`update mychats.channels set app_secret=null,verified_at=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`update mychats.channels set app_secret=null,instagram_login=null,signed_at=null,verified_at=null,generation=gen_random_uuid() where channel=${channel}`
         await tx`delete from vault.secrets where id=${row.app_secret}`
       })
     } else if (action === 'disconnect') {
@@ -293,6 +316,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         await readSecret<Config>(sql, row.app_secret),
         z.string().min(1).parse(b.code),
         hook(channel),
+        row.account,
       )
       await sql.begin(async (tx) => {
         const [current] =
@@ -313,7 +337,11 @@ async function webhook(req: Request, url: URL, channel: Channel) {
   const c = await readSecret<Config>(sql, row.app_secret)
   if (req.method === 'GET' && channel !== 'tiktok') {
     const p = url.searchParams
-    if (p.get('hub.mode') !== 'subscribe' || p.get('hub.verify_token') !== c.verify)
+    if (
+      !p.get('hub.challenge') ||
+      p.get('hub.mode') !== 'subscribe' ||
+      p.get('hub.verify_token') !== c.verify
+    )
       throw new Problem('Rejected.', 403)
     await sql`update mychats.channels set verified_at=now() where channel=${channel} and app_secret=${row.app_secret}`
     return new Response(p.get('hub.challenge'), { headers: { 'content-type': 'text/plain' } })
@@ -324,10 +352,15 @@ async function webhook(req: Request, url: URL, channel: Channel) {
     req.headers.get(channel === 'tiktok' ? 'tiktok-signature' : 'x-hub-signature-256') ?? ''
   if (!(await verify(channel, raw, signature, c.signingSecret || c.secret)))
     throw new Problem('Invalid signature.', 403)
-  const events = parseEvents(channel, parseJson(raw)).filter((ev) => ev.account === row.account)
+  const data = parseJson(raw)
+  const events = parseEvents(channel, data).filter((ev) => ev.account === row.account)
+  // Dashboard test payloads need not match our account. Record signature proof
+  // separately so they never appear as a real conversation or authorize sends.
+  if (!events.length && channel === 'instagram' && data.object === 'instagram')
+    await sql`update mychats.channels set signed_at=now() where channel=${channel} and app_secret=${row.app_secret}`
   if (events.length) {
     await ingest(events)
-    await sql`update mychats.channels set received_at=now() where channel=${channel}`
+    await sql`update mychats.channels set received_at=now(),signed_at=now() where channel=${channel} and generation=${row.generation}`
     EdgeRuntime.waitUntil(drain())
   }
   return new Response('OK')

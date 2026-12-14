@@ -41,13 +41,18 @@ export async function browserApp(t) {
         return json({ email, email_confirmed_at: new Date(), id: user })
       if (url === auth + 'logout?scope=local') return json({})
     }
-    if (url === 'https://api.instagram.com/oauth/access_token') {
-      seen.exchanges.push([init.body.get('code'), init.body.get('redirect_uri')])
-      return json({ access_token: 'ig-short', user_id: 11 })
-    }
-    if (host === 'https://graph.instagram.com') {
-      if (pathname === '/access_token') return json({ access_token: 'ig-long', expires_in: 5000000 })
-      if (pathname.endsWith('/me')) return json({ user_id: '11', username: 'trail_test' })
+    if (host === 'https://graph.facebook.com' && pathname.startsWith('/v27.0/')) {
+      if (pathname.endsWith('/oauth/access_token') && searchParams.get('client_id') === '111') {
+        seen.exchanges.push([searchParams.get('code'), searchParams.get('redirect_uri')])
+        return json({ access_token: 'synthetic-system-user', expires_in: 5184000 })
+      }
+      if (pathname.endsWith('/me') && searchParams.get('fields') === 'client_business_id')
+        return json({ id: '999', client_business_id: '99999' })
+      if (
+        pathname.endsWith('/me/assigned_instagram_accounts') &&
+        searchParams.get('fields') === 'id,username'
+      )
+        return json({ data: [{ id: '11', username: 'trail_test' }] })
       if (pathname.endsWith('/11/subscribed_apps')) {
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })
@@ -150,11 +155,7 @@ export async function browserApp(t) {
           body: await r.text(),
         })
       }
-      if (
-        ['https://www.instagram.com', 'https://www.tiktok.com', 'https://www.facebook.com'].includes(
-          url.origin,
-        )
-      ) {
+      if (['https://www.tiktok.com', 'https://www.facebook.com'].includes(url.origin)) {
         seen.consents.push(url)
         const state = url.searchParams.get('state')
         assert.match(state, /^[a-f0-9-]{36}$/)

@@ -6,11 +6,14 @@ import { createHmac, randomUUID } from 'node:crypto'
 
 test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const { request, handler, email, user, sql, db, pending, saveSecret } = await start(t)
+  let revoked = false
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
     if (url === 'https://test.invalid/auth/v1/user')
       return Response.json({ email, email_confirmed_at: new Date(), id: user })
+    if (revoked && url.includes('/11/media?'))
+      return Response.json({ error: { code: 190 } }, { status: 400 })
     if (url.includes('/11/media?')) return Response.json({ data: [{ id: '25' }] })
     if (url.includes('/25/comments?'))
       return Response.json({
@@ -45,9 +48,14 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     return data
   }
   const secret = 'test-signing-key'
+  const legacySubmission = await request('configure', {
+    channel: 'instagram',
+    config: { appId: '111', secret, verify: randomUUID() },
+  })
+  assert.equal(legacySubmission.status, 400)
   await api('configure', {
     channel: 'instagram',
-    config: { appId: '111', secret, verify: 'abcdefghijklmnopqrstuvwx' },
+    config: { appId: '111', configId: '222', secret, verify: 'abcdefghijklmnopqrstuvwx' },
   })
   const challenge = await handler(
     new Request(
@@ -57,7 +65,10 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(await challenge.text(), 'hello')
   const connState = await api('connect', { channel: 'instagram' })
   assert.equal(new URL(connState.url).searchParams.get('state'), connState.state)
-  const ref = await saveSecret(sql, { access: 'stub' })
+  const ref = await saveSecret(sql, {
+    access: 'stub',
+    unified: { configId: '222', businessId: '33', account: '11' },
+  })
   await sql`update mychats.channels set token_secret=${ref},account='11' where channel='instagram'`
   await api('save', {
     rule: {
@@ -154,6 +165,12 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(full.threads.length, 7)
   assert.equal(full.events.filter((e) => e.reason === 'Imported for review').length, 101)
   assert.equal(sends.length, 2)
+  revoked = true
+  assert.equal((await request('media')).status, 422)
+  assert.match(
+    (await api('workspace')).connections.find((x) => x.channel === 'instagram').issue,
+    /Reconnect/,
+  )
   await api('disconnect', { channel: 'instagram' })
   const final = await api('workspace')
   assert.equal(final.rules[0].enabled, false)

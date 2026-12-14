@@ -26,6 +26,10 @@ export async function schema() {
       .replace("encode(extensions.gen_random_bytes(32),'hex')", "'worker'"),
   )
   await db.exec(readFileSync('supabase/migrations/20261214085206_review_outcomes.sql', 'utf8'))
+  const unified = readdirSync('supabase/migrations').find((f) =>
+    f.endsWith('_instagram_unified_login.sql'),
+  )
+  await db.exec('begin;' + readFileSync('supabase/migrations/' + unified, 'utf8') + 'commit;')
   return db
 }
 export async function start(t) {

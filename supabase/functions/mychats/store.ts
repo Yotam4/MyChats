@@ -1,6 +1,6 @@
 import postgres from 'postgres'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
-import { Problem, send, renew, type Tokens, type Config } from './providers.ts'
+import { AccessRevoked, Problem, send, renew, type Tokens, type Config } from './providers.ts'
 
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
@@ -20,10 +20,21 @@ export async function saveSecret(db: DB, value: unknown, old?: string) {
   if (old) await db`delete from vault.secrets where id=${old}`
   return row.id
 }
+export async function markRevoked(ref: string, err: unknown) {
+  if (err instanceof AccessRevoked) {
+    await sql`update mychats.channels set issue=${err.message} where token_secret=${ref}`
+  }
+}
 export async function renewToken(channel: Channel) {
   await sql.begin(async (tx) => {
     const [link] = await tx`select * from mychats.channels where channel=${channel} for update`
-    if (!link.token_secret || !link.expires || +link.expires > Date.now() + 8 * 3600000) return
+    if (
+      link.instagram_login === 'unified' ||
+      !link.token_secret ||
+      !link.expires ||
+      +link.expires > Date.now() + 8 * 3600000
+    )
+      return
     const cfg = await readSecret<Config>(tx, link.app_secret)
     const token = await readSecret<Tokens>(tx, link.token_secret)
     const grant = await renew(channel, cfg, token)
@@ -130,7 +141,7 @@ async function claim() {
     }
     const token = await readSecret<Tokens>(tx, link.token_secret)
     await tx`update mychats.events set status='sending',claimed=now() where id=${event.id}`
-    return { event, thread, token }
+    return { event, thread, token, ref: link.token_secret }
   })
 }
 export async function drain() {
@@ -150,6 +161,7 @@ export async function drain() {
       )
       await sql`update mychats.events set status='accepted',provider_id=${receipt},finished=now() where id=${event.id}`
     } catch (e) {
+      await markRevoked(task.ref, e)
       const known = e instanceof Problem
       await sql`update mychats.events set finished=now(),status=${known ? 'failed' : 'unknown'},reason=${known ? e.message : 'Check the provider inbox before responding'} where id=${event.id}`
     }
@@ -157,12 +169,12 @@ export async function drain() {
 }
 export async function recover() {
   const expiring =
-    await sql`select channel from mychats.channels where token_secret is not null and expires<now()+interval '8 hours'`
-  for (const { channel } of expiring) {
+    await sql`select channel,generation from mychats.channels where token_secret is not null and instagram_login is distinct from 'unified' and expires<now()+interval '8 hours'`
+  for (const { channel, generation } of expiring) {
     try {
       await renewToken(channel)
     } catch {
-      await sql`update mychats.channels set issue='Token refresh failed. Reconnect.' where channel=${channel}`
+      await sql`update mychats.channels set issue='Token refresh failed. Reconnect.' where channel=${channel} and generation=${generation}`
     }
   }
   await drain()
