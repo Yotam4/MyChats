@@ -11,6 +11,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   let profileId = '11'
   let subscriptions = 0
   let rejectSubscription = false
+  let denyAssignment = false
+  let profileReads = 0
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
@@ -19,8 +21,18 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     if (url.startsWith('https://graph.facebook.com/v27.0/oauth/access_token?'))
       return Response.json({ access_token: randomUUID(), expires_in: 5184000 })
     if (url.endsWith('/me?fields=client_business_id')) return Response.json({ client_business_id: '33' })
-    if (url.endsWith('/me/assigned_instagram_accounts')) return Response.json({ data: [{ id: '11' }] })
-    if (url.endsWith('/11?fields=id,username')) return Response.json({ id: profileId, username })
+    if (url.endsWith('/me/assigned_instagram_accounts')) {
+      if (denyAssignment)
+        return Response.json(
+          { error: { code: 100, message: 'Permission denied for instagram_basic' } },
+          { status: 400 },
+        )
+      return Response.json({ data: [{ id: '11' }] })
+    }
+    if (url.endsWith('/11?fields=id,username')) {
+      profileReads++
+      return Response.json({ id: profileId, username })
+    }
     if (url.endsWith('/11/subscribed_apps')) {
       if (rejectSubscription)
         return Response.json({ error: { code: 100, message: 'private' } }, { status: 400 })
@@ -103,6 +115,30 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   }
   const countSecrets = async () => (await sql`select count(*)::int as n from vault.secrets`)[0].n
   const initialCount = await countSecrets()
+  denyAssignment = true
+  const log = t.mock.method(console, 'warn', () => {})
+  const denied = await request('callback', await grant())
+  assert.equal(denied.status, 422)
+  assert.match((await denied.json()).error, /Instagram assignment lookup failed \(Meta 100\)/)
+  assert.equal(log.mock.calls.length, 1)
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
+    event: 'instagram_login_failed',
+    stage: 'account_lookup',
+    status: 400,
+    code: 100,
+    subcode: null,
+    category: 'permission',
+    permission_mentions: ['instagram_basic'],
+    access_mentions: [],
+    portfolio: 'id_present',
+  })
+  assert.equal(profileReads, 0)
+  assert.equal(subscriptions, 0)
+  assert.equal(sends.length, 0)
+  assert.equal(await countSecrets(), initialCount)
+  assert.deepEqual(await instagram(), before)
+  log.mock.resetCalls()
+  denyAssignment = false
   for (const other of ['el.amaayan', 'personal_example']) {
     username = other
     const callback = { ...(await grant()), expectedHandle: other }
@@ -124,7 +160,6 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(subscriptions, 0)
   profileId = '11'
   rejectSubscription = true
-  const log = t.mock.method(console, 'warn', () => {})
   const failed = await request('callback', await grant())
   assert.equal(failed.status, 422)
   const { error } = await failed.json()

@@ -325,6 +325,10 @@ test('Unified login reports only the failed Graph stage and bounded numeric diag
       status: 400,
       code: 100,
       subcode: 33,
+      ...(stage === 'account_lookup' ? { portfolio: 'id_present' } : {}),
+      ...(['account_lookup', 'profile_lookup'].includes(stage)
+        ? { permission_mentions: [], access_mentions: [] }
+        : {}),
     })
   }
   for (const [variant, status] of [
@@ -396,6 +400,103 @@ test('Instagram assignment and profile failures stay distinct, redacted and read
       code: 100,
       subcode: null,
       category,
+      ...(assignmentFailed ? { portfolio: 'id_present' } : {}),
+      permission_mentions: [],
+      access_mentions: [],
+    })
+  }
+})
+
+test('Meta 100 permission diagnostics expose only static mentions and the parallel portfolio outcome', async (t) => {
+  const secret = crypto.randomUUID()
+  const config = { appId: '123', configId: '456', secret } as Config
+  const warnings: string[] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => {
+    assert.equal(args.length, 1)
+    warnings.push(String(args[0]))
+  })
+  let description = ''
+  let hasId = true
+  const paths: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(input))
+    paths.push(u.pathname)
+    assert.equal(u.origin, 'https://graph.facebook.com')
+    assert.equal(init?.method ?? 'GET', 'GET')
+    if (u.pathname === '/v27.0/oauth/access_token') return Response.json({ access_token: secret })
+    assert.ok(new Headers(init?.headers).get('authorization') === 'Bearer ' + secret)
+    if (u.pathname === '/v27.0/me') {
+      assert.equal(u.search, '?fields=client_business_id')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return Response.json(hasId ? { client_business_id: '123456789012345' } : { id: '777' })
+    }
+    assert.equal(u.pathname, '/v27.0/me/assigned_instagram_accounts')
+    assert.equal(u.search, '')
+    return Response.json(
+      {
+        error: {
+          code: 100,
+          type: secret,
+          message: description + ' ' + secret + ' owner@example.invalid',
+          error_data: { details: secret, extra: 'ads_read' },
+          error_user_msg: secret,
+          fbtrace_id: secret,
+        },
+      },
+      { status: 400 },
+    )
+  })
+  const cases = [
+    ['Missing permission', 'id_present', [], []],
+    ['No permission for fake_instagram_basic or business_management_extra', 'id_present', [], []],
+    [
+      'Requires INSTAGRAM_BASIC permission and Advanced Access',
+      'id_present',
+      ['instagram_basic'],
+      ['access_level'],
+    ],
+    [
+      'Permission denied for System User. Requires business_management or ads_management',
+      'id_present',
+      ['business_management', 'ads_management'],
+      ['system_user'],
+    ],
+    [
+      'Missing permission for Instagram Tester and app role',
+      'id_present',
+      [],
+      ['app_role', 'instagram_tester'],
+    ],
+    ['No permission for this business portfolio', 'id_missing', [], ['portfolio_control']],
+  ] as const
+  for (const [message, portfolio, permission_mentions, access_mentions] of cases) {
+    description = message
+    hasId = portfolio === 'id_present'
+    paths.length = 0
+    await assert.rejects(
+      exchange('instagram', config, secret, ''),
+      (err: Error) =>
+        err.message.startsWith('Instagram assignment lookup failed (Meta 100).') &&
+        !err.message.includes(secret) &&
+        !err.message.includes('owner@') &&
+        !err.message.includes(message),
+    )
+    assert.deepEqual(paths, [
+      '/v27.0/oauth/access_token',
+      '/v27.0/me',
+      '/v27.0/me/assigned_instagram_accounts',
+    ])
+    assert.equal(warnings.length, 1)
+    assert.deepEqual(JSON.parse(warnings.shift()!), {
+      event: 'instagram_login_failed',
+      stage: 'account_lookup',
+      status: 400,
+      code: 100,
+      subcode: null,
+      category: 'permission',
+      portfolio,
+      permission_mentions,
+      access_mentions,
     })
   }
 })

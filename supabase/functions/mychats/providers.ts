@@ -77,22 +77,57 @@ function lookupReason(message: unknown) {
   if (/permission/i.test(message)) return 'permission'
   if (/invalid parameter/i.test(message)) return 'invalid_parameter'
 }
+// Only names from these local lists may leave this function. A mention in a
+// provider error is not proof of a missing grant or a reason to request it.
+const permissionNames = [
+  'instagram_basic',
+  'instagram_manage_comments',
+  'instagram_manage_messages',
+  'instagram_business_basic',
+  'business_management',
+  'pages_read_engagement',
+  'pages_show_list',
+  'ads_management',
+  'ads_read',
+] as const
+const accessPatterns = {
+  app_role: /\b(?:app role|role on (?:the |this )?app|app admin(?:istrator)?|app developer)\b/i,
+  instagram_tester: /\b(?:instagram tester|tester invite)\b/i,
+  access_level: /\b(?:standard access|advanced access|app review|development mode|live mode)\b/i,
+  portfolio_control: /\b(?:business admin(?:istrator)?|full control|business portfolio)\b/i,
+  system_user: /\bsystem[-_ ]?user\b/i,
+  asset_assignment: /\b(?:assigned assets?|asset assignment|assigned instagram accounts?)\b/i,
+} as const
+function lookupEvidence(value: unknown) {
+  const message = typeof value === 'string' ? value : ''
+  const words = new Set(message.toLowerCase().split(/[^a-z0-9_]+/))
+  const permissions = permissionNames.filter((name) => words.has(name))
+  const access = Object.entries(accessPatterns)
+    .filter(([, pattern]) => pattern.test(message))
+    .map(([name]) => name)
+  return { permissions, access }
+}
+type PortfolioStatus = 'id_present' | 'id_missing' | 'request_failed'
+function portfolioId(data: { client_business_id?: unknown }) {
+  const id = String(data.client_business_id ?? '')
+  return /^\d+$/.test(id) ? id : null
+}
 function loginFailure(
   stage: LoginStage,
   status: number,
   code?: unknown,
   subcode?: unknown,
   message?: unknown,
+  portfolio?: PortfolioStatus,
 ): never {
   // Never log request URLs, exception details, Graph bodies, IDs or the OAuth code.
   const diagnostic = (n: unknown) =>
     typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n < 100000000 ? n : null
   const metaCode = diagnostic(code)
   const detail = diagnostic(subcode)
-  const category =
-    metaCode === 100 && (stage === 'account_lookup' || stage === 'profile_lookup')
-      ? lookupReason(message)
-      : undefined
+  const lookup = stage === 'account_lookup' || stage === 'profile_lookup'
+  const category = lookup ? lookupReason(message) : undefined
+  const evidence = lookup ? lookupEvidence(message) : undefined
   console.warn(
     JSON.stringify({
       event: 'instagram_login_failed',
@@ -101,6 +136,9 @@ function loginFailure(
       code: metaCode,
       subcode: detail,
       category,
+      portfolio,
+      permission_mentions: evidence?.permissions,
+      access_mentions: evidence?.access,
     }),
   )
   const [label, hint] = loginStages[stage]
@@ -111,9 +149,28 @@ function loginFailure(
       : status
         ? 'invalid response'
         : 'network error'
-  throw new Problem(label + ' failed (' + reason + '). ' + hint, status ? 422 : 502)
+  let next: string = hint
+  if (stage === 'account_lookup' && category === 'permission') {
+    next =
+      'Check the selected configuration’s instagram_basic permission, app role and portfolio access.'
+    if (portfolio === 'id_missing')
+      next = 'Meta returned no client business ID. Check the system-user configuration.'
+    else if (evidence?.permissions.includes('business_management'))
+      next =
+        'Meta mentioned business_management. Check the Unified Login configuration before changing permissions.'
+    else if (evidence?.permissions.includes('instagram_business_basic'))
+      next = 'Check that the configuration uses Unified Login with instagram_basic.'
+    else if (evidence?.access.includes('instagram_tester'))
+      next = 'Check the Instagram Tester invitation for this professional account.'
+  }
+  throw new Problem(label + ' failed (' + reason + '). ' + next, status ? 422 : 502)
 }
-async function call(url: string, init: RequestInit = {}, stage?: LoginStage) {
+async function call(
+  url: string,
+  init: RequestInit = {},
+  stage?: LoginStage,
+  portfolio?: Promise<PortfolioStatus>,
+) {
   let res: Response
   let data: ReturnType<typeof parseJson>
   let status = 0
@@ -134,6 +191,7 @@ async function call(url: string, init: RequestInit = {}, stage?: LoginStage) {
         data.error?.code ?? data.code,
         data.error?.error_subcode,
         data.error?.message,
+        await portfolio,
       )
     const code = String(data.error?.code ?? data.code ?? res.status)
       .replace(/[^\d]/g, '')
@@ -257,12 +315,18 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   const headers = bearer(grant.access_token)
   // Use the bare assignment edge in Meta's migration guide (step 7). Read
   // profile fields on the IG User node, only after establishing one assignment.
+  const portfolio = call(api + 'me?fields=client_business_id', { headers }, 'portfolio_lookup')
+  // Reuse the existing parallel lookup. Only a fixed status can reach diagnostics.
+  const portfolioStatus = portfolio.then<PortfolioStatus, PortfolioStatus>(
+    (data) => (portfolioId(data) ? 'id_present' : 'id_missing'),
+    () => 'request_failed',
+  )
   const [business, assigned] = await Promise.all([
-    call(api + 'me?fields=client_business_id', { headers }, 'portfolio_lookup'),
-    call(api + 'me/assigned_instagram_accounts', { headers }, 'account_lookup'),
+    portfolio,
+    call(api + 'me/assigned_instagram_accounts', { headers }, 'account_lookup', portfolioStatus),
   ])
-  const businessId = String(business.client_business_id ?? '')
-  if (!/^\d+$/.test(businessId))
+  const businessId = portfolioId(business)
+  if (!businessId)
     throw new Problem('Choose an Instagram Login Compatible system-user configuration in Meta.')
   if (!Array.isArray(assigned.data) || !assigned.data.length)
     throw new Problem(
