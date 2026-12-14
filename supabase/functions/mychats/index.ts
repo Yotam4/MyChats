@@ -1,0 +1,304 @@
+import { z } from 'zod'
+import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
+import { origin, authorize, exchange, media, Problem, type Config, type Tokens } from './providers.ts'
+import { sql, readSecret, saveSecret, ingest, manual, drain, recover } from './store.ts'
+
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
+const base = Deno.env.get('SUPABASE_URL')!
+const hook = (channel: Channel) => base + '/functions/v1/mychats/hooks/' + channel
+const uuid = z.string().uuid()
+const platform = z.enum(channels)
+const text = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine((s) => new TextEncoder().encode(s).length <= 1000, 'Max 1,000 bytes')
+const words = z
+  .array(
+    z
+      .string()
+      .trim()
+      .max(80)
+      .refine((s) => !!normalize(s), 'Enter a word or phrase'),
+  )
+  .max(50)
+const ruleSchema = z.object({
+  id: uuid.optional(),
+  revision: uuid.optional(),
+  name: z.string().trim().min(1).max(80),
+  channel: platform,
+  trigger: z.enum(['dm', 'comment']),
+  media: z.string().regex(/^\d{0,40}$/),
+  keywords: words.min(1),
+  exclusions: words,
+  mode: z.enum(['phrase', 'exact']),
+  reply: text,
+  priority: z.number().int().min(0).max(100),
+})
+const appSchema = z.object({
+  appId: z.string().trim().regex(/^\d+$/),
+  secret: z.string().trim().min(10),
+  verify: z.string().trim().min(20),
+  signingSecret: z.string().trim().default(''),
+  pageId: z.string().trim().default(''),
+  authUrl: z.string().trim().default(''),
+  clientKey: z.string().trim().default(''),
+  clientSecret: z.string().trim().default(''),
+})
+async function auth(path: string, request: RequestInit) {
+  const res = await fetch(base + '/auth/v1/' + path, {
+    ...request,
+    headers: {
+      apikey: Deno.env.get('SUPABASE_ANON_KEY')!,
+      'content-type': 'application/json',
+      ...request.headers,
+    },
+  })
+  const data = await res.json()
+  if (!res.ok)
+    throw new Problem(
+      res.status === 429
+        ? 'Too many requests. Try again later.'
+        : 'Check your login, email confirmation and workspace access.',
+      401,
+    )
+  return data
+}
+async function allowed(email: string) {
+  const rows = await sql`select 1 from mychats.operators where email=${email.toLowerCase()}`
+  if (!rows.length) throw new Problem('Check your login, email confirmation and workspace access.', 403)
+}
+async function enroll(email: string, code: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code))
+  const hex = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')
+  await sql.begin(async (tx) => {
+    const [ticket] = await tx`update mychats.runtime set invite_hash=null,invite_until=null
+ where invite_hash=${hex} and invite_until>now() and not exists(select 1 from mychats.operators) returning singleton`
+    if (!ticket) throw new Problem('This setup code is invalid, expired or already used.', 403)
+    await tx`insert into mychats.operators(email) values(${email.toLowerCase()})`
+  })
+}
+async function operator(req: Request) {
+  const authorization = req.headers.get('authorization')
+  if (!authorization?.startsWith('Bearer ')) throw new Problem('Sign in to continue.', 401)
+  const user = await auth('user', { headers: { authorization } })
+  if (!user.email_confirmed_at || !user.email || user.is_anonymous)
+    throw new Problem('Confirm your email first.', 403)
+  await allowed(user.email)
+  // Require a session that has not been revoked.
+  const claims = JSON.parse(atob(authorization.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+  const [session] =
+    await sql`select id from auth.sessions where id=${uuid.parse(claims.session_id)} and user_id=${user.id}`
+  if (!session) throw new Problem('Sign in again.', 401)
+  return { id: session.id, email: user.email }
+}
+async function workspace(email: string) {
+  const [connections, rules, threads, events] = await Promise.all([
+    sql`select channel,app_secret is not null as configured,token_secret is not null as connected,label,account,expires,verified_at,received_at,issue from mychats.channels order by channel`,
+    sql`select r.*, (select count(*)::int from mychats.events e where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r order by priority desc,updated desc`,
+    sql`select t.* from mychats.threads t join mychats.channels c using(channel,account) order by updated desc limit 200`,
+    sql`select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,e.created from mychats.events e join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account) order by e.created desc limit 500`,
+  ])
+  return { connections, rules, threads, events, email }
+}
+async function api(req: Request, action: string, b: Record<string, unknown>) {
+  if (action === 'login' || action === 'signup') {
+    const info = z
+      .object({ email: z.string().trim().email(), password: z.string().min(8).max(150) })
+      .parse(b)
+    if (action === 'signup' && b.invite)
+      await enroll(info.email, z.string().trim().max(100).parse(b.invite))
+    await allowed(info.email)
+    const data = await auth(
+      action === 'login'
+        ? 'token?grant_type=password'
+        : 'signup?redirect_to=' + encodeURIComponent(origin + '/'),
+      { method: 'POST', body: JSON.stringify(info) },
+    )
+    if (!data.access_token) return { confirm: true }
+    if (!data.user?.email_confirmed_at) throw new Problem('Confirm your email before signing in.')
+    return { access: data.access_token }
+  }
+  const user = await operator(req)
+  if (action === 'workspace') return workspace(user.email)
+  if (action === 'logout') {
+    const result = await fetch(base + '/auth/v1/logout?scope=local', {
+      method: 'POST',
+      headers: {
+        apikey: Deno.env.get('SUPABASE_ANON_KEY')!,
+        Authorization: req.headers.get('authorization')!,
+      },
+    })
+    return { ok: result.ok }
+  }
+  if (action === 'save') {
+    const r = ruleSchema.parse(b.rule)
+    if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
+      throw new Problem('Invalid trigger for this channel.')
+    await sql.begin(async (tx) => {
+      const [channel] =
+        await tx`select account from mychats.channels where channel=${r.channel} for share`
+      const record = {
+        name: r.name,
+        trigger: r.trigger,
+        channel: r.channel,
+        account: channel.account,
+        keywords: r.keywords,
+        exclusions: r.exclusions,
+        media: r.media,
+        mode: r.mode,
+        priority: r.priority,
+        reply: r.reply,
+        enabled: false,
+      }
+      if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
+      else {
+        const result =
+          await tx`update mychats.rules set ${tx(record)},updated=now(),revision=gen_random_uuid() where id=${r.id} and revision=${uuid.parse(r.revision)} returning id`
+        if (!result.length) throw new Problem('Rule changed. Refresh and try again.')
+      }
+    })
+  } else if (action === 'toggle') {
+    const active = z.boolean().parse(b.enabled)
+    const result =
+      await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
+   from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
+   and (not ${active}::boolean or (c.token_secret is not null and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
+    if (!result.length)
+      throw new Problem('Check the connection and save this rule for the current account first.')
+  } else if (action === 'delete') {
+    await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+  } else if (action === 'pause') {
+    await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)} where id=${uuid.parse(b.id)}`
+  } else if (action === 'manual') {
+    await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request))
+    EdgeRuntime.waitUntil(drain())
+  } else if (action === 'erase') {
+    await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+  } else if (action === 'media') {
+    const [link] =
+      await sql`select * from mychats.channels where channel='instagram' and token_secret is not null`
+    if (!link) throw new Problem('Connect Instagram to list your posts.')
+    return { items: await media(link.account, await readSecret<Tokens>(sql, link.token_secret)) }
+  } else {
+    const channel = platform.parse(b.channel)
+    if (action === 'configure') {
+      const c = appSchema.parse(b.config)
+      if (channel === 'facebook' && !/^\d+$/.test(c.pageId))
+        throw new Problem('Enter the numeric Facebook Page ID.')
+      if (channel === 'tiktok') {
+        if (
+          !c.clientKey ||
+          !c.clientSecret ||
+          !c.authUrl.startsWith('https://www.tiktok.com/v2/auth/authorize/')
+        )
+          throw new Problem('Complete TikTok authorization settings.')
+        authorize(channel, c, 'verify')
+      }
+      await sql.begin(async (tx) => {
+        const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
+        if (row.token_secret) throw new Problem('Disconnect first to change credentials.')
+        const ref = await saveSecret(tx, c, row.app_secret)
+        await tx`update mychats.channels set app_secret=${ref},generation=gen_random_uuid(),issue=null,verified_at=null where channel=${channel}`
+      })
+    } else if (action === 'disconnect') {
+      await sql.begin(async (tx) => {
+        const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
+        await tx`update mychats.rules set enabled=false,revision=gen_random_uuid() where channel=${channel}`
+        await tx`update mychats.channels set token_secret=null,app_secret=null,account=null,label=null,expires=null,issue=null,received_at=null,verified_at=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`delete from vault.secrets where id=${row.token_secret} or id=${row.app_secret}`
+      })
+    } else if (action === 'connect') {
+      const [state] =
+        await sql`insert into mychats.states(actor,channel,generation) select ${user.id},channel,generation from mychats.channels where channel=${channel} returning *`
+      const [row] = await sql`select app_secret from mychats.channels where channel=${channel}`
+      const config = await readSecret<Config>(sql, row.app_secret)
+      return { url: authorize(channel, config, state.nonce), state: state.nonce }
+    } else if (action === 'callback') {
+      const [state] =
+        await sql`delete from mychats.states where nonce=${uuid.parse(b.state)} and actor=${user.id} and channel=${channel} and expires>now() returning *`
+      if (!state) throw new Problem('Expired connection. Start again.')
+      const [row] =
+        await sql`select * from mychats.channels where channel=${channel} and generation=${state.generation}`
+      if (!row) throw new Problem('Connection changed. Start again.')
+      const grant = await exchange(
+        channel,
+        await readSecret<Config>(sql, row.app_secret),
+        z.string().min(1).parse(b.code),
+        hook(channel),
+      )
+      await sql.begin(async (tx) => {
+        const [current] =
+          await tx`select * from mychats.channels where channel=${channel} and generation=${state.generation} for update`
+        if (!current || (current.account && current.account !== grant.account))
+          throw new Problem('Disconnect the previous account before changing it.')
+        const ref = await saveSecret(tx, grant.tokens, current.token_secret)
+        await tx`update mychats.channels set token_secret=${ref},account=${grant.account},label=${grant.label},expires=${grant.expires},issue=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`update mychats.runtime set endpoint=${base + '/functions/v1/mychats/recover'}`
+      })
+    } else throw new Problem('Unknown action.', 404)
+  }
+  return { ok: true }
+}
+async function webhook(req: Request, url: URL, channel: Channel) {
+  const [row] = await sql`select * from mychats.channels where channel=${channel}`
+  if (!row.app_secret) throw new Problem('Channel not configured.', 403)
+  const c = await readSecret<Config>(sql, row.app_secret)
+  if (req.method === 'GET' && channel !== 'tiktok') {
+    const p = url.searchParams
+    if (p.get('hub.mode') !== 'subscribe' || p.get('hub.verify_token') !== c.verify)
+      throw new Problem('Rejected.', 403)
+    await sql`update mychats.channels set verified_at=now() where channel=${channel}`
+    return new Response(p.get('hub.challenge'), { headers: { 'content-type': 'text/plain' } })
+  }
+  if (req.method !== 'POST') throw new Problem('Invalid method.', 405)
+  const raw = await req.text()
+  const signature =
+    req.headers.get(channel === 'tiktok' ? 'tiktok-signature' : 'x-hub-signature-256') ?? ''
+  if (!(await verify(channel, raw, signature, c.signingSecret || c.secret)))
+    throw new Problem('Invalid signature.', 403)
+  const events = parseEvents(channel, parseJson(raw)).filter((ev) => ev.account === row.account)
+  if (events.length) {
+    await ingest(events)
+    await sql`update mychats.channels set received_at=now() where channel=${channel}`
+    EdgeRuntime.waitUntil(drain())
+  }
+  return new Response('OK')
+}
+Deno.serve(async (req) => {
+  const url = new URL(req.url),
+    route = url.pathname.split('/').filter(Boolean),
+    action = route.at(-1)!
+  const headers = {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Headers': 'authorization,content-type',
+    'Access-Control-Allow-Methods': 'POST,OPTIONS',
+    'Cache-Control': 'no-store',
+  }
+  if (req.method === 'OPTIONS') return new Response(null, { headers })
+  try {
+    if (Number(req.headers.get('content-length')) > 1048576) throw new Problem('Too large.', 413)
+    if (route.at(-2) === 'hooks') return await webhook(req, url, platform.parse(action))
+    if (req.method !== 'POST') throw new Problem('Invalid method.', 405)
+    if (action === 'recover') {
+      const [valid] =
+        await sql`select 1 from mychats.runtime r join vault.decrypted_secrets s on r.worker_secret=s.id where s.decrypted_secret=${req.headers.get('x-worker-secret')}`
+      if (!valid) throw new Problem('Unauthorized.', 401)
+      EdgeRuntime.waitUntil(recover())
+      return new Response('OK')
+    }
+    if (req.headers.get('origin') !== origin) throw new Problem('Invalid origin.', 403)
+    const data = await api(req, action, await req.json())
+    return Response.json(data, { headers })
+  } catch (e) {
+    const err =
+      e instanceof Problem
+        ? e
+        : e instanceof z.ZodError
+          ? new Problem('Check the form. ' + e.issues[0].path.join('.') + ' ' + e.issues[0].message)
+          : new Problem('Could not complete request. Check the connection and try again.', 500)
+    if (err.status === 500) console.error('Request failed', e instanceof Error ? e.name : 'Unknown')
+    return Response.json({ error: err.message }, { status: err.status, headers })
+  }
+})

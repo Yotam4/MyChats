@@ -1,0 +1,217 @@
+import { parseJson, payload, type Channel } from './engine.ts'
+export const origin = 'https://mychats-psi.vercel.app'
+export const callback = origin + '/'
+export const graph = 'v27.0'
+export type Config = {
+  appId: string
+  secret: string
+  verify: string
+  pageId: string
+  authUrl: string
+  clientKey: string
+  clientSecret: string
+  signingSecret: string
+}
+export type Tokens = { access: string; refresh?: string }
+export class Problem extends Error {
+  constructor(
+    message: string,
+    public status = 400,
+  ) {
+    super(message)
+  }
+}
+const base = (channel: Channel) =>
+  channel === 'tiktok'
+    ? 'https://business-api.tiktok.com/open_api/v1.3/'
+    : 'https://graph.' + channel + '.com/' + graph + '/'
+const query = (url: string, params: Record<string, string>) => url + '?' + new URLSearchParams(params)
+const post = (body: unknown, headers: Record<string, string> = {}) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', ...headers },
+  body: JSON.stringify(body),
+})
+const bearer = (token: string) => ({ Authorization: 'Bearer ' + token })
+async function call(url: string, init: RequestInit = {}) {
+  const res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(8500) })
+  const data = parseJson(await res.text())
+  if (!res.ok || data.error || (data.code != null && Number(data.code) !== 0)) {
+    const code = String(data.error?.code ?? data.code ?? res.status)
+      .replace(/[^\d]/g, '')
+      .slice(0, 12)
+    throw new Problem(
+      'Provider rejected request (' + code + '). Check permissions and account settings.',
+      422,
+    )
+  }
+  return data
+}
+export function authorize(channel: Channel, c: Config, state: string) {
+  if (channel === 'tiktok') {
+    const url = new URL(c.authUrl)
+    if (
+      url.origin !== 'https://www.tiktok.com' ||
+      url.pathname !== '/v2/auth/authorize/' ||
+      url.username ||
+      url.password
+    )
+      throw new Problem('Use the TikTok account holder authorization URL from My Apps.')
+    url.searchParams.set('state', state)
+    url.searchParams.set('redirect_uri', callback)
+    url.searchParams.set('disable_auto_auth', '1')
+    return url.toString()
+  }
+  const ig = channel === 'instagram'
+  return query(
+    ig
+      ? 'https://www.instagram.com/oauth/authorize'
+      : 'https://www.facebook.com/' + graph + '/dialog/oauth',
+    {
+      client_id: c.appId,
+      redirect_uri: callback,
+      response_type: 'code',
+      state,
+      scope: ig
+        ? 'instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments'
+        : 'pages_show_list,pages_manage_metadata,pages_messaging',
+      ...(ig ? { enable_fb_login: '0', force_reauth: 'true' } : {}),
+    },
+  )
+}
+function tokenInfo(access: string, seconds: number, refresh?: string) {
+  if (!access || typeof access !== 'string') throw new Problem('The provider did not issue a token.')
+  return { tokens: { access, refresh }, expires: seconds ? new Date(Date.now() + seconds * 1000) : null }
+}
+async function ttToken(c: Config, params: Record<string, string>) {
+  const path = params.auth_code ? 'token' : 'refresh_token'
+  const { data } = await call(
+    base('tiktok') + 'tt_user/oauth2/' + path + '/',
+    post({ client_id: c.clientKey, client_secret: c.clientSecret, ...params }),
+  )
+  if (!data?.open_id || !data.refresh_token || !data.expires_in)
+    throw new Problem('Incomplete TikTok access grant.')
+  if (data.scope && !['message.list.read', 'message.list.send'].every((k) => data.scope.includes(k)))
+    throw new Problem('Grant TikTok message read and send access.')
+  return {
+    account: String(data.open_id),
+    label: 'TikTok · ' + String(data.open_id).slice(-6),
+    ...tokenInfo(data.access_token, data.expires_in, data.refresh_token),
+  }
+}
+export async function exchange(channel: Channel, c: Config, code: string, hook: string) {
+  const api = base(channel)
+  if (channel === 'tiktok') {
+    const grant = await ttToken(c, {
+      grant_type: 'authorization_code',
+      auth_code: code,
+      redirect_uri: callback,
+    })
+    await call(
+      api + 'business/webhook/update/',
+      post({ app_id: c.appId, secret: c.secret, event_type: 'DIRECT_MESSAGE', callback_url: hook }),
+    )
+    return grant
+  }
+  const params = { client_id: c.appId, client_secret: c.secret, redirect_uri: callback, code }
+  let account: string,
+    label: string,
+    access: string,
+    ttl = 0
+  if (channel === 'instagram') {
+    const form = new FormData()
+    for (const [name, value] of Object.entries({ ...params, grant_type: 'authorization_code' }))
+      form.set(name, value)
+    const result = await call('https://api.instagram.com/oauth/access_token', {
+      method: 'POST',
+      body: form,
+    })
+    const grant = result.data?.[0] ?? result
+    if (!grant.access_token) throw new Problem('Instagram login was incomplete.')
+    const token = await call(
+      query('https://graph.instagram.com/access_token', {
+        grant_type: 'ig_exchange_token',
+        client_secret: c.secret,
+        access_token: grant.access_token,
+      }),
+    )
+    access = token.access_token
+    ttl = token.expires_in
+    const me = await call(api + 'me?fields=user_id,username', { headers: bearer(access) })
+    account = String(me.user_id ?? grant.user_id ?? '')
+    label = '@' + me.username
+  } else {
+    const short = await call(query(api + 'oauth/access_token', params))
+    const token = await call(
+      query(api + 'oauth/access_token', {
+        client_id: c.appId,
+        client_secret: c.secret,
+        grant_type: 'fb_exchange_token',
+        fb_exchange_token: short.access_token,
+      }),
+    )
+    const page = await call(api + c.pageId + '?fields=id,name,access_token', {
+      headers: bearer(token.access_token),
+    })
+    if (!page.access_token || String(page.id) !== c.pageId)
+      throw new Problem('Choose a Page you manage and grant messaging access.')
+    account = c.pageId
+    label = page.name
+    access = page.access_token
+  }
+  if (!/^\d+$/.test(account) || !access) throw new Problem('Missing account or permissions.')
+  const subscribed = await call(api + account + '/subscribed_apps', {
+    method: 'POST',
+    headers: bearer(access),
+    body: new URLSearchParams({
+      subscribed_fields: channel === 'instagram' ? 'messages,comments' : 'messages',
+    }),
+  })
+  if (!subscribed.success) throw new Problem('Webhook subscription did not succeed.')
+  return { account, label, ...tokenInfo(access, ttl) }
+}
+export async function renew(channel: Channel, c: Config, token: Tokens) {
+  if (channel === 'tiktok' && token.refresh)
+    return ttToken(c, { grant_type: 'refresh_token', refresh_token: token.refresh })
+  if (channel !== 'instagram') throw new Problem('Reconnect this channel.')
+  const result = await call(
+    query('https://graph.instagram.com/refresh_access_token', {
+      grant_type: 'ig_refresh_token',
+      access_token: token.access,
+    }),
+  )
+  return tokenInfo(result.access_token, result.expires_in)
+}
+export async function media(account: string, token: Tokens) {
+  const { data } = await call(
+    base('instagram') +
+      account +
+      '/media?fields=id,caption,permalink,timestamp,media_product_type&limit=50',
+    { headers: bearer(token.access) },
+  )
+  return data.map((item: Record<string, string>) => ({
+    id: item.id,
+    caption: (item.caption ?? '').slice(0, 80),
+    date: item.timestamp,
+    url: item.permalink,
+  }))
+}
+export async function send(
+  channel: Channel,
+  token: Tokens,
+  account: string,
+  recipient: string,
+  comment: string | null,
+  body: string,
+) {
+  const tt = channel === 'tiktok'
+  const result = await call(
+    base(channel) + (tt ? 'business/message/send/' : account + '/messages'),
+    post(
+      payload(channel, account, recipient, comment, body),
+      tt ? { 'Access-Token': token.access } : bearer(token.access),
+    ),
+  )
+  const id = tt ? result.data?.message?.message_id : result.message_id
+  if (!id) throw Error('No receipt')
+  return String(id)
+}

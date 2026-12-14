@@ -1,0 +1,5 @@
+project_id = "mychats"
+
+[functions.mychats]
+verify_jwt = false
+entrypoint = "./functions/mychats/index.ts"

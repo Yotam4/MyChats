@@ -1,0 +1,300 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Activity as ActivityIcon,
+  ArrowRight,
+  ArrowDown,
+  AtSign,
+  CheckCheck,
+  Eye,
+  EyeOff,
+  Inbox as Tray,
+  Layers,
+  Link2,
+  LockKeyhole,
+  LogOut,
+  Mail,
+  MessageCircle,
+  RefreshCw,
+  Workflow,
+  X,
+  Zap,
+} from 'lucide-react'
+import '@fontsource-variable/inter'
+import './style.css'
+import { Logo, Icon, api, type Task, type Workspace } from './shared'
+import Connections from './Connections'
+import Rules from './Rules'
+import { Inbox, Activity } from './Inbox'
+
+const pages = {
+  Automations: [Workflow, 'Manage how your accounts respond to comments and messages.'],
+  Inbox: [Tray, 'Review conversations and take over from an automation.'],
+  Activity: [ActivityIcon, 'See what happened to each incoming message and reply.'],
+  Channels: [Link2, 'Authorize the accounts you manage for El Hamaayan.'],
+} as const
+type Page = keyof typeof pages
+const params = new URLSearchParams(location.search)
+if (location.search || location.hash) history.replaceState({}, '', location.pathname)
+function Login({ run }: { run: Task }) {
+  const [newUser, set] = useState(false),
+    [show, reveal] = useState(false)
+  return (
+    <main className="login">
+      <div className="loginBody">
+        <Logo />
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const fields = Object.fromEntries(new FormData(e.currentTarget))
+            void run(async () => {
+              const result = await api<{ access?: string; confirm?: boolean }>(
+                newUser ? 'signup' : 'login',
+                fields,
+              )
+              if (result.access) sessionStorage.setItem('session', result.access)
+              else if (result.confirm) {
+                set(false)
+                throw Error('Check your email to confirm access. Return here to sign in.')
+              }
+            })
+          }}
+        >
+          <div>
+            <div className="eyebrow">
+              <Layers size={15} /> EL HAMAAYAN
+            </div>
+            <h1>{newUser ? 'Set up your login' : 'Welcome back'}</h1>
+            <p>
+              {newUser
+                ? 'Use the email approved for this workspace.'
+                : 'Sign in to manage your conversations.'}
+            </p>
+          </div>
+          <label>
+            Email address
+            <div className="field">
+              <Mail />
+              <input
+                name="email"
+                type="email"
+                required
+                placeholder="you@company.com"
+                autoComplete="email"
+              />
+            </div>
+          </label>
+          <label>
+            Password
+            <div className="field">
+              <LockKeyhole />
+              <input
+                name="password"
+                type={show ? 'text' : 'password'}
+                required
+                minLength={8}
+                placeholder={newUser ? 'At least 8 characters' : 'Enter your password'}
+                autoComplete={newUser ? 'new-password' : 'current-password'}
+              />
+              <button
+                type="button"
+                className="icon"
+                aria-label="Show or hide password"
+                onClick={() => reveal(!show)}
+              >
+                {show ? <EyeOff /> : <Eye />}
+              </button>
+            </div>
+          </label>
+          <button className="primary">
+            {newUser ? 'Create login' : 'Sign in'}
+            <ArrowRight size={18} />
+          </button>
+          <button type="button" className="link" onClick={() => set(!newUser)}>
+            {newUser ? 'Return to sign in' : 'First time here? Set up your login'}
+          </button>
+        </form>
+        <small>
+          <LockKeyhole size={13} /> Private workspace · Access by invitation
+        </small>
+      </div>
+      <div className="art" aria-hidden="true">
+        <div className="orbit" />
+        <div className="orbit smallRing" />
+        <div className="flow">
+          <div className="node incoming">
+            <Icon channel="instagram" />
+            <div>
+              <small>TRIGGER</small>
+              <b>New comment</b>
+            </div>
+            <MessageCircle />
+          </div>
+          <div className="wire">
+            <ArrowDown />
+          </div>
+          <div className="node filter">
+            <span className="lightning">
+              <Zap size={22} />
+            </span>
+            <div>
+              <small>CONDITION</small>
+              <b>Keyword matches</b>
+            </div>
+            <i />
+          </div>
+          <div className="wire">
+            <ArrowDown />
+          </div>
+          <div className="node outgoing">
+            <span className="mail">
+              <Mail />
+            </span>
+            <div>
+              <small>ACTION</small>
+              <b>Send private reply</b>
+            </div>
+            <CheckCheck />
+          </div>
+        </div>
+      </div>
+    </main>
+  )
+}
+function App() {
+  const [ws, set] = useState<Workspace>()
+  const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
+  const [page, go] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [notice, notify] = useState('')
+  const timer = useRef<number>(0)
+  function say(text: string) {
+    notify(text)
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => notify(''), 7000)
+  }
+  async function refresh() {
+    const token = sessionStorage.getItem('session')
+    if (!token) return
+    const value = await api<Workspace>('workspace')
+    if (token === sessionStorage.getItem('session')) set(value)
+  }
+  const run: Task = async (task, message) => {
+    lock(true)
+    try {
+      await task()
+      await refresh()
+      if (message) say(message)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Request failed.')
+    } finally {
+      lock(false)
+    }
+  }
+  useEffect(() => {
+    function reset() {
+      set(undefined)
+    }
+    window.addEventListener('expired', reset)
+    void run(async () => {
+      if (params.has('state') || params.has('error')) {
+        const saved = JSON.parse(sessionStorage.getItem('oauth') || '{}')
+        sessionStorage.removeItem('oauth')
+        if (!saved.state || saved.state !== params.get('state') || !params.get('code')) {
+          await refresh()
+          throw Error('Connection cancelled or expired. Try connecting again.')
+        }
+        try {
+          await api('callback', { ...saved, code: params.get('code') })
+          say('Account authorized. Rules remain under your control.')
+        } catch (e) {
+          await refresh()
+          throw e
+        }
+      }
+    })
+    const id = setInterval(() => {
+      if (!document.hidden) void refresh().catch((e) => say(e.message))
+    }, 20000)
+    return () => {
+      window.removeEventListener('expired', reset)
+      clearInterval(id)
+    }
+  }, [])
+  const logout = async () => {
+    try {
+      await api('logout')
+    } finally {
+      sessionStorage.clear()
+      set(undefined)
+      go('Automations')
+    }
+  }
+  return (
+    <>
+      {ws ? (
+        <div className="shell">
+          <nav>
+            <Logo />
+            <div className="workspace">
+              <span>EH</span>
+              <div>
+                El Hamaayan<small>Private workspace</small>
+              </div>
+            </div>
+            <div className="menu">
+              {(Object.keys(pages) as Page[]).map((p) => {
+                const Icon = pages[p][0]
+                return (
+                  <button key={p} onClick={() => go(p)} className={page === p ? 'selected' : ''}>
+                    <Icon size={18} />
+                    {p}
+                  </button>
+                )
+              })}
+            </div>
+            <button className="account" title={'Sign out ' + ws.email} onClick={() => void run(logout)}>
+              <AtSign size={16} />
+              <span>{ws.email}</span>
+              <LogOut size={17} />
+            </button>
+          </nav>
+          <main className="content">
+            <div className="line spread heading">
+              <div>
+                <h1>{page}</h1>
+                <p>{pages[page][1]}</p>
+              </div>
+              <button
+                className="icon"
+                aria-label="Refresh"
+                onClick={() => void run(async () => {}, 'Workspace refreshed.')}
+              >
+                <RefreshCw size={18} />
+              </button>
+            </div>
+            {page === 'Channels' ? (
+              <Connections connections={ws.connections} run={run} />
+            ) : page === 'Automations' ? (
+              <Rules ws={ws} run={run} setup={() => go('Channels')} />
+            ) : page === 'Inbox' ? (
+              <Inbox ws={ws} run={run} />
+            ) : (
+              <Activity ws={ws} />
+            )}
+          </main>
+        </div>
+      ) : (
+        <Login run={run} />
+      )}
+      {busy && <div className="busy" role="progressbar" />}
+      {notice && (
+        <button className="toast" role="status" onClick={() => notify('')}>
+          {notice}
+          <X size={17} />
+        </button>
+      )}
+    </>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

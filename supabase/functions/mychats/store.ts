@@ -1,0 +1,169 @@
+import postgres from 'postgres'
+import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
+import { Problem, send, renew, type Tokens, type Config } from './providers.ts'
+
+export type DB = postgres.Sql | postgres.TransactionSql
+export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
+  prepare: false,
+  max: 3,
+  idle_timeout: 10,
+  connect_timeout: 7,
+  onnotice: () => {},
+})
+export async function readSecret<T>(db: DB, id: string): Promise<T> {
+  const [row] = await db`select decrypted_secret from vault.decrypted_secrets where id=${id}`
+  if (!row) throw new Problem('Configure the channel first.')
+  return JSON.parse(row.decrypted_secret)
+}
+export async function saveSecret(db: DB, value: unknown, old?: string) {
+  const [row] = await db`select vault.create_secret(${JSON.stringify(value)}) as id`
+  if (old) await db`delete from vault.secrets where id=${old}`
+  return row.id
+}
+export async function renewToken(channel: Channel) {
+  await sql.begin(async (tx) => {
+    const [link] = await tx`select * from mychats.channels where channel=${channel} for update`
+    if (!link.token_secret || !link.expires || +link.expires > Date.now() + 8 * 3600000) return
+    const cfg = await readSecret<Config>(tx, link.app_secret)
+    const token = await readSecret<Tokens>(tx, link.token_secret)
+    const grant = await renew(channel, cfg, token)
+    if ('account' in grant && grant.account !== link.account)
+      throw new Problem('Account changed. Reconnect.')
+    const ref = await saveSecret(tx, grant.tokens, link.token_secret)
+    await tx`update mychats.channels set token_secret=${ref},expires=${grant.expires},issue=null where channel=${channel}`
+  })
+}
+export async function ingest(events: Inbound[]) {
+  await sql.begin(async (tx) => {
+    for (const ev of events) {
+      const [link] =
+        await tx`select account from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
+      if (!link || ev.time > Date.now() + 60000 || ev.time < Date.now() - 7 * day) continue
+      const [thread] =
+        await tx`insert into mychats.threads as t(channel,account,person,label,destination)
+     values(${ev.channel},${ev.account},${ev.person},${ev.label},${ev.destination})
+     on conflict(channel,account,person) do update set label=case when excluded.label=excluded.person then t.label else excluded.label end returning *`
+      const [prev] =
+        await tx`select id from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
+      if (prev) continue
+      const dm = ev.kind === 'dm'
+      const cmd = dm ? command(ev.body) : undefined
+      const late = dm && thread.last_dm && ev.time < +thread.last_dm
+      const stopped = cmd === 'stop' || (thread.stopped && (cmd !== 'start' || late))
+      const paused = cmd === 'human' || thread.paused
+      const last = dm && !late ? new Date(ev.time) : thread.last_dm
+      await tx`update mychats.threads set last_dm=${last},destination=${late ? thread.destination : ev.destination},paused=${paused},stopped=${stopped},updated=now() where id=${thread.id}`
+      const rules =
+        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
+      const match = choose(rules as unknown as Rule[], ev)
+      let reason = stopped
+        ? 'Opted out'
+        : paused
+          ? 'Human takeover'
+          : cmd
+            ? 'Preferences updated'
+            : late
+              ? 'Older message'
+              : Date.now() - ev.time > 3600000
+                ? 'Delayed event'
+                : !ev.body
+                  ? 'Non-text message'
+                  : !match
+                    ? 'No matching rule'
+                    : null
+      if (!reason && !dm) {
+        const [already] =
+          await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and status in ('queued','sending','accepted','unknown') limit 1`
+        if (already) reason = 'Already replied on this media'
+      }
+      await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,reason)
+    values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${reason ? null : match.reply},${reason ? 'skipped' : 'queued'},${reason})`
+    }
+  })
+}
+export async function manual(threadId: string, reply: string, requestId: string) {
+  await sql.begin(async (tx) => {
+    const [thread] =
+      await tx`select t.* from mychats.threads t join mychats.channels c using(channel,account) where t.id=${threadId} and c.token_secret is not null for update of t`
+    if (!thread || thread.stopped || !windowOpen(thread.channel, +thread.last_dm))
+      throw new Problem('No open reply window for this contact.')
+    await tx`update mychats.threads set paused=true,updated=now() where id=${thread.id}`
+    await tx`insert into mychats.events(thread,external,kind,body,occurred,reply,status) values(${thread.id},${requestId},'manual','',now(),${reply},'queued') on conflict do nothing`
+  })
+}
+async function claim() {
+  return await sql.begin(async (tx) => {
+    const [event] =
+      await tx`select * from mychats.events where status='queued' order by created,id for update skip locked limit 1`
+    if (!event) return null
+    const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
+    const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
+    const automatic = event.kind !== 'manual'
+    const comment = event.kind === 'comment'
+    let reason: string | null = null
+    if (
+      !link.token_secret ||
+      link.account !== thread.account ||
+      link.issue ||
+      (link.expires && +link.expires < Date.now())
+    )
+      reason = 'Reconnect channel'
+    else if (thread.stopped || (automatic && thread.paused)) reason = 'Contact paused'
+    else if (
+      Date.now() - event.occurred > 3600000 ||
+      (!comment && !windowOpen(thread.channel, +thread.last_dm))
+    )
+      reason = 'Reply expired'
+    if (automatic && !reason) {
+      const [live] =
+        await tx`select id from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled for share`
+      if (!live) reason = 'Rule paused or edited'
+    }
+    if (!reason && thread.channel === 'tiktok') {
+      const [quota] =
+        await tx`select count(*) as count from mychats.events where thread=${thread.id} and status in ('accepted','sending','unknown') and claimed>now()-interval '48 hours'`
+      if (+quota.count >= 10) reason = 'TikTok reply limit'
+    }
+    if (reason) {
+      await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
+      return false
+    }
+    const token = await readSecret<Tokens>(tx, link.token_secret)
+    await tx`update mychats.events set status='sending',claimed=now() where id=${event.id}`
+    return { event, thread, token }
+  })
+}
+export async function drain() {
+  for (let i = 0; i < 20; i++) {
+    const task = await claim()
+    if (task === null) return
+    if (!task) continue
+    const { event, thread, token } = task
+    try {
+      const receipt = await send(
+        thread.channel,
+        token,
+        thread.account,
+        thread.destination,
+        event.kind === 'comment' ? event.external : null,
+        event.reply,
+      )
+      await sql`update mychats.events set status='accepted',provider_id=${receipt},finished=now() where id=${event.id}`
+    } catch (e) {
+      const known = e instanceof Problem
+      await sql`update mychats.events set finished=now(),status=${known ? 'failed' : 'unknown'},reason=${known ? e.message : 'Check the provider inbox before responding'} where id=${event.id}`
+    }
+  }
+}
+export async function recover() {
+  const expiring =
+    await sql`select channel from mychats.channels where token_secret is not null and expires<now()+interval '8 hours'`
+  for (const { channel } of expiring) {
+    try {
+      await renewToken(channel)
+    } catch {
+      await sql`update mychats.channels set issue='Token refresh failed. Reconnect.' where channel=${channel}`
+    }
+  }
+  await drain()
+}
