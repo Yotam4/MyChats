@@ -50,10 +50,53 @@ const post = (body: unknown, headers: Record<string, string> = {}) => ({
   body: JSON.stringify(body),
 })
 const bearer = (token: string) => ({ Authorization: 'Bearer ' + token })
-async function call(url: string, init: RequestInit = {}) {
-  const res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(8500) })
-  const data = parseJson(await res.text())
+const loginStages = {
+  code_exchange: ['Code exchange', 'Check the Meta app credentials and exact OAuth redirect URL.'],
+  portfolio_lookup: ['Portfolio lookup', 'Check the Instagram-compatible system-user configuration.'],
+  account_lookup: [
+    'Instagram account lookup',
+    'Check instagram_basic and the Instagram asset assignment.',
+  ],
+  account_subscription: [
+    'Webhook subscription',
+    'Verify the Instagram callback and select messages and comments in Meta.',
+  ],
+} as const
+type LoginStage = keyof typeof loginStages
+function loginFailure(stage: LoginStage, status: number, code?: unknown, subcode?: unknown): never {
+  // Never log request URLs, exception details, Graph bodies, IDs or the OAuth code.
+  const diagnostic = (n: unknown) =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n < 100000000 ? n : null
+  const metaCode = diagnostic(code)
+  const detail = diagnostic(subcode)
+  console.warn(
+    JSON.stringify({ event: 'instagram_login_failed', stage, status, code: metaCode, subcode: detail }),
+  )
+  const [label, hint] = loginStages[stage]
+  const reason = metaCode
+    ? 'Meta ' + metaCode + (detail ? '/' + detail : '')
+    : status >= 400
+      ? 'HTTP ' + status
+      : status
+        ? 'invalid response'
+        : 'network error'
+  throw new Problem(label + ' failed (' + reason + '). ' + hint, status ? 422 : 502)
+}
+async function call(url: string, init: RequestInit = {}, stage?: LoginStage) {
+  let res: Response
+  let data: ReturnType<typeof parseJson>
+  let status = 0
+  try {
+    res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(8500) })
+    status = res.status
+    data = parseJson(await res.text())
+  } catch (error) {
+    if (stage) loginFailure(stage, status)
+    throw error
+  }
+  if (stage && (!data || typeof data !== 'object')) loginFailure(stage, status)
   if (!res.ok || data.error || (data.code != null && Number(data.code) !== 0)) {
+    if (stage) loginFailure(stage, status, data.error?.code ?? data.code, data.error?.error_subcode)
     const code = String(data.error?.code ?? data.code ?? res.status)
       .replace(/[^\d]/g, '')
       .slice(0, 12)
@@ -63,6 +106,7 @@ async function call(url: string, init: RequestInit = {}) {
       422,
     )
   }
+  if (stage === 'account_subscription' && data.success !== true) loginFailure(stage, status)
   return data
 }
 export function authorize(channel: Channel, c: Config, state: string) {
@@ -162,13 +206,15 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
       redirect_uri: callback,
       code,
     }),
+    {},
+    'code_exchange',
   )
   if (typeof grant.access_token !== 'string' || !grant.access_token)
     throw new Problem('Meta did not return a system-user token. Check the configuration ID.')
   const headers = bearer(grant.access_token)
   const [business, assigned] = await Promise.all([
-    call(api + 'me?fields=client_business_id', { headers }),
-    call(api + 'me/assigned_instagram_accounts?fields=id,username', { headers }),
+    call(api + 'me?fields=client_business_id', { headers }, 'portfolio_lookup'),
+    call(api + 'me/assigned_instagram_accounts?fields=id,username', { headers }, 'account_lookup'),
   ])
   const businessId = String(business.client_business_id ?? '')
   if (!/^\d+$/.test(businessId))
@@ -196,15 +242,25 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
     throw new Problem('Invalid grant expiry. Reconnect in Meta.')
   const expires = new Date(Date.now() + Math.min(seconds || maxAge, maxAge) * 1000)
   const tokens: Tokens = { access: grant.access_token, unified: { businessId, configId, account } }
-  await subscribe(api, account, tokens.access, 'messages,comments')
+  await subscribe(api, account, tokens.access, 'messages,comments', 'account_subscription')
   return { tokens, expires, account, label }
 }
-async function subscribe(api: string, account: string, access: string, fields: string) {
-  const subscribed = await call(api + account + '/subscribed_apps', {
-    method: 'POST',
-    headers: bearer(access),
-    body: new URLSearchParams({ subscribed_fields: fields }),
-  })
+async function subscribe(
+  api: string,
+  account: string,
+  access: string,
+  fields: string,
+  stage?: 'account_subscription',
+) {
+  const subscribed = await call(
+    api + account + '/subscribed_apps',
+    {
+      method: 'POST',
+      headers: bearer(access),
+      body: new URLSearchParams({ subscribed_fields: fields }),
+    },
+    stage,
+  )
   if (!subscribed.success) throw new Problem('Webhook subscription did not succeed.')
 }
 export async function exchange(

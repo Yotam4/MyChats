@@ -108,6 +108,9 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
         <CopyField title="OAuth redirect URL" value={callback} />
         <CopyField title="Webhook callback URL" value={endpoint + '/hooks/' + c} />
         {!tt && <CopyField masked title="Verification token · copy before saving" value={verify} />}
+        {ig && item.configured && (
+          <small>This is a new token. It replaces the previous one only after you save this form.</small>
+        )}
         <div className="pair">
           <label>
             {ig ? 'Meta app ID' : 'App ID'}
@@ -199,6 +202,7 @@ const descriptions = {
 }
 function status(item: Link) {
   if (usable(item)) return 'Connected'
+  if (item.instagram_login === 'unified' && !item.verified_at) return 'Verify webhook'
   if (item.connected)
     return item.issue || (item.expires && Date.parse(item.expires) <= Date.now())
       ? 'Reconnect'
@@ -294,16 +298,21 @@ export default function Connections({
               )}
               {c === 'instagram' && !unified && <small>Existing Instagram Login registration</small>}
               {item.connected && <Status active={ready}>{status(item)}</Status>}
-              {pending && (
+              {pending && item.connected && (
                 <p>Verify the webhook URL and token in Meta, then refresh to enable automations.</p>
               )}
-              {unified && !item.verified_at && !item.connected && (
-                <p>
-                  Verify your webhook in Meta, subscribe to comments and messages, then refresh. Sign-in
-                  never enables an automation.
-                </p>
-              )}
-              {ready ? (
+              {unified && !item.verified_at && !item.connected ? (
+                <div className="stack">
+                  <p>
+                    In Meta, open <b>Configure webhooks</b> under Unified Login. Use the token you copied
+                    when saving, verify this URL and select <b>comments</b> and <b>messages</b>.
+                  </p>
+                  <CopyField title="Webhook callback URL" value={endpoint + '/hooks/instagram'} />
+                  <button className="primary" onClick={() => void run(async () => {})}>
+                    Check verification
+                  </button>
+                </div>
+              ) : ready ? (
                 <button className="primary" onClick={create}>
                   Create automation <ArrowRight size={16} />
                 </button>

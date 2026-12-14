@@ -251,6 +251,13 @@ async function workspace(email: string, summary: boolean) {
       ) detail) as threads`
   return { ...base, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
+function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
+  if (login === 'unified' && !verifiedAt)
+    throw new Problem(
+      'Verify the Instagram webhook in Meta and select comments and messages. Refresh Channels before continuing.',
+      409,
+    )
+}
 async function api(req: Request, action: string, b: Record<string, unknown>) {
   if (action === 'password-request') return requestPassword(b)
   if (action === 'password-reset') return finishPassword(b)
@@ -388,10 +395,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         await tx`delete from vault.secrets where id=${row.token_secret}`
       })
     } else if (action === 'connect') {
+      const [row] =
+        await sql`select app_secret,instagram_login,verified_at,generation from mychats.channels where channel=${channel}`
+      if (!row?.app_secret) throw new Problem('Register this developer app before connecting.')
+      if (channel === 'instagram') checkInstagramWebhook(row.instagram_login, row.verified_at)
       const [state] =
-        await sql`insert into mychats.states(actor,channel,generation) select ${user.id},channel,generation from mychats.channels where channel=${channel} and app_secret is not null returning *`
-      if (!state) throw new Problem('Register this developer app before connecting.')
-      const [row] = await sql`select app_secret from mychats.channels where channel=${channel}`
+        await sql`insert into mychats.states(actor,channel,generation) select ${user.id},channel,generation from mychats.channels where channel=${channel} and generation=${row.generation} returning *`
+      if (!state) throw new Problem('Connection changed. Start again.')
       const config = await readSecret<Config>(sql, row.app_secret)
       return { url: authorize(channel, config, state.nonce), state: state.nonce }
     } else if (action === 'callback') {
@@ -401,6 +411,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       const [row] =
         await sql`select * from mychats.channels where channel=${channel} and generation=${state.generation}`
       if (!row) throw new Problem('Connection changed. Start again.')
+      if (channel === 'instagram') checkInstagramWebhook(row.instagram_login, row.verified_at)
       const grant = await exchange(
         channel,
         await readSecret<Config>(sql, row.app_secret),

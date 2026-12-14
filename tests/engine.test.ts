@@ -246,3 +246,85 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
   await assert.rejects(media('601', tokens), /changed/)
   assert.equal(mock.mock.calls.length, count)
 })
+
+test('Unified login reports only the failed Graph stage and bounded numeric diagnostics', async (t) => {
+  const config = { appId: '123', configId: '456', secret: crypto.randomUUID() } as Config
+  const privateText = crypto.randomUUID()
+  const warnings: string[] = []
+  t.mock.method(console, 'warn', (...args: unknown[]) => {
+    assert.equal(args.length, 1)
+    warnings.push(String(args[0]))
+  })
+  const stages = [
+    ['code_exchange', 'Code exchange'],
+    ['portfolio_lookup', 'Portfolio lookup'],
+    ['account_lookup', 'Instagram account lookup'],
+    ['account_subscription', 'Webhook subscription'],
+  ]
+  let failed = ''
+  let mode = 'error'
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const route = new URL(String(input)).pathname.split('/').at(-1)!
+    const responses: Record<string, [string, unknown]> = {
+      access_token: ['code_exchange', { access_token: privateText }],
+      me: ['portfolio_lookup', { client_business_id: '77' }],
+      assigned_instagram_accounts: ['account_lookup', { data: [{ id: '11', username: 'ela.maayan' }] }],
+      subscribed_apps: ['account_subscription', { success: true }],
+    }
+    const [stage, data] = responses[route]
+    if (stage !== failed) return Response.json(data)
+    if (mode === 'network') throw Error(privateText)
+    if (mode === 'invalid') return new Response(privateText, { status: 502 })
+    if (mode === 'declined') return Response.json({ success: false })
+    const unsafe = mode === 'unsafe'
+    return Response.json(
+      {
+        error: {
+          code: unsafe ? privateText : 100,
+          error_subcode: unsafe ? 123456789012345 : 33,
+          message: privateText,
+          fbtrace_id: privateText,
+          error_data: { details: privateText },
+        },
+      },
+      { status: 400 },
+    )
+  })
+  const connect = () => exchange('instagram', config, privateText, '')
+  for (const [stage, label] of stages) {
+    failed = stage
+    await assert.rejects(
+      connect(),
+      (err: Error) =>
+        err.message.startsWith(label + ' failed (Meta 100/33).') && !err.message.includes(privateText),
+    )
+    assert.deepEqual(JSON.parse(warnings.shift()!), {
+      event: 'instagram_login_failed',
+      stage,
+      status: 400,
+      code: 100,
+      subcode: 33,
+    })
+  }
+  for (const [variant, status] of [
+    ['network', 0],
+    ['invalid', 502],
+    ['declined', 200],
+    ['unsafe', 400],
+  ] as const) {
+    mode = variant
+    await assert.rejects(
+      connect(),
+      (err: Error) =>
+        err.message.startsWith('Webhook subscription failed') && !err.message.includes(privateText),
+    )
+    assert.deepEqual(JSON.parse(warnings.shift()!), {
+      event: 'instagram_login_failed',
+      stage: 'account_subscription',
+      status,
+      code: null,
+      subcode: null,
+    })
+  }
+  assert.equal(warnings.length, 0)
+})

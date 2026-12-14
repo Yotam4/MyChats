@@ -9,6 +9,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   let revoked = false
   let username
   let subscriptions = 0
+  let rejectSubscription = false
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
@@ -20,6 +21,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     if (url.endsWith('/me/assigned_instagram_accounts?fields=id,username'))
       return Response.json({ data: [{ id: '11', username }] })
     if (url.endsWith('/11/subscribed_apps')) {
+      if (rejectSubscription)
+        return Response.json({ error: { code: 100, message: 'private' } }, { status: 400 })
       subscriptions++
       return Response.json({ success: true })
     }
@@ -68,6 +71,10 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     channel: 'instagram',
     config: { appId: '111', configId: '222', secret, verify: 'abcdefghijklmnopqrstuvwx' },
   })
+  const blocked = await request('connect', { channel: 'instagram', verified_at: new Date() })
+  assert.equal(blocked.status, 409)
+  assert.match((await blocked.json()).error, /Verify the Instagram webhook/)
+  assert.equal((await sql`select count(*)::int n from mychats.states`)[0].n, 0)
   const challenge = await handler(
     new Request(
       'https://test.invalid/mychats/hooks/instagram?hub.mode=subscribe&hub.challenge=hello&hub.verify_token=abcdefghijklmnopqrstuvwx',
@@ -107,6 +114,20 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     assert.equal(subscriptions, 0)
   }
   username = 'ela.maayan'
+  rejectSubscription = true
+  const log = t.mock.method(console, 'warn', () => {})
+  const failed = await request('callback', await grant())
+  assert.equal(failed.status, 422)
+  const { error } = await failed.json()
+  assert.match(error, /Webhook subscription failed \(Meta 100\)/)
+  assert.doesNotMatch(error, /private/)
+  assert.equal(log.mock.calls.length, 1)
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).stage, 'account_subscription')
+  log.mock.restore()
+  assert.equal(await countSecrets(), initialCount)
+  assert.deepEqual(await instagram(), before)
+  assert.equal(subscriptions, 0)
+  rejectSubscription = false
   await api('callback', await grant())
   assert.equal(subscriptions, 1)
   assert.equal(await countSecrets(), initialCount + 1)

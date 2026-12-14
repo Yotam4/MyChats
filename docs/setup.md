@@ -33,7 +33,7 @@ This deployment accepts only [@ela.maayan](https://www.instagram.com/ela.maayan/
 2. Use **Configure your app** and select or create a configuration marked **Instagram Login Compatible**. Edit the default configuration before accepting it. For a manual configuration select General, System-user access token (SUAT), 60 days and Instagram accounts only. Remove any ad account, advertising and publishing options. If the permissions are absent, add them under the Instagram use case first. If the resulting configuration lacks the compatibility label, return to the Unified Login setup to create or edit it.
 3. Set **Redirect URL** to `https://mychats-psi.vercel.app/` including the slash. Save it as a valid OAuth redirect URI in the business login settings if prompted. The app domain is `mychats-psi.vercel.app`. Note the numeric configuration ID shown in the configuration or the login URL's `config_id`.
 4. Open **MyChats → Channels → Instagram → Set up Instagram**. Use the Meta app ID, Meta app secret from **App settings → Basic**, and configuration ID. Copy the generated verification token privately before saving. Never send or commit secrets. Saving puts the registration in Supabase Vault. Replacing a registration requires fresh webhook verification.
-5. In the Unified Login tab open **Configure webhooks**. Use the Instagram webhook URL above and the copied verification token. Verify and save the Instagram object and subscribe only to `comments` and `messages`. The GET challenge checks the verification token. POST bodies are verified against the Meta app secret via `X-Hub-Signature-256`. A signed sample for a different account can update the signature timestamp without entering the inbox.
+5. In the Unified Login tab open **Configure webhooks**. Use the Instagram webhook URL above and the copied verification token. Verify and save the Instagram object and subscribe only to `comments` and `messages`. The GET challenge checks the verification token. In MyChats, choose **Check verification** to refresh the callback status. **Continue with Meta** becomes available after verification. Reopening Developer settings shows a new token that becomes valid only after saving that form. POST bodies are verified against the Meta app secret via `X-Hub-Signature-256`. A signed sample for a different account can update the signature timestamp without entering the inbox.
 6. In development, use a real professional account invited as an **Instagram Tester** if required. Accept the invitation under **Instagram → Settings → Website permissions → Apps and websites → Tester Invites**. Use an app-role login. In MyChats click **Continue with Meta**, choose Instagram or Facebook at Meta's dialog, then choose the intended portfolio and share only **@ela.maayan**. Complete the flow in the same tab within ten minutes. MyChats does not need a manually generated access token.
 7. Check the returned handle and callback status. Use a Meta dashboard sample for a controlled check. Look for **Signed webhook** and separately a matched inbound event from the authorized account. Do not enable sending or change conversation routing as part of setup. Production delivery is a separate decision. Meta's [webhook guide](https://developers.facebook.com/documentation/instagram-platform/webhooks/setup) requires a Live app for user notifications and Advanced Access for comment notifications. Check business verification and [App Review](https://developers.facebook.com/documentation/instagram-platform/app-review) before production.
 
@@ -46,6 +46,19 @@ This deployment accepts only [@ela.maayan](https://www.instagram.com/ela.maayan/
 **Check the callback before consent**
 
 After step 5, use Meta's webhook test for the Instagram object. Refresh **Channels → Instagram** and check **Callback verified** and a recent **Signed webhook** time. The channel should still be waiting for login with no inbound events. This verifies the challenge and signature. Account assignment and permissions can be confirmed only after consent.
+
+**Troubleshooting a failed return**
+
+Meta's consent screen can finish before MyChats has the information required to save a connection. A Meta error number alone cannot identify the failing request. Check the step shown in MyChats before trying again.
+
+| Step | Check |
+| --- | --- |
+| Code exchange | Use the Meta app ID and matching secret. Check the exact OAuth redirect, including its trailing slash. Start a new login instead of reloading the return page. |
+| Portfolio lookup | Check the Instagram-compatible system-user configuration and the selected business portfolio. |
+| Instagram account lookup | Check `instagram_basic` and the single assigned professional account. |
+| Webhook subscription | Verify the Instagram callback, field selections and their permissions. A successful GET challenge confirms the callback only. |
+
+For Unified Login request failures the function emits `instagram_login_failed` with a fixed stage name, HTTP status (zero for a transport failure) and numeric Meta code and subcode when available. Keep provider responses, URLs with parameters, credentials and personal information out of support reports. The two lookup requests run concurrently. Failed attempts leave the stored account and token unchanged.
 
 **How the account is checked**
 

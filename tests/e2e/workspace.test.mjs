@@ -98,6 +98,10 @@ test('Private workspace in Chromium', async (t) => {
       )
     }
     await click('Save configuration')
+    if (name === 'Instagram') {
+      await btn('Check verification').waitFor()
+      assert.equal(await btn('Continue with Meta').count(), 0)
+    }
     if (!tt) {
       const challenge = await handler(
         new Request(
@@ -108,6 +112,10 @@ test('Private workspace in Chromium', async (t) => {
         ),
       )
       assert.equal(await challenge.text(), 'ok')
+      if (name === 'Instagram') {
+        await click('Check verification')
+        await btn('Continue with Meta').waitFor()
+      }
     }
   }
   const consent = async (name, what = 'Allow') => {
