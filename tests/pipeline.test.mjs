@@ -21,6 +21,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
       .split('create extension')[0]
       .replace("encode(extensions.gen_random_bytes(32),'hex')", "'worker'"),
   )
+  await db.exec(readFileSync('supabase/migrations/20261214085027_review_outcomes.sql', 'utf8'))
   const socket = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1', maxConnections: 3 })
   await socket.start()
   const conn = socket.getServerConn()
@@ -48,6 +49,18 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
     if (url === 'https://test.invalid/auth/v1/user')
       return Response.json({ email, email_confirmed_at: new Date(), id: user })
+    if (url.includes('/11/media?')) return Response.json({ data: [{ id: '25' }] })
+    if (url.includes('/25/comments?'))
+      return Response.json({
+        data: [
+          {
+            id: '123',
+            from: { id: '303' },
+            text: 'link',
+            timestamp: new Date(Date.now() - 3 * 86400000),
+          },
+        ],
+      })
     if (url.endsWith('/11/messages')) {
       sends.push(JSON.parse(init.body))
       return Response.json({ message_id: 'receipt' })
@@ -162,6 +175,16 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal((await api('workspace')).threads[0].paused, true)
   await event('m2', 'STOP', true)
   assert.equal((await request('manual', { ...manual, request: randomUUID() })).status, 400)
+  const scan = await api('discover', { media: '25' })
+  assert.equal(scan.added, 1)
+  const afterScan = await api('workspace')
+  const candidate = afterScan.events.find((e) => e.reason === 'Imported for review')
+  assert.equal(candidate.status, 'skipped')
+  assert.equal(afterScan.threads.find((x) => x.id === candidate.thread).last_dm, null)
+  await api('review', { id: candidate.id, outcome: 'resolved', note: 'Handled elsewhere' })
+  assert.equal((await api('discover', { media: '25' })).known, 1)
+  assert.equal((await api('workspace')).events.find((e) => e.id === candidate.id).outcome, 'resolved')
+  assert.equal(sends.length, 2)
   await api('disconnect', { channel: 'instagram' })
   const final = await api('workspace')
   assert.equal(final.rules[0].enabled, false)

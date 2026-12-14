@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Inbox as Tray,
+  History,
   Layers,
   Link2,
   LockKeyhole,
@@ -25,11 +26,13 @@ import './style.css'
 import { Logo, Icon, api, type Task, type Workspace } from './shared'
 import Connections from './Connections'
 import Rules from './Rules'
+import Recovery from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
 const pages = {
   Automations: [Workflow, 'Manage how your accounts respond to comments and messages.'],
   Inbox: [Tray, 'Review conversations and take over from an automation.'],
+  Recovery: [History, 'Review missed requests and check prior replies before taking action.'],
   Activity: [ActivityIcon, 'See what happened to each incoming message and reply.'],
   Channels: [Link2, 'Authorize the accounts you manage for El Hamaayan.'],
 } as const
@@ -166,6 +169,7 @@ function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
   const [page, go] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [thread, focusThread] = useState('')
   const [notice, notify] = useState('')
   const timer = useRef<number>(0)
   function say(text: string) {
@@ -246,7 +250,14 @@ function App() {
               {(Object.keys(pages) as Page[]).map((p) => {
                 const Icon = pages[p][0]
                 return (
-                  <button key={p} onClick={() => go(p)} className={page === p ? 'selected' : ''}>
+                  <button
+                    key={p}
+                    onClick={() => {
+                      focusThread('')
+                      go(p)
+                    }}
+                    className={page === p ? 'selected' : ''}
+                  >
                     <Icon size={18} />
                     {p}
                   </button>
@@ -278,7 +289,16 @@ function App() {
             ) : page === 'Automations' ? (
               <Rules ws={ws} run={run} setup={() => go('Channels')} />
             ) : page === 'Inbox' ? (
-              <Inbox ws={ws} run={run} />
+              <Inbox ws={ws} run={run} initial={thread} />
+            ) : page === 'Recovery' ? (
+              <Recovery
+                ws={ws}
+                run={run}
+                open={(id) => {
+                  focusThread(id)
+                  go('Inbox')
+                }}
+              />
             ) : (
               <Activity ws={ws} />
             )}

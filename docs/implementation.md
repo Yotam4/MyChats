@@ -48,3 +48,16 @@ Disconnecting must stop delivery, remove local credentials for that link and pre
 Monitor webhook rejection rates, queue age, failures, token expiry, opt-outs and data growth. During the pilot investigate queued events older than five minutes and any uncertain delivery. Budget against actual Vercel traffic, Supabase database size, function calls and network egress. Review paid plan requirements before expanding.
 
 Technical references include [Supabase Edge database access](https://supabase.com/docs/guides/functions/connect-to-postgres), [API security](https://supabase.com/docs/guides/api/securing-your-api), [Vault](https://supabase.com/docs/guides/database/vault), [Cron](https://supabase.com/docs/guides/cron/quickstart), [background work](https://supabase.com/docs/guides/functions/background-tasks) and [Vercel Git deployment](https://vercel.com/docs/git).
+
+## Recovery delivery plan
+
+The timer that drains pending messages and the operator's Recovery screen serve different purposes. The former handles service interruptions. The latter examines possible missed requests. A history scan must never call the delivery worker.
+
+| Increment | Design | Release test |
+| --- | --- | --- |
+| Available now | Read a bounded page of comments for an owned media ID. Insert skipped events with original timestamps, enforce a unique provider event per thread and show scan coverage. Save a review decision and note separately from transport state. | Scan the same fixture twice and preserve its review status, event count and empty DM window. Check that neither scan contacted the send endpoint. |
+| More history | Record cursor, account, media, date range, source and gaps in a scan table. Add resumable pages, a job lease and provider-specific quota handling. Read authorized conversation history only where supported. | A failed page is visibly incomplete. Resuming an interrupted import produces the same cases as a clean import. |
+| Fulfillment | Introduce campaign destinations, asset versions, an evidence log and an operator assignment per request. Group repeated requests by verified channel identity, asset and campaign. | Separate requests for different assets survive grouping. An answer from another service marks the case for reconciliation. |
+| Approved actions | Freeze draft text, destination, eligibility snapshot and estimated charges. Separate manual tasks from bulk-eligible cases. Invalidate pending items when an operator replies, a person opts out, the deadline passes or the cost threshold is reached. | Dry runs send nothing. Cancel halfway and resume without duplicating completed actions. A human-only response cannot enter the automation queue. |
+
+Before expanding past the first increment, validate real provider coverage and review the first missed cases with an operator. Avoid a bulk resend feature until the reconciliation checks can reliably detect prior fulfillment.

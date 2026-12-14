@@ -215,3 +215,16 @@ export async function send(
   if (!id) throw Error('No receipt')
   return String(id)
 }
+
+// Fetch history separately from webhook delivery. Never treat a scan as a fresh interaction.
+export async function comments(account: string, token: Tokens, post: string) {
+  const owned = await media(account, token)
+  if (!owned.some((item: { id: string }) => item.id === post))
+    throw new Problem('Choose a recent post from this account.')
+  const page = await call(
+    query(base('instagram') + post + '/comments', { fields: 'id,from,text,timestamp', limit: '100' }),
+    { headers: bearer(token.access) },
+  )
+  if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')
+  return { items: page.data.slice(0, 100), more: !!page.paging?.next }
+}

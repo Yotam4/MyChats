@@ -43,3 +43,24 @@ A workspace connects social accounts and people. An automation binds one or more
 One operator can connect an account, create a rule without code, prove a negative test, enable it and understand the result from the inbox. Another can take over, stop the rule and recover from expired consent. Duplicate delivery or a second matching rule must never generate a second reply to that event. There is no UI to message arbitrary handles.
 
 Track the fraction of eligible inbound questions answered, provider acceptance per attempted send, latency from receipt to acceptance, suppressed duplicates, handoffs and unresolved failures. For the first pilot, manually inspect every result for one Reel before broadening scope. Stop the pilot for a wrong recipient, a duplicate or an out-of-window send. The [implementation plan](implementation.md) defines release checks and deferred work.
+
+## Missed requests and recovery
+
+Recovery is a proposed internal workflow. Manychat's inbox and triggers are evidence for individual building blocks. They do not establish the availability of an automatic historical replay tool. The design keeps three facts separate.
+
+| Question | What the operator can check now | What stays uncertain |
+| --- | --- | --- |
+| What happened? | The inbound message, original time, source, channel, attempted reply and provider outcome | Native replies, previous automation services and older history can be missing |
+| Is the request resolved? | Operators can record an internal note and mark the case fulfilled, dismissed or open | A provider receipt alone cannot establish that someone got the promised resource |
+| Can we respond? | A DM deadline, opt-out, prior attempt and possible comment deadline inform review. The server checks current DM eligibility when sending. | A historical comment could have been answered elsewhere. Scans never create a new DM window or initiate a private reply |
+
+The first release includes captured interactions and a limited operator-initiated [Instagram comment lookup](https://developers.facebook.com/documentation/instagram-platform/comment-moderation). One scan reads the first page of up to 100 comments on one selected recent post. Only identifiable comments between one hour and 30 days old enter the review list. This avoids racing live triggers. Rescanning a known comment preserves its identity and review state. Distinct comments from one person still appear as separate interactions. The interface reports conversations separately and makes no claim about unique people across channels.
+
+**Pilot acceptance** includes scanning a post twice, seeing no duplicate case for the same comment, seeing no change in last inbound DM time, and verifying that an uncertain attempt is flagged. A two-day-old ordinary Instagram DM stays outside the automated response path. An eight-day-old comment has no private reply opportunity. A human must check prior answers and context before deciding what is still owed.
+
+### Decisions for later releases
+
+- **Expand coverage deliberately.** Add pagination, gap detection, provider conversation imports and tracking of outages. Reconcile third-party responses when visible. A missing record means unknown coverage. Keep cross-channel identities separate until a person has explicitly linked accounts.
+- **Capture the intended resource.** A campaign can later reference a reviewed, versioned place, collection or trip. Support app and web fallback URLs. Test the actual target on a phone, preserve mixed Hebrew and English layout and route safety or access questions to a person when current evidence is missing.
+- **Prepare controlled recovery.** Group by resource and request, preserve separate intents, preview all drafts and display excluded recipients and reasons. Bind any approval to an exact version and recipient list, re-evaluate each case at dispatch, stop pending work on cancellation and retain a decision log. Do not ship paid routes without spending controls and verified provider access.
+- **Keep reporting honest.** Separate attempted messages, API acceptance, confirmed delivery, actual fulfillment, link activity and in-app outcomes. Never count a message as a download or a user as a subscriber by default.

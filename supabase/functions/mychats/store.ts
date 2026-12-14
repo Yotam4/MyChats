@@ -167,3 +167,43 @@ export async function recover() {
   }
   await drain()
 }
+
+// An explicitly requested, limited import. Does not enter the matcher, update a DM
+// deadline or queue a send. Preserve original times and existing decisions on rescan.
+export async function discover(account: string, post: string, items: Record<string, any>[]) {
+  const now = Date.now()
+  let added = 0,
+    skipped = 0,
+    known = 0
+  await sql.begin(async (tx) => {
+    const [current] =
+      await tx`select account from mychats.channels where channel='instagram' and account=${account} and token_secret is not null for share`
+    if (!current) throw new Problem('Account changed. Refresh the workspace.')
+    for (const item of items) {
+      const actor = item.from?.id
+      const occurred = Date.parse(item.timestamp)
+      if (
+        !actor ||
+        actor === account ||
+        !item.id ||
+        !Number.isFinite(occurred) ||
+        occurred > now - 3600000 ||
+        occurred < now - 30 * day
+      ) {
+        skipped++
+        continue
+      }
+      const [thread] =
+        await tx`insert into mychats.threads as t(channel,account,person,label,destination,updated)
+   values('instagram',${account},${actor},${item.from.username || actor},${actor},${new Date(occurred)})
+   on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated) returning id`
+      const result =
+        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,status,reason)
+   values(${thread.id},${item.id},'comment',${post},${String(item.text ?? '').slice(0, 10000)},${new Date(occurred)},'skipped','Imported for review')
+   on conflict(thread,kind,external) do nothing returning id`
+      if (result.length) added++
+      else known++
+    }
+  })
+  return { scanned: items.length, added, skipped, known }
+}

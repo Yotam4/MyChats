@@ -46,8 +46,8 @@ export function Activity({ ws }: { ws: Workspace }) {
     </div>
   )
 }
-export function Inbox({ ws, run }: { ws: Workspace; run: Task }) {
-  const [picked, pick] = useState('')
+export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial: string }) {
+  const [picked, pick] = useState(initial)
   const [body, set] = useState('')
   const [filter, find] = useState('')
   const list = ws.threads.filter((t) => t.label.toLowerCase().includes(filter.toLowerCase()))

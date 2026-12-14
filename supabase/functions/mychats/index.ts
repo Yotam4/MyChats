@@ -1,7 +1,16 @@
 import { z } from 'zod'
 import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
-import { origin, authorize, exchange, media, Problem, type Config, type Tokens } from './providers.ts'
-import { sql, readSecret, saveSecret, ingest, manual, drain, recover } from './store.ts'
+import {
+  origin,
+  authorize,
+  exchange,
+  media,
+  comments,
+  Problem,
+  type Config,
+  type Tokens,
+} from './providers.ts'
+import { sql, readSecret, saveSecret, ingest, discover, manual, drain, recover } from './store.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -98,7 +107,7 @@ async function workspace(email: string) {
     sql`select channel,app_secret is not null as configured,token_secret is not null as connected,label,account,expires,verified_at,received_at,issue from mychats.channels order by channel`,
     sql`select r.*, (select count(*)::int from mychats.events e where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r order by priority desc,updated desc`,
     sql`select t.* from mychats.threads t join mychats.channels c using(channel,account) order by updated desc limit 200`,
-    sql`select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,e.created from mychats.events e join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account) order by e.created desc limit 500`,
+    sql`select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,e.created,e.media,e.outcome,e.review_note from mychats.events e join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account) order by e.created desc limit 500`,
   ])
   return { connections, rules, threads, events, email }
 }
@@ -176,6 +185,23 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     EdgeRuntime.waitUntil(drain())
   } else if (action === 'erase') {
     await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+  } else if (action === 'review') {
+    const outcome = z.enum(['open', 'resolved', 'dismissed']).parse(b.outcome)
+    const note = z.string().trim().max(500).parse(b.note)
+    if (outcome !== 'open' && !note) throw new Problem('Add a short reason for this decision.')
+    const updated =
+      await sql`update mychats.events e set outcome=${outcome},review_note=${note},reviewer=${user.id},reviewed_at=now()
+ from mychats.threads t join mychats.channels c using(channel,account)
+ where e.thread=t.id and e.id=${uuid.parse(b.id)} and e.kind<>'manual'
+ and e.status not in ('queued','sending') returning e.id`
+    if (!updated.length) throw new Problem('Case unavailable or still sending. Refresh the workspace.')
+  } else if (action === 'discover') {
+    const [link] =
+      await sql`select * from mychats.channels where channel='instagram' and token_secret is not null`
+    if (!link) throw new Problem('Connect Instagram to scan comments.')
+    const post = z.string().regex(/^\d+$/).parse(b.media)
+    const page = await comments(link.account, await readSecret<Tokens>(sql, link.token_secret), post)
+    return { ...(await discover(link.account, post, page.items)), more: page.more }
   } else if (action === 'media') {
     const [link] =
       await sql`select * from mychats.channels where channel='instagram' and token_secret is not null`

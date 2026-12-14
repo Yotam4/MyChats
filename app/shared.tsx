@@ -35,6 +35,9 @@ export type Item = {
   reason: string | null
   occurred: string
   rule_id: string
+  media: string
+  outcome: string
+  review_note: string | null
 }
 export type Workspace = {
   email: string

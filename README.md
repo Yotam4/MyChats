@@ -15,7 +15,7 @@ MyChats manages automated replies for El Hamaayan. A rule connects an inbound ev
 1. Open **First time here? Set up your login**. Use the approved email address and choose a password. Confirm your email, then sign in. Never paste provider secrets into GitHub.
 2. In **Channels**, select Instagram, register the callback and complete authorization using the [connection guide](docs/setup.md). Connection alone does not enable sends.
 3. Open **Automations → New automation**. Select the account, trigger and media. Add keywords, exclusions and a private reply. Check matches on the right and save.
-4. Review the exact scope and enable the switch only when ready to send real replies. Saving an edit turns the rule off again. Check **Activity** for provider acceptance and **Inbox** for human takeover. An accepted API call is not proof of delivery.
+4. Review the exact scope and enable the switch only when ready to send real replies. Saving an edit turns the rule off again. Use **Recovery** to review missed requests and scan a recent Instagram post without sending. Check **Activity** for provider acceptance and **Inbox** for human takeover. An accepted API call is not proof of delivery.
 
 This is a first release. Instagram comment-to-DM and three DM adapters are implemented. Real delivery depends on account grants and a live test for each provider. No drag-and-drop flow graph, public reply action, AI writer, follower campaign, bulk sends or Page comment automation is included.
 

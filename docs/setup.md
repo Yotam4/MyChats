@@ -50,3 +50,9 @@ Vercel builds from GitHub with `vercel.json`. The backend uses hosted Edge Funct
 Deploy database changes before compatible Edge Function updates. Use the repository's pinned CLI and check `supabase --help` and the target project before hosted operations. The function directory includes its own Deno import map. Compare the migration history against the actual project by migration name before a CLI push if SQL was previously applied through the connector.
 
 For smoke testing, check that an anonymous POST to the workspace route returns 401, an unconfigured or unsigned webhook is rejected and no channels or rules are enabled automatically. A production delivery test requires real consent and review. Always distinguish a verified callback from an actual received event.
+
+## Reviewing missed requests
+
+Open **Recovery** to filter captured interactions by text, contact, media ID or reason. **Load posts** lists recent Instagram media after connection. Select one and choose **Scan comments** to read one page. Check the reported scan counts. A partial result or unreadable comment is not proof that all requests were handled. The search works across the latest 500 captured events, including imports.
+
+**Review** shows the source, recorded outcome and possible action. Verify native inbox activity and any previous service's replies. Record your decision and an internal note or go to the existing conversation. No scan, filter or decision sends a message. Only the normal inbox can send a manual reply inside an eligible DM window. Historical comment sending and bulk catch-up are intentionally unavailable.
