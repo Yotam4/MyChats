@@ -1,5 +1,7 @@
 import { parseJson, payload, type Channel } from './engine.ts'
 export const origin = 'https://mychats-psi.vercel.app'
+// This deployment serves one workspace. Never take the allowed handle from the OAuth request.
+export const instagramHandle = 'ela.maayan'
 export const callback = origin + '/'
 export const graph = 'v27.0'
 export type Config = {
@@ -139,6 +141,17 @@ async function ttToken(c: Config, params: Record<string, string>) {
     ...tokenInfo(data.access_token, data.expires_in, data.refresh_token),
   }
 }
+function instagramLabel(username: unknown) {
+  if (
+    typeof username !== 'string' ||
+    !/^[A-Za-z0-9_.]{1,30}$/.test(username) ||
+    username.toLowerCase() !== instagramHandle
+  )
+    throw new Problem(
+      `Only @${instagramHandle} can connect here. Select that Instagram account and try again.`,
+    )
+  return '@' + instagramHandle
+}
 // Unified Login returns a portfolio system user, never an Instagram user or Page.
 async function unifiedGrant(c: Config, configId: string, code: string, previous?: string) {
   const api = base('facebook')
@@ -172,6 +185,7 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   const account = String(profile?.id ?? '')
   if (!/^\d+$/.test(account) || !profile?.username)
     throw new Problem('Check Instagram profile access in Meta.')
+  const label = instagramLabel(profile.username)
   if (previous && previous !== account)
     throw new Problem('Disconnect the previous account before changing it.')
   // A minimal grant has no business_management permission. Cap our local
@@ -183,7 +197,7 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   const expires = new Date(Date.now() + Math.min(seconds || maxAge, maxAge) * 1000)
   const tokens: Tokens = { access: grant.access_token, unified: { businessId, configId, account } }
   await subscribe(api, account, tokens.access, 'messages,comments')
-  return { tokens, expires, account, label: '@' + profile.username }
+  return { tokens, expires, account, label }
 }
 async function subscribe(api: string, account: string, access: string, fields: string) {
   const subscribed = await call(api + account + '/subscribed_apps', {
@@ -242,7 +256,7 @@ export async function exchange(
     account = String(me.user_id ?? grant.user_id ?? '')
     if (!me.username || !ttl)
       throw new Problem('Instagram did not return a professional profile and expiry.')
-    label = '@' + me.username
+    label = instagramLabel(me.username)
   } else {
     const short = await call(query(api + 'oauth/access_token', params))
     const token = await call(

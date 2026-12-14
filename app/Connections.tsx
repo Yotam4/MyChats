@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { ArrowRight, ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
 import { api, date, Dialog, endpoint, Icon, names, Status, usable, type Link, type Task } from './shared'
-import { callback } from '../supabase/functions/mychats/providers'
+import { callback, instagramHandle } from '../supabase/functions/mychats/providers'
 const instructions = {
-  instagram: 'Use a public professional account and a Meta business portfolio.',
+  instagram: `Share only @${instagramHandle} from your Meta business portfolio.`,
   facebook:
     'Use Facebook Login with Page list, metadata and messaging permissions. Subscribe to Page messages. Sign in as a manager of the selected Page.',
   tiktok:
@@ -255,6 +255,19 @@ export default function Connections({
           <div>
             <h2>{item.label || 'Connect ' + title}</h2>
             <p>{descriptions[c]}</p>
+            {c === 'instagram' && !item.connected && (
+              <p>
+                This workspace accepts only{' '}
+                <a
+                  href={`https://www.instagram.com/${instagramHandle}/`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  @{instagramHandle}
+                </a>
+                .
+              </p>
+            )}
           </div>
           {item.issue && <p className="error">{item.issue}</p>}
           {!item.configured ? (
@@ -275,8 +288,8 @@ export default function Connections({
             <>
               {unified && (
                 <p>
-                  <b>Meta Unified Login</b> · Share one Instagram professional account. MyChats reads its
-                  profile and posts, matches comments and sends private replies to eligible messages.
+                  <b>Meta Unified Login</b> · MyChats reads your profile and posts, matches comments and
+                  sends private replies when an automation is enabled.
                 </p>
               )}
               {c === 'instagram' && !unified && <small>Existing Instagram Login registration</small>}

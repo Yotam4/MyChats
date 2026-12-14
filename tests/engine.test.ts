@@ -134,15 +134,26 @@ test('Legacy Instagram Login exchange registers owned Instagram events and priva
   const auth = new URL(authorize('instagram', config, 'random'))
   assert.equal(auth.searchParams.get('state'), 'random')
   assert.equal(auth.searchParams.get('redirect_uri'), callback)
-  const responses = [
+  const login = (username: string) => [
     { data: [{ access_token: 'short', user_id: '11' }] },
     { access_token: 'long', expires_in: 5000000 },
-    { user_id: '11', username: 'fixture' },
+    { user_id: '11', username },
+  ]
+  const responses = [
+    ...login('el.amaayan'),
+    ...login('ela.maayan'),
     { success: true },
     { message_id: 'receipt' },
   ]
   const mock = t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()))
+  await assert.rejects(
+    exchange('instagram', config, 'wrong', 'https://example.test'),
+    /Only @ela\.maayan /,
+  )
+  assert.equal(mock.mock.calls.length, 3)
+  mock.mock.resetCalls()
   const result = await exchange('instagram', config, 'code', 'https://example.test')
+  assert.equal(result.label, '@ela.maayan')
   const id = await send(
     'instagram',
     result.tokens,
@@ -160,7 +171,7 @@ test('Legacy Instagram Login exchange registers owned Instagram events and priva
 test('Unified login resolves an assigned Instagram ID, preserves the portfolio and refuses ambiguous grants', async (t) => {
   const c = { appId: '123', configId: '567', secret: crypto.randomUUID() } as Config
   let business: string | undefined = '800'
-  const profile = { id: '600', username: 'spring' }
+  const profile = { id: '600', username: 'Ela.Maayan' }
   let accounts = [profile]
   let more = false
   let subscribed = 0
@@ -200,6 +211,19 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
   more = true
   await assert.rejects(connect(), /only one/)
   more = false
+  for (const username of [
+    'el.amaayan',
+    'personal_example',
+    'ela.maayan.extra',
+    'elamaayan',
+    'ela.maayan ',
+    '@ela.maayan',
+  ]) {
+    accounts = [{ ...profile, username }]
+    await assert.rejects(connect(), /Only @ela\.maayan /)
+    await assert.rejects(connect('600'), /Only @ela\.maayan /)
+  }
+  accounts = [profile]
   await assert.rejects(connect('601'), /previous account/)
   business = undefined
   await assert.rejects(connect(), /system-user/)
@@ -208,7 +232,7 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
   const before = Date.now()
   const result = await connect('600')
   assert.equal(result.account, '600')
-  assert.equal(result.label, '@spring')
+  assert.equal(result.label, '@ela.maayan')
   assert.equal(subscribed, 1)
   const tokens: Tokens = result.tokens
   assert.deepEqual(tokens.unified, { account: '600', businessId: '800', configId: '567' })

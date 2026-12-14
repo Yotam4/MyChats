@@ -91,12 +91,14 @@ test('Private workspace in Chromium', async (t) => {
     'Instagram consent, denial, tampered state, token exchange, subscription and replay',
     async () => {
       await setup('Instagram', '111')
+      const allowed = page.getByRole('link', { name: '@ela.maayan', exact: true })
+      assert.equal(await allowed.getAttribute('href'), 'https://www.instagram.com/ela.maayan/')
       await consent('Instagram', 'Deny')
       await visible('cancelled or expired')
       await consent('Instagram', 'Mismatch')
       assert.equal(seen.exchanges.length, 0)
       await consent('Instagram')
-      await visible('@trail_test')
+      await page.getByRole('heading', { name: '@ela.maayan', exact: true }).waitFor()
       const url = seen.consents.at(-1)
       assert.equal(url.origin + url.pathname, 'https://www.facebook.com/dialog/oauth')
       assert.equal(url.searchParams.get('client_id'), '111')

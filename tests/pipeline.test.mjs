@@ -5,13 +5,24 @@ import { readFileSync } from 'node:fs'
 import { createHmac, randomUUID } from 'node:crypto'
 
 test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
-  const { request, handler, email, user, sql, db, pending, saveSecret } = await start(t)
+  const { request, handler, email, user, sql, db, pending } = await start(t)
   let revoked = false
+  let username
+  let subscriptions = 0
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
     if (url === 'https://test.invalid/auth/v1/user')
       return Response.json({ email, email_confirmed_at: new Date(), id: user })
+    if (url.startsWith('https://graph.facebook.com/v27.0/oauth/access_token?'))
+      return Response.json({ access_token: randomUUID(), expires_in: 5184000 })
+    if (url.endsWith('/me?fields=client_business_id')) return Response.json({ client_business_id: '33' })
+    if (url.endsWith('/me/assigned_instagram_accounts?fields=id,username'))
+      return Response.json({ data: [{ id: '11', username }] })
+    if (url.endsWith('/11/subscribed_apps')) {
+      subscriptions++
+      return Response.json({ success: true })
+    }
     if (revoked && url.includes('/11/media?'))
       return Response.json({ error: { code: 190 } }, { status: 400 })
     if (url.includes('/11/media?')) return Response.json({ data: [{ id: '25' }] })
@@ -63,13 +74,47 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     ),
   )
   assert.equal(await challenge.text(), 'hello')
-  const connState = await api('connect', { channel: 'instagram' })
-  assert.equal(new URL(connState.url).searchParams.get('state'), connState.state)
-  const ref = await saveSecret(sql, {
-    access: 'stub',
-    unified: { configId: '222', businessId: '33', account: '11' },
+  const instagram = async () =>
+    (await api('workspace')).connections.find((c) => c.channel === 'instagram')
+  const sample = { object: 'instagram', entry: [{ id: '4488', changes: [] }] }
+  const signature = createHmac('sha256', secret).update(JSON.stringify(sample)).digest('hex')
+  const signed = await request('hooks/instagram', sample, {
+    'x-hub-signature-256': 'sha256=' + signature,
   })
-  await sql`update mychats.channels set token_secret=${ref},account='11' where channel='instagram'`
+  assert.equal(signed.status, 200)
+  const before = await instagram()
+  assert.ok(before.verified_at && before.signed_at)
+  assert.equal(before.received_at, null)
+  assert.equal(before.connected, false)
+  assert.equal(before.account, null)
+  assert.equal(before.label, null)
+  const grant = async () => {
+    const { url, state } = await api('connect', { channel: 'instagram' })
+    assert.equal(new URL(url).searchParams.get('state'), state)
+    return { channel: 'instagram', state, code: randomUUID() }
+  }
+  const countSecrets = async () => (await sql`select count(*)::int as n from vault.secrets`)[0].n
+  const initialCount = await countSecrets()
+  for (const other of ['el.amaayan', 'personal_example']) {
+    username = other
+    const callback = { ...(await grant()), expectedHandle: other }
+    const rejected = await request('callback', callback)
+    assert.equal(rejected.status, 400)
+    assert.match((await rejected.json()).error, /Only @ela\.maayan /)
+    assert.match((await (await request('callback', callback)).json()).error, /Expired connection/)
+    assert.deepEqual(await instagram(), before)
+    assert.equal(await countSecrets(), initialCount)
+    assert.equal(subscriptions, 0)
+  }
+  username = 'ela.maayan'
+  await api('callback', await grant())
+  assert.equal(subscriptions, 1)
+  assert.equal(await countSecrets(), initialCount + 1)
+  const connected = await instagram()
+  assert.equal(connected.label, '@ela.maayan')
+  assert.equal(connected.account, '11')
+  assert.equal(connected.connected, true)
+  assert.equal(sends.length, 0)
   await api('save', {
     rule: {
       name: 'QA test',

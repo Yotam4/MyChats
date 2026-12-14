@@ -52,7 +52,7 @@ export async function browserApp(t) {
         pathname.endsWith('/me/assigned_instagram_accounts') &&
         searchParams.get('fields') === 'id,username'
       )
-        return json({ data: [{ id: '11', username: 'trail_test' }] })
+        return json({ data: [{ id: '11', username: 'ela.maayan' }] })
       if (pathname.endsWith('/11/subscribed_apps')) {
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })
