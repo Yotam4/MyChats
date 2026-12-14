@@ -15,13 +15,13 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   create function vault.create_secret(s text) returns uuid language sql as $$ insert into vault.secrets values(gen_random_uuid(),s) returning id $$;
   create schema auth;create table auth.sessions(id uuid,user_id uuid);
  `)
-  const migration = readFileSync('supabase/migrations/20261214082112_mychats.sql', 'utf8')
+  const migration = readFileSync('supabase/migrations/20261214083121_mychats.sql', 'utf8')
   await db.exec(
     migration
       .split('create extension')[0]
       .replace("encode(extensions.gen_random_bytes(32),'hex')", "'worker'"),
   )
-  await db.exec(readFileSync('supabase/migrations/20261214085027_review_outcomes.sql', 'utf8'))
+  await db.exec(readFileSync('supabase/migrations/20261214085206_review_outcomes.sql', 'utf8'))
   const socket = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1', maxConnections: 3 })
   await socket.start()
   const conn = socket.getServerConn()
@@ -84,7 +84,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     )
   await sql`insert into auth.sessions values(${session},${user})`
   assert.equal((await request('workspace')).status, 403)
-  await db.exec(readFileSync('supabase/migrations/20261214084428_first_operator.sql', 'utf8'))
+  await db.exec(readFileSync('supabase/migrations/20261214084503_first_operator.sql', 'utf8'))
   const invite = 'private-setup-code'
   const { createHash } = await import('node:crypto')
   await sql`update mychats.runtime set invite_hash=${createHash('sha256').update(invite).digest('hex')},invite_until=now()+interval '5 minutes'`

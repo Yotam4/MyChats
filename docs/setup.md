@@ -56,3 +56,7 @@ For smoke testing, check that an anonymous POST to the workspace route returns 4
 Open **Recovery** to filter captured interactions by text, contact, media ID or reason. **Load posts** lists recent Instagram media after connection. Select one and choose **Scan comments** to read one page. Check the reported scan counts. A partial result or unreadable comment is not proof that all requests were handled. The search works across the latest 500 captured events, including imports.
 
 **Review** shows the source, recorded outcome and possible action. Verify native inbox activity and any previous service's replies. Record your decision and an internal note or go to the existing conversation. No scan, filter or decision sends a message. Only the normal inbox can send a manual reply inside an eligible DM window. Historical comment sending and bulk catch-up are intentionally unavailable.
+
+### Production database notes
+
+The hosted project uses a non-exposed `mychats` schema. Client roles have no schema access or RLS policies. The Edge Function uses a server-only database connection after validating the request. Supabase's advisor flags the intentionally absent client policies as informational. It also warns about the `pg_net` extension registered in `public`. The installed version is non-relocatable. Leave `net`, `vault` and `mychats` out of the Data API schema list. Review extension placement on a maintenance deployment before granting any broader database access.
