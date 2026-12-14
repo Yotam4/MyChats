@@ -55,7 +55,12 @@ export const date = (s: string) =>
     minute: '2-digit',
   })
 export function usable(c?: Link) {
-  return c?.connected && !c.issue && (!c.expires || Date.parse(c.expires) > Date.now())
+  return (
+    c?.connected &&
+    (c.channel === 'tiktok' || !!c.verified_at || !!c.received_at) &&
+    !c.issue &&
+    (!c.expires || Date.parse(c.expires) > Date.now())
+  )
 }
 export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
   const token = sessionStorage.getItem('session')

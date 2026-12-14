@@ -1,49 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PGlite } from '@electric-sql/pglite'
-import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
+import { start } from './fixture.mjs'
 import { readFileSync } from 'node:fs'
 import { createHmac, randomUUID } from 'node:crypto'
 
 test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
-  const db = new PGlite()
-  // The hosted extensions are outside this test. Emulate Vault with a disposable table.
-  await db.exec(`
-  create role anon; create role authenticated;
-  create schema vault;create table vault.secrets(id uuid primary key, decrypted_secret text);
-  create view vault.decrypted_secrets as select * from vault.secrets;
-  create function vault.create_secret(s text) returns uuid language sql as $$ insert into vault.secrets values(gen_random_uuid(),s) returning id $$;
-  create schema auth;create table auth.sessions(id uuid,user_id uuid);
- `)
-  const migration = readFileSync('supabase/migrations/20261214083121_mychats.sql', 'utf8')
-  await db.exec(
-    migration
-      .split('create extension')[0]
-      .replace("encode(extensions.gen_random_bytes(32),'hex')", "'worker'"),
-  )
-  await db.exec(readFileSync('supabase/migrations/20261214085206_review_outcomes.sql', 'utf8'))
-  const socket = new PGLiteSocketServer({ db, port: 0, host: '127.0.0.1', maxConnections: 3 })
-  await socket.start()
-  const conn = socket.getServerConn()
-  const session = randomUUID(),
-    user = randomUUID(),
-    email = 'qa@example.test'
-  const bearer =
-    'Bearer fake.' + Buffer.from(JSON.stringify({ session_id: session })).toString('base64url') + '.fake'
-  let handler
-  const pending = []
-  const env = {
-    SUPABASE_DB_URL: 'postgres://postgres@' + conn + '/postgres',
-    SUPABASE_URL: 'https://test.invalid',
-    SUPABASE_ANON_KEY: 'fixture',
-  }
-  globalThis.Deno = {
-    env: { get: (name) => env[name] },
-    serve: (f) => {
-      handler = f
-    },
-  }
-  globalThis.EdgeRuntime = { waitUntil: (p) => pending.push(p) }
+  const { request, handler, email, user, sql, db, pending, saveSecret } = await start(t)
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
@@ -67,22 +29,6 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     }
     throw Error('Network access blocked for fixture')
   })
-  await import('../supabase/functions/mychats/index.ts')
-  const { sql, saveSecret } = await import('../supabase/functions/mychats/store.ts')
-  t.after(async () => {
-    await sql.end({ timeout: 1 })
-    await socket.stop()
-    await db.close()
-  })
-  const request = (action, body = {}, headers = { authorization: bearer }) =>
-    handler(
-      new Request('https://test.invalid/mychats/' + action, {
-        method: 'POST',
-        headers: { origin: 'https://mychats-psi.vercel.app', ...headers },
-        body: JSON.stringify(body),
-      }),
-    )
-  await sql`insert into auth.sessions values(${session},${user})`
   assert.equal((await request('workspace')).status, 403)
   await db.exec(readFileSync('supabase/migrations/20261214084503_first_operator.sql', 'utf8'))
   const invite = 'private-setup-code'
@@ -103,6 +49,12 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     channel: 'instagram',
     config: { appId: '111', secret, verify: 'abcdefghijklmnopqrstuvwx' },
   })
+  const challenge = await handler(
+    new Request(
+      'https://test.invalid/mychats/hooks/instagram?hub.mode=subscribe&hub.challenge=hello&hub.verify_token=abcdefghijklmnopqrstuvwx',
+    ),
+  )
+  assert.equal(await challenge.text(), 'hello')
   const connState = await api('connect', { channel: 'instagram' })
   assert.equal(new URL(connState.url).searchParams.get('state'), connState.state)
   const ref = await saveSecret(sql, { access: 'stub' })

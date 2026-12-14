@@ -1,0 +1,246 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { browserApp, origin, secret } from './browser.mjs'
+
+test('Private workspace in Chromium', async (t) => {
+  const { email, page, seen, handler, request, settle, event } = await browserApp(t)
+  const btn = (name) => page.getByRole('button', { name, exact: true })
+  const click = async (name) => {
+    await btn(name).click()
+    await settle()
+  }
+  const visible = async (text) => page.getByText(text, { exact: false }).first().waitFor()
+  const field = (name) => page.getByLabel(name, { exact: true })
+  const credentials = async () => {
+    await page.locator('[name=email]').fill(email)
+    await page.locator('[name=password]').fill('fixture-password')
+  }
+  await t.test('signup, resend, expired and successful returns use production origin', async () => {
+    await page.goto(origin)
+    await click('First time here? Set up your login')
+    await credentials()
+    await click('Create login')
+    await visible('Check your email for a confirmation')
+    await page.goto('about:blank')
+    await page.goto(origin + '#error=access_denied&error_code=otp_expired')
+    await visible('expired or invalid')
+    await page.locator('[name=email]').fill(email)
+    await click('Resend confirmation')
+    assert.deepEqual(
+      seen.emails.map((x) => [x.path, x.redirect, x.email]),
+      [
+        ['/auth/v1/signup', origin, email],
+        ['/auth/v1/resend', origin, email],
+      ],
+    )
+    assert.equal(seen.emails[1].type, 'signup')
+    await page.goto('about:blank')
+    await page.goto(origin + '#type=signup&access_token=bogus&refresh_token=bogus')
+    await visible('Email confirmed')
+    assert.equal(page.url(), origin)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    await credentials()
+    await click('Sign in')
+    await btn('Channels').waitFor()
+  })
+  if (!(await btn('Channels').count())) return
+  await click('Channels')
+  const setup = async (name, appId) => {
+    await click('Set up ' + name)
+    const set = (key, value) => page.locator('[name=' + key + ']').fill(value)
+    const tt = name === 'TikTok'
+    const verify = tt ? null : await page.getByLabel(/Verification token/).inputValue()
+    await set('appId', appId)
+    await set('secret', secret)
+    if (tt) {
+      await set('clientKey', 'fixture-client')
+      await set('clientSecret', 'fixture-secret')
+      await set(
+        'authUrl',
+        'https://www.tiktok.com/v2/auth/authorize?client_key=fixture-client&scope=message.list.send,message.list.read',
+      )
+    }
+    await click('Save configuration')
+    if (!tt) {
+      const challenge = await handler(
+        new Request(
+          'https://test.invalid/mychats/hooks/instagram?hub.mode=subscribe&hub.challenge=ok&hub.verify_token=' +
+            verify,
+        ),
+      )
+      assert.equal(await challenge.text(), 'ok')
+    }
+  }
+  const consent = async (name, what = 'Allow') => {
+    await btn('Continue with ' + name).click()
+    await page.getByRole('link', { name: what }).click()
+    await btn('Channels').waitFor()
+    await settle()
+    assert.equal(page.url(), origin)
+  }
+  await t.test(
+    'Instagram consent, denial, tampered state, token exchange, subscription and replay',
+    async () => {
+      await setup('Instagram', '111')
+      await consent('Instagram', 'Deny')
+      await visible('cancelled or expired')
+      await consent('Instagram', 'Mismatch')
+      assert.equal(seen.exchanges.length, 0)
+      await consent('Instagram')
+      await visible('@trail_test')
+      const url = seen.consents.at(-1)
+      assert.equal(url.pathname, '/oauth/authorize')
+      assert.match(url.searchParams.get('scope'), /instagram_business_manage_comments/)
+      assert.deepEqual(seen.exchanges, [['approved', origin]])
+      assert.deepEqual(seen.registered, ['messages,comments'])
+      const replay = await request('callback', {
+        state: url.searchParams.get('state'),
+        channel: 'instagram',
+        code: 'approved',
+      })
+      assert.equal(replay.status, 400)
+    },
+  )
+  await t.test('TikTok account consent automatically registers direct messages', async () => {
+    await setup('TikTok', '222')
+    await consent('TikTok')
+    await btn('Reconnect TikTok').waitFor()
+    assert.equal(seen.consents.at(-1).searchParams.get('disable_auto_auth'), '1')
+    assert.deepEqual(seen.exchanges.at(-1), ['approved', origin])
+    assert.deepEqual(seen.registered.at(-1), [
+      'DIRECT_MESSAGE',
+      'https://test.invalid/functions/v1/mychats/hooks/tiktok',
+    ])
+    assert.ok(!(await (await request('workspace')).text()).includes(secret))
+  })
+  await click('Automations')
+  const create = async (name, channel, reply) => {
+    await click('New automation')
+    await field('Automation name').fill(name)
+    await page.getByLabel(/^Channel/).selectOption(channel)
+    if (channel === 'instagram') await page.getByLabel(/^Post or Reel/).selectOption('25')
+    else
+      assert.equal(
+        await page
+          .getByLabel(/^When someone/)
+          .locator('option')
+          .count(),
+        1,
+      )
+    await field('Keywords').fill('link, קישור')
+    await page.getByLabel(/^Private reply/).fill(reply)
+    await field('Test input').fill('no')
+    await visible('No match')
+    await field('Test input').fill('קישור!')
+    await visible('Matches this rule')
+    await click('Save rule')
+    const toggle = page.getByRole('switch', { name: 'Enable ' + name })
+    assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+    await toggle.click()
+    await settle()
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+  }
+  await t.test(
+    'Hebrew Reel comment, duplicate webhook, safe follow-up and manual takeover',
+    async () => {
+      await create('Spring map', 'instagram', 'הנה הקישור')
+      const comment = {
+        object: 'instagram',
+        entry: [
+          {
+            id: '11',
+            time: Date.now() + 1000,
+            changes: [
+              {
+                field: 'comments',
+                value: {
+                  id: 'c-1',
+                  from: { id: '22', username: 'reader' },
+                  media: { id: '25' },
+                  text: 'קישור',
+                },
+              },
+            ],
+          },
+        ],
+      }
+      await event('instagram', comment)
+      await event('instagram', comment)
+      assert.deepEqual(seen.sends, [
+        { recipient: { comment_id: 'c-1' }, message: { text: 'הנה הקישור' } },
+      ])
+      await click('Refresh')
+      await click('Inbox')
+      assert.ok(await page.getByPlaceholder('Waiting for an eligible DM').isDisabled())
+      await event('instagram', {
+        object: 'instagram',
+        entry: [
+          {
+            id: '11',
+            messaging: [
+              {
+                sender: { id: '22' },
+                recipient: { id: '11' },
+                timestamp: Date.now(),
+                message: { mid: 'q1', text: 'Is it open?' },
+              },
+            ],
+          },
+        ],
+      })
+      await click('Refresh')
+      await page.getByPlaceholder('Write a private message').fill('Check the map')
+      await click('Send reply')
+      await btn('Resume').waitFor()
+      assert.equal(seen.sends.at(-1).recipient.id, '22')
+      await click('Resume')
+    },
+  )
+  await t.test('TikTok DM sends to the conversation, comment scan only imports history', async () => {
+    await click('Automations')
+    await create('TikTok map', 'tiktok', 'Map here')
+    await event('tiktok', {
+      event: 'im_receive_msg',
+      user_openid: 'open-tt-123',
+      content: JSON.stringify({
+        from_user: { role: 'personal_account', id: 's1' },
+        to_user: { id: 'open-tt-123' },
+        from: 'guest',
+        message_id: 'm1',
+        conversation_id: 'chat',
+        type: 'text',
+        text: { body: 'link' },
+        timestamp: Date.now(),
+      }),
+    })
+    assert.equal(seen.sends.at(-1).recipient, 'chat')
+    await click('Recovery')
+    await click('Load posts')
+    await field('Post or Reel').selectOption('25')
+    await click('Scan comments')
+    await visible('1 imported')
+    await visible('Old question')
+    assert.equal(seen.sends.length, 3)
+  })
+  await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {
+      await click(name)
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        name + ' overflows',
+      )
+    }
+    await btn('Disconnect').first().click()
+    await settle()
+    await consent('Instagram')
+    await click('Automations')
+    assert.equal(
+      await page.getByRole('switch', { name: 'Enable Spring map' }).getAttribute('aria-checked'),
+      'false',
+    )
+    await page.locator('button.account').click()
+    await btn('Sign in').waitFor()
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+  })
+})

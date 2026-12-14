@@ -38,10 +38,20 @@ const pages = {
 } as const
 type Page = keyof typeof pages
 const params = new URLSearchParams(location.search)
+// Confirmation links can contain bearer tokens. Never persist a session from an
+// unsolicited URL. Drop the fragment before rendering, then use password login.
+const confirmation = (() => {
+  const hash = new URLSearchParams(location.hash.slice(1))
+  if (hash.get('type') === 'signup' && hash.has('access_token')) return 'confirmed'
+  if (!params.has('state') && (hash.has('error') || params.has('error_code'))) return 'expired'
+  return ''
+})()
 if (location.search || location.hash) history.replaceState({}, '', location.pathname)
 function Login({ run }: { run: Task }) {
   const [newUser, set] = useState(false),
     [show, reveal] = useState(false)
+  const [status, update] = useState<string>(confirmation)
+  const [email, setEmail] = useState('')
   return (
     <main className="login">
       <div className="loginBody">
@@ -59,7 +69,7 @@ function Login({ run }: { run: Task }) {
               if (result.access) sessionStorage.setItem('session', result.access)
               else if (result.confirm) {
                 set(false)
-                throw Error('Check your email to confirm access. Return here to sign in.')
+                update('sent')
               }
             })
           }}
@@ -75,12 +85,23 @@ function Login({ run }: { run: Task }) {
                 : 'Sign in to manage your conversations.'}
             </p>
           </div>
+          {status && (
+            <div className="note" role="status">
+              {status === 'confirmed'
+                ? 'Email confirmed. Sign in to open MyChats.'
+                : status === 'expired'
+                  ? 'This confirmation link is expired or invalid. Enter your email below to request another.'
+                  : 'Check your email for a confirmation link, then sign in here.'}
+            </div>
+          )}
           <label>
             Email address
             <div className="field">
               <Mail />
               <input
                 name="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 type="email"
                 required
                 placeholder="you@company.com"
@@ -88,6 +109,21 @@ function Login({ run }: { run: Task }) {
               />
             </div>
           </label>
+          {(status === 'sent' || status === 'expired') && (
+            <button
+              type="button"
+              className="link"
+              disabled={!email}
+              onClick={() =>
+                void run(async () => {
+                  await api('resend', { email })
+                  update('sent')
+                }, 'Confirmation requested. Check your email.')
+              }
+            >
+              Resend confirmation
+            </button>
+          )}
           <label>
             Password
             <div className="field">
@@ -114,7 +150,14 @@ function Login({ run }: { run: Task }) {
             {newUser ? 'Create login' : 'Sign in'}
             <ArrowRight size={18} />
           </button>
-          <button type="button" className="link" onClick={() => set(!newUser)}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              set(!newUser)
+              update('')
+            }}
+          >
             {newUser ? 'Return to sign in' : 'First time here? Set up your login'}
           </button>
         </form>
@@ -183,7 +226,10 @@ function App() {
     const value = await api<Workspace>('workspace')
     if (token === sessionStorage.getItem('session')) set(value)
   }
+  const running = useRef(false)
   const run: Task = async (task, message) => {
+    if (running.current) return
+    running.current = true
     lock(true)
     try {
       await task()
@@ -192,6 +238,7 @@ function App() {
     } catch (e) {
       say(e instanceof Error ? e.message : 'Request failed.')
     } finally {
+      running.current = false
       lock(false)
     }
   }
@@ -201,16 +248,21 @@ function App() {
     }
     window.addEventListener('expired', reset)
     void run(async () => {
-      if (params.has('state') || params.has('error')) {
+      if (params.has('state') || (!confirmation && params.has('error'))) {
         const saved = JSON.parse(sessionStorage.getItem('oauth') || '{}')
         sessionStorage.removeItem('oauth')
-        if (!saved.state || saved.state !== params.get('state') || !params.get('code')) {
+        if (
+          params.has('error') ||
+          !saved.state ||
+          saved.state !== params.get('state') ||
+          !params.get('code')
+        ) {
           await refresh()
           throw Error('Connection cancelled or expired. Try connecting again.')
         }
         try {
           await api('callback', { ...saved, code: params.get('code') })
-          say('Account authorized. Rules remain under your control.')
+          say('Account authorized. Check its status before enabling automations.')
         } catch (e) {
           await refresh()
           throw e
@@ -218,7 +270,7 @@ function App() {
       }
     })
     const id = setInterval(() => {
-      if (!document.hidden) void refresh().catch((e) => say(e.message))
+      if (!document.hidden && !running.current) void refresh().catch((e) => say(e.message))
     }, 20000)
     return () => {
       window.removeEventListener('expired', reset)

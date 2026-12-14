@@ -31,24 +31,39 @@ function CopyField({ title, value }: { title: string; value: string }) {
     </label>
   )
 }
+function connect(item: Link, run: Task) {
+  void run(async () => {
+    const grant = await api<{ state: string; url: string }>('connect', { channel: item.channel })
+    sessionStorage.setItem('oauth', JSON.stringify({ channel: item.channel, state: grant.state }))
+    location.assign(grant.url)
+  })
+}
 function Setup({ item, run, close }: { item: Link; run: Task; close: () => void }) {
   const c = item.channel,
     tt = c === 'tiktok'
   const [verify] = useState(() => crypto.randomUUID().replaceAll('-', ''))
   return (
-    <Dialog title={names[c] + ' setup'} onClose={close}>
+    <Dialog title={names[c] + ' developer settings'} onClose={close}>
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault()
           const config = { ...Object.fromEntries(new FormData(e.currentTarget)), verify }
-          void run(async () => {
-            await api('configure', { channel: c, config })
-            close()
-          }, 'Saved securely. Complete webhook setup, then connect.')
+          void run(
+            async () => {
+              await api('configure', { channel: c, config })
+              close()
+            },
+            tt
+              ? 'Saved. Continue with TikTok to register direct messages.'
+              : 'Saved. Verify the callback in Meta, then continue with your account.',
+          )
         }}
       >
-        <p>{instructions[c]}</p>
+        <p>
+          Register a developer app once for this workspace. After that, anyone with workspace access can
+          sign in with {names[c]}. {instructions[c]}
+        </p>
         <a
           href={tt ? 'https://business-api.tiktok.com/portal/' : 'https://developers.facebook.com/apps/'}
           target="_blank"
@@ -115,19 +130,27 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
             : 'Save here first, then verify the callback in Meta before connecting.'}
         </p>
         <button className="primary">Save configuration</button>
+        {item.configured && (
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              if (confirm('Remove this developer app? You will need to register it again to connect.'))
+                void run(async () => {
+                  await api('forget', { channel: c })
+                  close()
+                }, 'Developer settings removed.')
+            }}
+          >
+            Remove developer settings
+          </button>
+        )}
       </form>
     </Dialog>
   )
 }
 export default function Connections({ connections, run }: { connections: Link[]; run: Task }) {
   const [edit, set] = useState<Link | null>(null)
-  function connect(item: Link) {
-    void run(async () => {
-      const grant = await api<{ state: string; url: string }>('connect', { channel: item.channel })
-      sessionStorage.setItem('oauth', JSON.stringify({ channel: item.channel, state: grant.state }))
-      location.assign(grant.url)
-    })
-  }
   return (
     <div className="stack">
       {connections
@@ -144,10 +167,12 @@ export default function Connections({ connections, run }: { connections: Link[];
                   {usable(item)
                     ? 'Connected'
                     : item.connected
-                      ? 'Reconnect'
+                      ? !item.issue && channel !== 'tiktok' && !item.verified_at && !item.received_at
+                        ? 'Verify webhook'
+                        : 'Reconnect'
                       : item.configured
                         ? 'Ready for login'
-                        : 'Not connected'}
+                        : 'Setup required'}
                 </Status>
               </div>
               <p>
@@ -169,28 +194,28 @@ export default function Connections({ connections, run }: { connections: Link[];
               )}
               <div className="line wrap">
                 {item.configured && (
-                  <button className="primary" onClick={() => connect(item)}>
+                  <button className="primary" onClick={() => connect(item, run)}>
                     <Link2 size={16} />
-                    {item.connected ? 'Reauthorize' : 'Connect ' + names[channel]}
+                    {(item.connected ? 'Reconnect ' : 'Continue with ') + names[channel]}
                   </button>
                 )}
                 {!item.connected && (
                   <button className={item.configured ? '' : 'primary'} onClick={() => set(item)}>
                     <Settings2 size={16} />
-                    {item.configured ? 'Replace settings' : 'Set up ' + names[channel]}
+                    {item.configured ? 'Developer settings' : 'Set up ' + names[channel]}
                   </button>
                 )}
-                {item.configured && (
+                {item.connected && (
                   <button
                     onClick={() => {
                       if (
                         confirm(
-                          'Pause all rules and remove local credentials? Revoke the app in the provider dashboard as well.',
+                          'Pause automations and remove this account token? Developer settings will be kept. Revoke consent with the provider too.',
                         )
                       )
                         void run(async () => {
                           await api('disconnect', { channel })
-                        }, 'Channel removed.')
+                        }, 'Account disconnected. Automations paused.')
                     }}
                   >
                     <Unplug size={16} />

@@ -48,15 +48,27 @@ async function call(url: string, init: RequestInit = {}) {
 }
 export function authorize(channel: Channel, c: Config, state: string) {
   if (channel === 'tiktok') {
-    const url = new URL(c.authUrl)
+    let url: URL
+    try {
+      url = new URL(c.authUrl)
+    } catch {
+      throw new Problem('Enter the TikTok account holder URL from My Apps.')
+    }
     if (
       url.origin !== 'https://www.tiktok.com' ||
-      url.pathname !== '/v2/auth/authorize/' ||
+      !['/v2/auth/authorize/', '/v2/auth/authorize'].includes(url.pathname) ||
+      !url.search ||
+      url.hash ||
+      ['client_secret', 'secret', 'access_token', 'redirect_url'].some((k) => url.searchParams.has(k)) ||
+      ['client_key', 'client_id'].some(
+        (k) => url.searchParams.has(k) && url.searchParams.get(k) !== c.clientKey,
+      ) ||
       url.username ||
       url.password
     )
       throw new Problem('Use the TikTok account holder authorization URL from My Apps.')
     url.searchParams.set('state', state)
+    url.searchParams.set('response_type', 'code')
     url.searchParams.set('redirect_uri', callback)
     url.searchParams.set('disable_auto_auth', '1')
     return url.toString()
@@ -90,7 +102,8 @@ async function ttToken(c: Config, params: Record<string, string>) {
   )
   if (!data?.open_id || !data.refresh_token || !data.expires_in)
     throw new Problem('Incomplete TikTok access grant.')
-  if (data.scope && !['message.list.read', 'message.list.send'].every((k) => data.scope.includes(k)))
+  const scopes = String(data.scope ?? '').split(/[,\s]+/)
+  if (!['message.list.read', 'message.list.send'].every((k) => scopes.includes(k)))
     throw new Problem('Grant TikTok message read and send access.')
   return {
     account: String(data.open_id),
@@ -138,6 +151,8 @@ export async function exchange(channel: Channel, c: Config, code: string, hook: 
     ttl = token.expires_in
     const me = await call(api + 'me?fields=user_id,username', { headers: bearer(access) })
     account = String(me.user_id ?? grant.user_id ?? '')
+    if (!me.username || !ttl)
+      throw new Problem('Instagram did not return a professional profile and expiry.')
     label = '@' + me.username
   } else {
     const short = await call(query(api + 'oauth/access_token', params))

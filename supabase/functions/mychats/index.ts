@@ -65,6 +65,8 @@ async function auth(path: string, request: RequestInit) {
     },
   })
   const data = await res.json()
+  if (!res.ok && data.error_code === 'email_not_confirmed' && path.startsWith('token?'))
+    return { confirm: true }
   if (!res.ok)
     throw new Problem(
       res.status === 429
@@ -112,6 +114,13 @@ async function workspace(email: string) {
   return { connections, rules, threads, events, email }
 }
 async function api(req: Request, action: string, b: Record<string, unknown>) {
+  const redirect = '?redirect_to=' + encodeURIComponent(origin + '/')
+  if (action === 'resend') {
+    const email = z.string().trim().email().parse(b.email)
+    await allowed(email)
+    await auth('resend' + redirect, { method: 'POST', body: JSON.stringify({ type: 'signup', email }) })
+    return { confirm: true }
+  }
   if (action === 'login' || action === 'signup') {
     const info = z
       .object({ email: z.string().trim().email(), password: z.string().min(8).max(150) })
@@ -119,12 +128,10 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     if (action === 'signup' && b.invite)
       await enroll(info.email, z.string().trim().max(100).parse(b.invite))
     await allowed(info.email)
-    const data = await auth(
-      action === 'login'
-        ? 'token?grant_type=password'
-        : 'signup?redirect_to=' + encodeURIComponent(origin + '/'),
-      { method: 'POST', body: JSON.stringify(info) },
-    )
+    const data = await auth(action === 'login' ? 'token?grant_type=password' : 'signup' + redirect, {
+      method: 'POST',
+      body: JSON.stringify(info),
+    })
     if (!data.access_token) return { confirm: true }
     if (!data.user?.email_confirmed_at) throw new Problem('Confirm your email before signing in.')
     return { access: data.access_token }
@@ -173,7 +180,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const result =
       await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
    from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
-   and (not ${active}::boolean or (c.token_secret is not null and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
+   and (not ${active}::boolean or (c.token_secret is not null and (c.channel='tiktok' or c.verified_at is not null or c.received_at is not null) and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
     if (!result.length)
       throw new Problem('Check the connection and save this rule for the current account first.')
   } else if (action === 'delete') {
@@ -214,11 +221,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       if (channel === 'facebook' && !/^\d+$/.test(c.pageId))
         throw new Problem('Enter the numeric Facebook Page ID.')
       if (channel === 'tiktok') {
-        if (
-          !c.clientKey ||
-          !c.clientSecret ||
-          !c.authUrl.startsWith('https://www.tiktok.com/v2/auth/authorize/')
-        )
+        if (!c.clientKey || !c.clientSecret || !c.authUrl)
           throw new Problem('Complete TikTok authorization settings.')
         authorize(channel, c, 'verify')
       }
@@ -228,16 +231,24 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         const ref = await saveSecret(tx, c, row.app_secret)
         await tx`update mychats.channels set app_secret=${ref},generation=gen_random_uuid(),issue=null,verified_at=null where channel=${channel}`
       })
+    } else if (action === 'forget') {
+      await sql.begin(async (tx) => {
+        const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
+        if (row.token_secret) throw new Problem('Disconnect before removing developer settings.')
+        await tx`update mychats.channels set app_secret=null,verified_at=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`delete from vault.secrets where id=${row.app_secret}`
+      })
     } else if (action === 'disconnect') {
       await sql.begin(async (tx) => {
         const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
         await tx`update mychats.rules set enabled=false,revision=gen_random_uuid() where channel=${channel}`
-        await tx`update mychats.channels set token_secret=null,app_secret=null,account=null,label=null,expires=null,issue=null,received_at=null,verified_at=null,generation=gen_random_uuid() where channel=${channel}`
-        await tx`delete from vault.secrets where id=${row.token_secret} or id=${row.app_secret}`
+        await tx`update mychats.channels set token_secret=null,account=null,label=null,expires=null,issue=null,received_at=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`delete from vault.secrets where id=${row.token_secret}`
       })
     } else if (action === 'connect') {
       const [state] =
-        await sql`insert into mychats.states(actor,channel,generation) select ${user.id},channel,generation from mychats.channels where channel=${channel} returning *`
+        await sql`insert into mychats.states(actor,channel,generation) select ${user.id},channel,generation from mychats.channels where channel=${channel} and app_secret is not null returning *`
+      if (!state) throw new Problem('Register this developer app before connecting.')
       const [row] = await sql`select app_secret from mychats.channels where channel=${channel}`
       const config = await readSecret<Config>(sql, row.app_secret)
       return { url: authorize(channel, config, state.nonce), state: state.nonce }
@@ -275,7 +286,7 @@ async function webhook(req: Request, url: URL, channel: Channel) {
     const p = url.searchParams
     if (p.get('hub.mode') !== 'subscribe' || p.get('hub.verify_token') !== c.verify)
       throw new Problem('Rejected.', 403)
-    await sql`update mychats.channels set verified_at=now() where channel=${channel}`
+    await sql`update mychats.channels set verified_at=now() where channel=${channel} and app_secret=${row.app_secret}`
     return new Response(p.get('hub.challenge'), { headers: { 'content-type': 'text/plain' } })
   }
   if (req.method !== 'POST') throw new Problem('Invalid method.', 405)
