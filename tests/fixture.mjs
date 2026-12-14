@@ -18,6 +18,7 @@ export async function schema() {
   create view vault.decrypted_secrets as select * from vault.secrets;
   create function vault.create_secret(s text) returns uuid language sql as $$ insert into vault.secrets values(gen_random_uuid(),s) returning id $$;
   create schema auth;create table auth.sessions(id uuid,user_id uuid);
+  create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,banned_until timestamptz,deleted_at timestamptz);
  `)
   const migration = readFileSync('supabase/migrations/20261214083121_mychats.sql', 'utf8')
   await db.exec(
@@ -72,6 +73,7 @@ export async function start(t) {
         body: JSON.stringify(body),
       }),
     )
+  await sql`insert into auth.users(id,email,email_confirmed_at) values(${user},${email},now())`
   await sql`insert into auth.sessions values(${session},${user})`
   return { request, handler, email, user, session, bearer, sql, db, pending, saveSecret }
 }

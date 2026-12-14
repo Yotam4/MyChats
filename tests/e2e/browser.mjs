@@ -1,6 +1,6 @@
 import { chromium } from 'playwright'
 import { existsSync, readFileSync } from 'node:fs'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { start } from '../fixture.mjs'
 
@@ -8,7 +8,9 @@ export const origin = 'https://mychats-psi.vercel.app/'
 const api = 'https://dvjqnqmxkwhqnqtoihkd.supabase.co/functions/v1/mychats/'
 const auth = 'https://test.invalid/auth/v1/'
 const headers = Object.fromEntries(
-  JSON.parse(readFileSync('vercel.json')).headers[0].headers.map((h) => [h.key, h.value]),
+  JSON.parse(readFileSync('vercel.json'))
+    .headers.find((h) => h.source === '/(.*)')
+    .headers.map((h) => [h.key, h.value]),
 )
 export const secret = 'fixture-signature-secret'
 export async function browserApp(t) {
@@ -23,10 +25,50 @@ export async function browserApp(t) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' })
   page.setDefaultTimeout(5500)
   const seen = { sends: [], registered: [], errors: [], emails: [], exchanges: [], consents: [] }
+  const recovery = { code: randomUUID(), saves: 0, logouts: 0 }
+  const recoveryBearer =
+    'Bearer fake.' +
+    Buffer.from(
+      JSON.stringify({
+        session_id: fixture.session,
+        amr: [{ method: 'recovery' }],
+      }),
+    ).toString('base64url') +
+    '.fake'
   const json = (data) => Response.json(data)
   t.mock.method(globalThis, 'fetch', async (url, init) => {
+    url = String(url)
     const { origin: host, pathname, searchParams } = new URL(url)
     if (url.startsWith(auth)) {
+      if (pathname.endsWith('/verify')) {
+        assert.equal(searchParams.get('redirect_to'), origin + 'reset-password')
+        return Response.redirect(origin + 'reset-password?error=expired', 303)
+      }
+      if (pathname.endsWith('/recover')) {
+        assert.equal(searchParams.get('redirect_to'), origin + 'reset-password')
+        const body = JSON.parse(init.body)
+        assert.equal(body.email, email)
+        recovery.challenge = body.code_challenge
+        return json({})
+      }
+      if (url === auth + 'token?grant_type=pkce') {
+        const body = JSON.parse(init.body)
+        assert.ok(body.auth_code === recovery.code)
+        assert.ok(
+          createHash('sha256').update(body.code_verifier).digest('base64url') === recovery.challenge,
+        )
+        return json({ access_token: recoveryBearer.slice(7) })
+      }
+      if (init.headers.authorization === recoveryBearer) {
+        if (url === auth + 'logout?scope=local') {
+          recovery.logouts++
+          return json({})
+        }
+        if (url === auth + 'user') {
+          if (init.method === 'PUT') recovery.saves++
+          return json({ email, email_confirmed_at: new Date(), id: user })
+        }
+      }
       if (url.startsWith(auth + 'signup?') || url.startsWith(auth + 'resend?')) {
         seen.emails.push({
           path: pathname,
@@ -134,7 +176,9 @@ export async function browserApp(t) {
       if (req.url() === 'https://mock.cdninstagram.com/thumb')
         return route.fulfill({ path: 'public/mark.svg' })
       if (req.url().startsWith(origin)) {
-        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
+        const file = ['/', '/reset-password'].includes(url.pathname)
+          ? 'index.html'
+          : url.pathname.slice(1)
         if (!/^(assets\/[a-zA-Z0-9_.-]+|index\.html|mark\.svg)$/.test(file))
           throw Error('Unexpected asset')
         return await route.fulfill({ path: 'dist/' + file, headers })
@@ -207,5 +251,5 @@ export async function browserApp(t) {
     await browser.close()
     assert.deepEqual(seen.errors, [])
   })
-  return { ...fixture, page, seen, settle, event }
+  return { ...fixture, page, seen, settle, event, recovery }
 }

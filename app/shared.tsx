@@ -64,7 +64,10 @@ export function usable(c?: Link) {
   )
 }
 export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
-  const token = sessionStorage.getItem('session')
+  const token =
+    action === 'password-request' || action === 'password-reset'
+      ? null
+      : sessionStorage.getItem('session')
   const r = await fetch(endpoint + '/' + action, {
     method: 'POST',
     headers: {

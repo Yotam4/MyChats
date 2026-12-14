@@ -200,6 +200,15 @@ label select {
   align-self: center;
   gap: 23px;
 }
+.login .resetLink {
+  justify-content: center;
+  font-weight: 550;
+  color: var(--accent);
+  text-decoration: none;
+}
+.login .resetLink:hover {
+  text-decoration: underline;
+}
 .login h1 {
   font-size: 36px;
   letter-spacing: -1.5px;

@@ -1,9 +1,10 @@
 import test from 'node:test'
+import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { browserApp, origin, secret } from './browser.mjs'
 
 test('Private workspace in Chromium', async (t) => {
-  const { email, page, seen, handler, request, settle, event } = await browserApp(t)
+  const { email, page, seen, handler, request, settle, event, recovery } = await browserApp(t)
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const click = async (name) => {
     await btn(name).click()
@@ -15,6 +16,35 @@ test('Private workspace in Chromium', async (t) => {
     await page.locator('[name=email]').fill(email)
     await page.locator('[name=password]').fill('fixture-password')
   }
+  await t.test('Reset codes need the initiating browser and never log the operator in', async () => {
+    await page.goto(origin)
+    await page.getByRole('link', { name: 'Forgot password?' }).click()
+    await page.locator('[name=email]').fill(email)
+    await click('Send reset link')
+    await visible('Check your email')
+    const reset = origin + 'reset-password'
+    await page.goto(reset + '#type=recovery&access_token=bogus')
+    await visible('Request a new link here')
+    assert.equal(page.url(), reset)
+    await page.goto(reset + '?code=' + recovery.code)
+    await visible('Choose a password')
+    assert.equal(page.url(), reset)
+    const password = randomUUID()
+    await page.locator('[name=password]').fill(password)
+    await page.locator('[name=confirm]').fill(randomUUID())
+    await click('Save password')
+    await visible('do not match')
+    assert.equal(recovery.saves, 0)
+    await page.locator('[name=confirm]').fill(password)
+    await click('Save password')
+    await visible('Password updated')
+    assert.equal(recovery.saves, 1)
+    assert.equal(recovery.logouts, 1)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    await page.goto(reset + '?code=' + recovery.code)
+    await visible('Request a new link here')
+    assert.equal(recovery.saves, 1)
+  })
   await t.test('signup, resend, expired and successful returns use production origin', async () => {
     await page.goto(origin)
     await click('First time here? Set up your login')

@@ -2,9 +2,15 @@
 
 Open [MyChats](https://mychats-psi.vercel.app) and choose **First time here? Set up your login**. Enter the approved email and a new password. Complete email confirmation if requested and return to the dashboard to sign in. Only members listed in the private operator table can use the API. Do not send credentials to a teammate or commit them to this repo.
 
-Set **Site URL** to `https://mychats-psi.vercel.app` in [Authentication → URL Configuration](https://supabase.com/dashboard/project/dvjqnqmxkwhqnqtoihkd/auth/url-configuration). Add `https://mychats-psi.vercel.app/` to **Redirect URLs** and save. Run `npm run check:redirect` to check both the default and requested return with synthetic expired links. This checks hosted routing without sending email. Supabase can replace a requested redirect with its configured default. Changing a Vercel environment variable has no effect on that choice.
+Set **Site URL** to `https://mychats-psi.vercel.app` in [Authentication → URL Configuration](https://supabase.com/dashboard/project/dvjqnqmxkwhqnqtoihkd/auth/url-configuration). Add `https://mychats-psi.vercel.app/` and `https://mychats-psi.vercel.app/reset-password` as exact **Redirect URLs** and save. Run `npm run check:redirect` to check the default, signup and password reset destinations with synthetic expired links. This checks hosted routing without sending email. Supabase can replace a requested redirect with its configured default. Changing a Vercel environment variable has no effect on that choice.
 
 Enable email confirmation and add the intended lowercase email in `mychats.operators` with a privileged SQL session. Supabase's [default email service](https://supabase.com/docs/guides/auth/auth-smtp) is limited to team addresses and rate limited. Use custom SMTP for additional addresses. If an earlier confirmation redirected to localhost, try signing in on the production site. The verification may already have succeeded. If it expired, request a fresh confirmation from the sign-in form. MyChats clears returned tokens and requires password login. Revoke access by removing the operator record and revoking their Auth sessions.
+
+## Recover an existing login
+
+Choose **Forgot password?** on the sign-in page. Use the confirmed workspace email and open the newest Supabase email in the same browser profile. Enter and confirm a new password of at least 12 characters, then sign in normally. Keep the link private. If a link opens in a mail app's embedded browser, request another from your usual browser and open it there. No one needs to share a password or a code.
+
+The server checks the hosted recovery redirect before requesting an email for a confirmed operator. If the redirect still falls back to localhost, it blocks the request until the URL settings above are fixed. Supabase binds the single-use code to the browser's PKCE verifier. MyChats checks the recovery session and current operator membership, uses the Supabase Auth user API and signs out the temporary session. The reset page discards URL fragments and never signs the user into the workspace.
 
 ## Register callback addresses
 

@@ -105,14 +105,17 @@ async function enroll(email: string, code: string) {
     await tx`insert into mychats.operators(email) values(${email.toLowerCase()})`
   })
 }
-async function operator(req: Request) {
-  const authorization = req.headers.get('authorization')
+async function operator(authorization: string | null, recovery = false) {
   if (!authorization?.startsWith('Bearer ')) throw new Problem('Sign in to continue.', 401)
   const user = await auth('user', { headers: { authorization } })
   if (!user.email_confirmed_at || !user.email || user.is_anonymous)
     throw new Problem('Confirm your email first.', 403)
   // Require both workspace membership and an unrevoked Auth session in one snapshot.
   const claims = JSON.parse(atob(authorization.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+  // A recovery-only session must never open the operator dashboard and vice versa.
+  const isRecovery =
+    Array.isArray(claims.amr) && claims.amr.some((a: { method: string }) => a.method === 'recovery')
+  if (recovery !== isRecovery) throw new Problem('Start a new password reset or sign in again.', 403)
   const [session] = await sql`
     select s.id from mychats.operators o left join auth.sessions s
       on s.id=${uuid.parse(claims.session_id)} and s.user_id=${user.id}
@@ -121,6 +124,97 @@ async function operator(req: Request) {
   if (!session.id) throw new Problem('Sign in again.', 401)
   return { id: session.id, email: user.email }
 }
+const resetUrl = origin + '/reset-password'
+const base64url = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+const localLogout = (authorization: string) =>
+  fetch(base + '/auth/v1/logout?scope=local', {
+    method: 'POST',
+    headers: { apikey: Deno.env.get('SUPABASE_ANON_KEY')!, authorization },
+  })
+
+// Auth silently substitutes Site URL for an unlisted redirect. Test the same
+// PKCE error redirect with an invalid value, never follow it or log its query.
+async function checkResetRedirect() {
+  const probe = new URL(base + '/auth/v1/verify')
+  probe.search = new URLSearchParams({
+    redirect_to: resetUrl,
+    type: 'recovery',
+    token: 'pkce_synthetic-expired-' + crypto.randomUUID(),
+  }).toString()
+  const response = await fetch(probe, { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  const location = response.headers.get('location')
+  const target = location && new URL(location)
+  if (
+    ![302, 303].includes(response.status) ||
+    !target ||
+    target.origin + target.pathname !== resetUrl ||
+    target.username ||
+    target.password
+  )
+    throw new Problem(
+      'Password reset is unavailable. Check the production redirect in Supabase Auth.',
+      503,
+    )
+}
+
+async function requestPassword(b: Record<string, unknown>) {
+  const email = z.string().trim().email().toLowerCase().parse(b.email)
+  const challenge = base64url.parse(b.challenge)
+  await checkResetRedirect()
+  const [eligible] =
+    await sql`select 1 from mychats.operators o join auth.users u on lower(u.email)=o.email
+    where o.email=${email} and u.email_confirmed_at is not null and u.deleted_at is null
+    and (u.banned_until is null or u.banned_until < now())`
+  if (eligible) {
+    const response = await fetch(base + '/auth/v1/recover?redirect_to=' + encodeURIComponent(resetUrl), {
+      method: 'POST',
+      headers: { apikey: Deno.env.get('SUPABASE_ANON_KEY')!, 'content-type': 'application/json' },
+      body: JSON.stringify({ email, code_challenge: challenge, code_challenge_method: 's256' }),
+      redirect: 'error',
+    })
+    // Keep the public response identical for unlisted and throttled addresses.
+    if (!response.ok) console.warn('Password reset email unavailable', response.status)
+  }
+  return { ok: true }
+}
+
+async function finishPassword(b: Record<string, unknown>) {
+  const code = uuid.parse(b.code)
+  const verifier = base64url.parse(b.verifier)
+  const password = z.string().min(12).max(150).parse(b.password)
+  const grant = await auth('token?grant_type=pkce', {
+    method: 'POST',
+    body: JSON.stringify({ auth_code: code, code_verifier: verifier }),
+  }).catch(() => {
+    throw new Problem('This reset link is invalid or expired. Request a new one.')
+  })
+  if (!grant.access_token) throw new Problem('Request a new reset link.')
+  // The grant never leaves this request. Require Auth validation, a recovery
+  // claim, current operator membership and a live session before updating.
+  const authorization = 'Bearer ' + grant.access_token
+  try {
+    await operator(authorization, true)
+    const result = await fetch(base + '/auth/v1/user', {
+      method: 'PUT',
+      headers: {
+        apikey: Deno.env.get('SUPABASE_ANON_KEY')!,
+        'content-type': 'application/json',
+        authorization,
+      },
+      body: JSON.stringify({ password }),
+      redirect: 'error',
+    })
+    if (!result.ok)
+      throw new Problem(
+        'Password update declined. Request a new link and choose a different strong password.',
+      )
+    return { ok: true }
+  } finally {
+    // Supabase can also revoke the session during the password change.
+    await localLogout(authorization).catch(() => console.warn('Recovery session cleanup failed'))
+  }
+}
+
 async function workspace(email: string, summary: boolean) {
   // Only fetch message bodies on screens that display conversations.
   const [info] = await sql`
@@ -158,6 +252,8 @@ async function workspace(email: string, summary: boolean) {
   return { ...base, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 async function api(req: Request, action: string, b: Record<string, unknown>) {
+  if (action === 'password-request') return requestPassword(b)
+  if (action === 'password-reset') return finishPassword(b)
   const redirect = '?redirect_to=' + encodeURIComponent(origin + '/')
   if (action === 'resend') {
     const email = z.string().trim().email().parse(b.email)
@@ -180,16 +276,10 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     if (!data.user?.email_confirmed_at) throw new Problem('Confirm your email before signing in.')
     return { access: data.access_token }
   }
-  const user = await operator(req)
+  const user = await operator(req.headers.get('authorization'))
   if (action === 'workspace') return workspace(user.email, b.summary === true)
   if (action === 'logout') {
-    const result = await fetch(base + '/auth/v1/logout?scope=local', {
-      method: 'POST',
-      headers: {
-        apikey: Deno.env.get('SUPABASE_ANON_KEY')!,
-        Authorization: req.headers.get('authorization')!,
-      },
-    })
+    const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
   }
   if (action === 'save') {

@@ -27,6 +27,7 @@ import { Logo, Icon, api, type Task, type Workspace } from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections from './Connections'
 import Rules from './Rules'
+import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
@@ -39,9 +40,11 @@ const pages = {
 } as const
 type Page = keyof typeof pages
 const params = new URLSearchParams(location.search)
-const returning = params.has('state')
-  ? JSON.parse(sessionStorage.getItem('oauth') || '{}').channel
-  : undefined
+const isReset = location.pathname === '/reset-password'
+const returning =
+  !isReset && params.has('state')
+    ? JSON.parse(sessionStorage.getItem('oauth') || '{}').channel
+    : undefined
 // Confirmation links can contain bearer tokens. Never persist a session from an
 // unsolicited URL. Drop the fragment before rendering, then use password login.
 const confirmation = (() => {
@@ -50,121 +53,137 @@ const confirmation = (() => {
   if (!params.has('state') && (hash.has('error') || params.has('error_code'))) return 'expired'
   return ''
 })()
+const resetReturn =
+  isReset && !location.hash && [...params.keys()].length === 1 && params.has('code')
+    ? params.get('code')
+    : null
+const invalidReset = isReset && !!(location.hash || location.search) && !resetReturn
 if (location.search || location.hash) history.replaceState({}, '', location.pathname)
-function Login({ run }: { run: Task }) {
+function LoginForm({ run }: { run: Task }) {
   const [newUser, set] = useState(false),
     [show, reveal] = useState(false)
   const [status, update] = useState<string>(confirmation)
   const [email, setEmail] = useState('')
   return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const fields = Object.fromEntries(new FormData(e.currentTarget))
+        void run(async () => {
+          const result = await api<{ access?: string; confirm?: boolean }>(
+            newUser ? 'signup' : 'login',
+            fields,
+          )
+          if (result.access) sessionStorage.setItem('session', result.access)
+          else if (result.confirm) {
+            set(false)
+            update('sent')
+          }
+        })
+      }}
+    >
+      <div>
+        <div className="eyebrow">
+          <Layers size={15} /> EL HAMAAYAN
+        </div>
+        <h1>{newUser ? 'Set up your login' : 'Welcome back'}</h1>
+        <p>
+          {newUser
+            ? 'Use the email approved for this workspace.'
+            : 'Sign in to manage your conversations.'}
+        </p>
+      </div>
+      {status && (
+        <div className="note" role="status">
+          {status === 'confirmed'
+            ? 'Email confirmed. Sign in to open MyChats.'
+            : status === 'expired'
+              ? 'This confirmation link is expired or invalid. Enter your email below to request another.'
+              : 'Check your email for a confirmation link, then sign in here.'}
+        </div>
+      )}
+      <label>
+        Email address
+        <div className="field">
+          <Mail />
+          <input
+            name="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            type="email"
+            required
+            placeholder="you@company.com"
+            autoComplete="email"
+          />
+        </div>
+      </label>
+      {(status === 'sent' || status === 'expired') && (
+        <button
+          type="button"
+          className="link"
+          disabled={!email}
+          onClick={() =>
+            void run(async () => {
+              await api('resend', { email })
+              update('sent')
+            }, 'Confirmation requested. Check your email.')
+          }
+        >
+          Resend confirmation
+        </button>
+      )}
+      <label>
+        Password
+        <div className="field">
+          <LockKeyhole />
+          <input
+            name="password"
+            type={show ? 'text' : 'password'}
+            required
+            minLength={8}
+            placeholder={newUser ? 'At least 8 characters' : 'Enter your password'}
+            autoComplete={newUser ? 'new-password' : 'current-password'}
+          />
+          <button
+            type="button"
+            className="icon"
+            aria-label="Show or hide password"
+            onClick={() => reveal(!show)}
+          >
+            {show ? <EyeOff /> : <Eye />}
+          </button>
+        </div>
+      </label>
+      <button className="primary">
+        {newUser ? 'Create login' : 'Sign in'}
+        <ArrowRight size={18} />
+      </button>
+      {!newUser && (
+        <a className="link resetLink" href="/reset-password">
+          Forgot password?
+        </a>
+      )}
+      <button
+        type="button"
+        className="link"
+        onClick={() => {
+          set(!newUser)
+          update('')
+        }}
+      >
+        {newUser ? 'Return to sign in' : 'First time here? Set up your login'}
+      </button>
+    </form>
+  )
+}
+
+function LoginScreen({ children }: { children: React.ReactNode }) {
+  return (
     <main className="login">
       <div className="loginBody">
         <Logo />
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const fields = Object.fromEntries(new FormData(e.currentTarget))
-            void run(async () => {
-              const result = await api<{ access?: string; confirm?: boolean }>(
-                newUser ? 'signup' : 'login',
-                fields,
-              )
-              if (result.access) sessionStorage.setItem('session', result.access)
-              else if (result.confirm) {
-                set(false)
-                update('sent')
-              }
-            })
-          }}
-        >
-          <div>
-            <div className="eyebrow">
-              <Layers size={15} /> EL HAMAAYAN
-            </div>
-            <h1>{newUser ? 'Set up your login' : 'Welcome back'}</h1>
-            <p>
-              {newUser
-                ? 'Use the email approved for this workspace.'
-                : 'Sign in to manage your conversations.'}
-            </p>
-          </div>
-          {status && (
-            <div className="note" role="status">
-              {status === 'confirmed'
-                ? 'Email confirmed. Sign in to open MyChats.'
-                : status === 'expired'
-                  ? 'This confirmation link is expired or invalid. Enter your email below to request another.'
-                  : 'Check your email for a confirmation link, then sign in here.'}
-            </div>
-          )}
-          <label>
-            Email address
-            <div className="field">
-              <Mail />
-              <input
-                name="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                type="email"
-                required
-                placeholder="you@company.com"
-                autoComplete="email"
-              />
-            </div>
-          </label>
-          {(status === 'sent' || status === 'expired') && (
-            <button
-              type="button"
-              className="link"
-              disabled={!email}
-              onClick={() =>
-                void run(async () => {
-                  await api('resend', { email })
-                  update('sent')
-                }, 'Confirmation requested. Check your email.')
-              }
-            >
-              Resend confirmation
-            </button>
-          )}
-          <label>
-            Password
-            <div className="field">
-              <LockKeyhole />
-              <input
-                name="password"
-                type={show ? 'text' : 'password'}
-                required
-                minLength={8}
-                placeholder={newUser ? 'At least 8 characters' : 'Enter your password'}
-                autoComplete={newUser ? 'new-password' : 'current-password'}
-              />
-              <button
-                type="button"
-                className="icon"
-                aria-label="Show or hide password"
-                onClick={() => reveal(!show)}
-              >
-                {show ? <EyeOff /> : <Eye />}
-              </button>
-            </div>
-          </label>
-          <button className="primary">
-            {newUser ? 'Create login' : 'Sign in'}
-            <ArrowRight size={18} />
-          </button>
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              set(!newUser)
-              update('')
-            }}
-          >
-            {newUser ? 'Return to sign in' : 'First time here? Set up your login'}
-          </button>
-        </form>
+        {children}
         <small>
           <LockKeyhole size={13} /> Private workspace · Access by invitation
         </small>
@@ -410,7 +429,9 @@ function App() {
           </main>
         </div>
       ) : (
-        <Login run={run} />
+        <LoginScreen>
+          <LoginForm run={run} />
+        </LoginScreen>
       )}
       {busy && <div className="busy" role="progressbar" />}
       {notice && (
@@ -422,4 +443,12 @@ function App() {
     </>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  isReset ? (
+    <LoginScreen>
+      <PasswordReset code={resetReturn} invalid={invalidReset} />
+    </LoginScreen>
+  ) : (
+    <App />
+  ),
+)
