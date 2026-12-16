@@ -142,6 +142,46 @@ test('read-only post preview via authenticated Edge handler, without an automati
   assert.deepEqual(counters(), { writes: 0, unexpected: 0 })
 })
 
+test('Sparse cursors pause at ten pages, resume once and reject real cycles', async () => {
+  const scan = new HistoryScan('11', '25')
+  const cursor = (after) => ({ root: '', after, proof: 'proof-' + after })
+  const comment = { id: '1', person: '12', at: '2026-01-01', public: 'none' }
+  await scan.advance(async () => ({
+    comments: [comment],
+    local: cursor('local'),
+    next: cursor('1'),
+  }))
+  for (let i = 1; i <= 10; i++) {
+    assert.equal(scan.issue, undefined)
+    await scan.advance(async ({ cursor: step }) => {
+      assert.deepEqual(step, cursor(String(i)))
+      return { comments: i % 2 ? [] : [comment], next: cursor(String(i + 1)) }
+    })
+  }
+  assert.equal(scan.issue, 'stalled')
+  assert.equal(scan.restartRequired, false)
+  assert.equal(scan.complete, false)
+  assert.equal(scan.duplicates, 5)
+  assert.equal(scan.summary().public.unknown, 1)
+  await scan.advance(async ({ cursor: step }) => {
+    assert.deepEqual(step, cursor('11'))
+    return { comments: [{ ...comment, id: '2' }] }
+  })
+  await scan.advance(async ({ evidence }) => ({
+    dm: evidence.map(({ id }) => ({ id, state: 'none' })),
+  }))
+  assert.equal(scan.complete, true)
+  assert.equal(scan.summary().dm.none, 2)
+
+  const cycle = new HistoryScan('11', '25')
+  for (const after of ['A', 'B', 'A']) {
+    await cycle.advance(async () => ({ comments: [], local: cursor('local'), next: cursor(after) }))
+  }
+  assert.equal(cycle.issue, 'cursor')
+  assert.equal(cycle.restartRequired, true)
+  assert.equal(cycle.complete, false)
+})
+
 test('incomplete DM evidence resumes the same batch without rediscovering comments', async () => {
   const scan = new HistoryScan('11', '25')
   const comments = Array.from({ length: 101 }, (_, i) => ({

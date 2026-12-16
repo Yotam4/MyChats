@@ -88,6 +88,25 @@ Existing indexes sufficed for unfiltered activity and recovery. A single short t
 - `tests/pages.test.mjs` and `tests/e2e/paging.test.mjs` cover equal timestamps, microsecond boundaries, stale account references, operator guards, page navigation, row 101, full detail, login from a shared link, reload and Back. English and Hebrew mobile tests cover widths of 320 and 390 CSS pixels. The new controls support both languages. The existing application shell still contains English labels.
 - `tests/history.test.mjs` and `tests/e2e/history.test.mjs` exercise 1,802 unique comments, missing evidence, nested replies, interrupted scans, permission loss, resumption, a late DM receipt and a read-only counter check. No preview writes, unexpected requests or jobs.
 
+### Older Reel history through the dashboard
+
+Run `npm run build` and `CHROMIUM_SANDBOX=1 node --import tsx --test --test-reporter=spec tests/history.test.mjs tests/e2e/older-reel-history.test.mjs`. The browser test signs in through the compiled app, opens a new document at an existing `?post=<uuid>` and chooses **Review comment history → Scan comments → Inspect comments**. The fixture uses the 152nd media item and a pre-existing private reference. No media list is loaded. The app reads the owned Reel directly for the post, pinned history and ownership recheck.
+
+On `f0411af` the scan stopped at 20 comments on page two. The handler rejected the empty page and the client treated any page with no new IDs as a repeated cursor. The fix follows valid, advancing top-level cursors through short, empty and duplicate-only pages. After ten consecutive pages without new IDs it pauses at the next cursor for **Resume**. Repeated cursors, inconsistent duplicate identity or invalid cursor proofs still require a restart. This change covers top-level comments only. Empty reply pages with a continuation still stop the scan. Reloading loses the scan.
+
+The test follows 44 provider pages with 2,003 rows and three duplicates. The app checks 2,000 unique comments in 20 batches of 100 against retained events, independent of the compatibility endpoint's 500-event limit and current dashboard pages. The operator advances to page 100 in the browser.
+
+| Synthetic comment | Expected DM evidence | Separate observation |
+| --- | --- | --- |
+| 1,981 | Already replied | An accepted receipt from 11 days ago matches the exact account, Reel, sender and comment despite 650 newer account events. The seven-day window has expired. |
+| 1,982 | Not evidenced | Receipts for a different account and another post are excluded. A public reply is visible. The DM window has expired. |
+| 1,983 and 1,984 | Unknown | The first attempt has uncertain delivery. The second sender has a receipt for another comment on this Reel. Neither establishes fulfillment. |
+| 1 | Not evidenced | The comment is recent. Its age and a lack of evidence do not authorize a send. |
+
+The fixture keeps 655 saved events unchanged with the database set to read-only after setup. It checks zero queued or sending events, opened DM windows, provider writes, subscriptions, sends and background jobs. Totals are one matching DM receipt, 1,997 without evidence and two unknown. Provider acceptance does not prove delivery. Visibility, manual replies, deletions and the local 30-day event retention limit prevent any conclusion of definite nonreply. No real Meta access or live delivery was tested.
+
+**Why import differs.** The pinned scan never calls `discover`. The separate **Recovery → Import first page** action can write threads and skipped review events. It verifies ownership among up to 50 recent media items and takes only the first comment response, capped at 100. It filters for identifiable non-owner comments one hour to 30 days old. It does not chase subsequent pages, inspect public replies or establish eligibility. It is unavailable on this older Reel's pinned history page and was never run in this test.
+
 ## Release and rollback
 
 No production migration, function update, deployment, Meta settings change, real webhook activation, direct message or bulk recovery is part of this branch. Git deployments are disabled for this review branch in `vercel.json`.

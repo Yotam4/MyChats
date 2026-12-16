@@ -17,7 +17,7 @@ export type Page = {
   local?: Cursor
   public?: Evidence
   dm?: { id: string; state: Evidence }[]
-  issue?: 'ownership' | 'permission' | 'limited' | 'timeout' | 'cursor' | 'unavailable'
+  issue?: 'ownership' | 'permission' | 'limited' | 'timeout' | 'cursor' | 'stalled' | 'unavailable'
 }
 
 type Row = Comment & { dm?: Evidence }
@@ -33,7 +33,7 @@ function merge(a: Evidence, b: Evidence): Evidence {
 }
 
 // A tab-local checkpoint. Only advance a stream after a validated response.
-// The review queue and its 500-row display limit are never consulted.
+// Evidence comes from scoped reads, independent of dashboard pagination.
 export class HistoryScan {
   readonly rows = new Map<string, Row>()
   duplicates = 0
@@ -44,6 +44,7 @@ export class HistoryScan {
   private replies: Cursor[] = []
   private local?: Cursor
   private checked = 0
+  private pagesWithoutNewComments = 0
   private subjects: Subject[] = []
   private seen = new Set<string>()
   constructor(
@@ -102,10 +103,7 @@ export class HistoryScan {
         return
       }
       this.local ??= page.local
-      if (page.next && page.comments.every((row) => this.rows.has(row.id))) {
-        this.issue = 'cursor'
-        return
-      }
+      const previousSize = this.rows.size
       for (const row of page.comments) {
         const prior = this.rows.get(row.id)
         if (prior) {
@@ -131,6 +129,14 @@ export class HistoryScan {
       }
       this.next = next
       this.comments = !!next
+      // Empty or duplicate-only pages can still advance. Bound automatic
+      // reads even if a provider keeps issuing different opaque cursors.
+      this.pagesWithoutNewComments =
+        next && this.rows.size === previousSize ? this.pagesWithoutNewComments + 1 : 0
+      if (this.pagesWithoutNewComments >= 10) {
+        this.pagesWithoutNewComments = 0
+        this.issue = 'stalled'
+      }
     } else {
       if (!page.public) {
         this.issue = 'unavailable'

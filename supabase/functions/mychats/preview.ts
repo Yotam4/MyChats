@@ -140,7 +140,14 @@ async function readPage(body: unknown): Promise<Page> {
     if (typeof page.paging !== 'object' || Array.isArray(page.paging)) throw Error()
     if (page.paging.next == null) return undefined
     const after = page.paging.cursors?.after
-    if (typeof after !== 'string' || !after.trim() || after.length > 4096 || !page.data?.length)
+    // A visible comment page can be empty even with a valid continuation.
+    // Retain the existing checks for embedded replies and reply continuations.
+    if (
+      typeof after !== 'string' ||
+      !after.trim() ||
+      after.length > 4096 ||
+      (parent && !page.data?.length)
+    )
       throw Error()
     const hints = new URL(page.paging.next).searchParams.getAll('after')
     if (hints.length > 1 || (hints.length === 1 && hints[0] !== after)) throw Error()
