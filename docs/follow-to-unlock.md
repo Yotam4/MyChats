@@ -4,6 +4,8 @@ In **Automations → New automation**, select an Instagram comment trigger. Choo
 
 The switch starts off for new and existing rules. With it off, eligible comments still receive the configured reply directly. Changing channel or trigger clears the gate. The Inbox badge is a separate read-only feature. Its displayed value never authorizes delivery.
 
+**Non-follower prompt** edits the first line shown after a verified false. **Reset prompt** restores the selected language's default. Keep it to 160 characters and 600 UTF-8 bytes. MyChats checks for links, handles, line breaks and copies of the final message. Keep sensitive material out of this line. The verified profile, recheck instructions and code come from the system. **Use map example** fills the final body and button label. In Hebrew these are “הנה המפה של אל המעיין! 🗺️” and “לפתיחת המפה”. Supply the authorized HTTPS destination. [Duplicating to another post](post-workspace.md) copies the text and link into a paused draft.
+
 ## Choose how to share the destination
 
 When the gate is on, use **Link format** (אופן הצגת הקישור) below the final message. Enter the destination once. Check **Follows** to preview the result. The preview never visits the website.
@@ -44,7 +46,7 @@ Only a fresh true may attach the website button. The worker sends one request to
 
 The review is based on the read-only badge revision `bc9ee64`. The branch-specific rule in `vercel.json` disables Git deployments for `review/instagram-follow-to-unlock` only. Run `npm run verify` locally. The tests use a disposable database, signed synthetic webhooks, mocked Unified Login and intercepted API requests. Only the fixture sets the review flags. No production changes are part of this review.
 
-If separately approved, apply `20261216160000_instagram_follow_unlock.sql` then `20261216170000_instagram_unlock_link.sql` before the matching function and UI. The second migration adds nullable fields to private rules and events. Keep all three server settings below unset during ordinary review. No additional Meta permissions, subscriptions or Page tokens are assumed.
+The combined branch requires the full [migration sequence and rollback precautions](post-workspace.md#release-and-rollback). Keep all three server settings below unset during ordinary review. No additional Meta permissions, subscriptions or Page tokens are assumed.
 
 1. **Live account proof.** After separate authorization, confirm the exact intended professional account remains connected after reload through Unified Login. Confirm messaging access. With automated replies off, have two consenting testers, one known follower and one known non-follower, send separate new DMs. Check that the read-only badge returns explicit true and false respectively. A comment alone must remain unknown. Stop if either result is missing or wrong.
 2. **Typed control.** In an independently approved, isolated pilot with only a designated test post and testers, pin `MYCHATS_FOLLOW_UNLOCK_ACCOUNT` to the verified account privately. Leave `MYCHATS_FOLLOW_OPENING_BUTTON` unset. Check one invitation per comment and no promised content before opt-in. Have each tester type the exact current code. Verify the follower receives the final message once. For the non-follower, opening the profile URL must do nothing. After following, a new typed check or real recheck reply must obtain fresh true before delivery. Repeated taps must not deliver twice.

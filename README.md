@@ -21,7 +21,7 @@ See the [before and after editor](docs/editor-comparison.png). The [ManyChat tri
 3. Open **Automations → New automation**. Select the account, trigger and media. Add keywords, exclusions and a private reply. Check matches on the right and save.
 4. Review the exact scope and enable the switch only when ready to send real replies. Saving an edit turns the rule off again. Use **Recovery** to review missed requests and scan a recent Instagram post without sending. Check **Activity** for provider acceptance and **Inbox** for human takeover. An accepted API call is not proof of delivery.
 
-This is a first release. Instagram comment-to-DM and three DM adapters are implemented. Real delivery depends on account grants and a live test for each provider. No drag-and-drop flow graph, public reply action, AI writer, follower campaign, bulk sends or Page comment automation is included.
+This review adds a [post workspace](docs/post-workspace.md) and an optional [follow check](docs/follow-to-unlock.md) for Instagram comments on @ela.maayan. Open **Automations → Browse posts** to find an older Reel, inspect its rules or preview comment history. Verification and website buttons require separate approval on the saved grant. All rules start paused. The existing DM adapters are unchanged in scope. Real delivery depends on account grants and a live test for each provider. No bulk recovery, public reply, Page comment or outbound follower campaign is included.
 
 ## Development
 
@@ -37,7 +37,7 @@ npm run start
 **Verification** runs the matching and database tests, Edge Function type check, production build and Chromium journeys. The browser uses an installed Chromium at `/usr/bin/chromium`, an explicit `CHROMIUM_PATH` or Playwright's bundled Chromium. The suite intercepts app traffic, runs the real handler against an ephemeral database and mocks Auth and provider consent, signing, media, subscriptions and delivery. The mock Vault is a local test table. No live messages, credentials or accounts are needed.
 
 - `npm run test:e2e` rebuilds and runs the browser suite alone.
-- `npm run benchmark` compares the workspace queries with and without the latest indexes using 20,000 synthetic events, 2,000 conversations and 40 rules. It checks result equality and prints medians of five warm runs. Local timings vary by machine.
+- After building, `PLANS=1 node --import tsx --test tests/scale.mjs` measures the current signed-in browser and the SQL it actually issues. See [results and limitations](docs/post-workspace.md). The older `npm run benchmark` exercises the compatibility endpoint with 20,000 synthetic events, 2,000 conversations and 40 rules.
 - `npm run check:redirect` is a separate hosted Auth check for the production [URL settings](docs/setup.md). It does not send email.
 
 The browser build is a React and Vite client. The production API accepts browser requests from the registered origin only. A local preview can render login. For an isolated development workspace deploy the schema and function to a separate Supabase project and update the endpoint, browser origin, redirect URL and CSP together. Do not relax production CORS or point test credentials at real accounts.
@@ -49,4 +49,4 @@ The browser build is a React and Vite client. The production API accepts browser
 
 ## Operational scope
 
-All approved operators have the same privileges. Automations and Channels skip message history on refresh. The other views load the latest 500 captured events and the 200 most recently updated conversations plus any contacts needed to display those events. Sessions are tab-scoped and require a fresh login after access token expiry. Supabase owns the database, Auth, encrypted Vault records and background jobs. Vercel serves static assets without provider or database secrets. The endpoint and OAuth redirect are public identifiers.
+All approved operators have the same privileges. Automations and Channels skip message history on refresh. Dashboard lists load up to 24 items at a time. Inbox loads the selected conversation separately. Shared MyChats links require operator sign-in and check the current account on the server. Sessions are tab-scoped and require a fresh login after access token expiry. Supabase owns the database, Auth, encrypted Vault records and background jobs. Vercel serves static assets without provider or database secrets. The endpoint and OAuth redirect are public identifiers.
