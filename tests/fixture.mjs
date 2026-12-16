@@ -41,6 +41,10 @@ export async function schema() {
       readFileSync('supabase/migrations/20261216170000_instagram_unlock_link.sql', 'utf8') +
       'commit;',
   )
+  for (const name of readdirSync('supabase/migrations')
+    .sort()
+    .filter((n) => n > '20261216170000_instagram_unlock_link.sql' && n.endsWith('.sql')))
+    await db.exec('begin;' + readFileSync('supabase/migrations/' + name, 'utf8') + 'commit;')
   return db
 }
 export async function start(t) {

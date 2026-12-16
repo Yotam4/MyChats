@@ -21,6 +21,7 @@ import {
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import {
   FinalLinkSettings,
+  FollowCopy,
   GateSettings,
   GatePreview,
   gateLocked,
@@ -84,7 +85,11 @@ function Editor({
     }
   }, [comment, ready, account?.account])
   function patch(d: Partial<Rule>) {
-    set({ ...r, ...d, ...(d.follow_gate === 'off' && { unlock_title: null, unlock_url: null }) })
+    set({
+      ...r,
+      ...d,
+      ...(d.follow_gate === 'off' && { follow_prompt: null, unlock_title: null, unlock_url: null }),
+    })
   }
   const rule = { ...r, follow_gate: gate, keywords: split(keys), exclusions: split(exclude) }
   const issue = finalIssue(rule, hebrew)
@@ -283,6 +288,7 @@ function Editor({
                   available={ws.followUnlock}
                 />
               )}
+              {gate !== 'off' && <FollowCopy lang={gate} rule={rule} change={patch} />}
               <h3 dir="auto">
                 {gate === 'off'
                   ? 'Send a private reply'

@@ -56,6 +56,10 @@ test('Follow gate from an Instagram automation draft to a signed opt-in and rech
   assert.equal(await format.count(), 0)
   await gate.click()
   assert.equal(await format.inputValue(), 'text')
+  await page.getByLabel('Non-follower prompt').fill('https://example.test')
+  assert.equal(await btn(page, 'Save rule').isDisabled(), true)
+  await btn(page, 'Reset prompt').click()
+  await page.getByLabel('Non-follower prompt').fill('Just one step left!')
   await page.getByLabel('Private reply', { exact: true }).fill(reward)
   await format.selectOption('url')
   await page.getByLabel('Website URL').fill(url)
@@ -82,10 +86,17 @@ test('Follow gate from an Instagram automation draft to a signed opt-in and rech
     'true',
   )
   await btn(hebrew, 'עברית').click()
+  assert.equal(await hebrew.getByLabel('בקשה למי שעדיין לא עוקב').inputValue(), 'Just one step left!')
+  await btn(hebrew, 'איפוס הבקשה').click()
   const heFormat = hebrew.getByLabel('אופן הצגת הקישור')
   assert.equal(await heFormat.inputValue(), 'url')
   assert.equal(await hebrew.getByLabel('כתובת האתר').inputValue(), url)
   await heFormat.selectOption('button')
+  await btn(hebrew, 'דוגמת מפה').click()
+  assert.equal(
+    await hebrew.getByLabel('Private reply', { exact: true }).inputValue(),
+    'הנה המפה של אל המעיין! 🗺️',
+  )
   await hebrew.getByLabel('כותרת הכפתור').fill('לפתיחת המפה')
   const hePreview = hebrew.locator('.gatePreview')
   assert.match(await hePreview.innerText(), /עקבתי, בדקו שוב/)
@@ -169,6 +180,7 @@ test('Follow gate from an Instagram automation draft to a signed opt-in and rech
   const ask = seen.sends[1].message
   assert.match(ask.text, /instagram.com\/ela.maayan/)
   assert.doesNotMatch(ask.text, /example.test/)
+  assert.match(ask.text, /Just one step left!/)
   const recheck = ask.quick_replies[0]
   profile.reply = () => Response.json({ is_user_follow_business: true })
   await inbound('confirmation', recheck.title, recheck.payload)

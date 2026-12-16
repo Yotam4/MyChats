@@ -6,6 +6,7 @@ export type WebsiteButton = { type: 'web_url'; url: string; title: string }
 export type MessageAction = QuickReply | WebsiteButton
 export type Rule = {
   follow_gate?: 'off' | GateLanguage
+  follow_prompt?: string | null
   unlock_url?: string | null
   unlock_title?: string | null
   id?: string

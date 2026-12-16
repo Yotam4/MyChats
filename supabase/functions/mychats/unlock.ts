@@ -6,11 +6,33 @@ export const profileUrl = 'https://www.instagram.com/' + instagramHandle + '/'
 
 // Null URL keeps existing free-form messages intact. Only a title selects
 // the button template. A plain destination is part of the same text DM.
-export type FinalMessage = Pick<Rule, 'reply' | 'unlock_url' | 'unlock_title'>
+export type FinalMessage = Pick<Rule, 'reply' | 'unlock_url' | 'unlock_title' | 'follow_prompt'>
+export function defaultPrompt(lang: GateLanguage) {
+  return lang === 'he'
+    ? 'כדי לקבל את הפרטים, נשאר רק לעקוב אחרינו.'
+    : 'One more step to get the details. Please follow us.'
+}
+export function promptIssue(message: FinalMessage, he = false) {
+  if (message.follow_prompt == null) return
+  const text = message.follow_prompt.trim().normalize('NFKC')
+  if (
+    !text ||
+    [...text].length > 160 ||
+    new TextEncoder().encode(text).length > 600 ||
+    /[\p{Cf}\p{Cc}@\/\\:。]|\.[\p{L}\p{N}]|\bwww\b/iu.test(text) ||
+    (message.reply.trim().length >= 8 &&
+      text.toLowerCase().includes(message.reply.trim().normalize('NFKC').toLowerCase()))
+  )
+    return he
+      ? 'כתבו עד 160 תווים בשורה אחת, ללא כתובות, שמות משתמש או ההודעה הסופית.'
+      : 'Use up to 160 characters on one line. Leave out links, handles and the final message.'
+}
 export function finalText({ reply, unlock_url: url, unlock_title: title }: FinalMessage) {
   return url && title == null ? reply + '\n' + url : reply
 }
 export function finalIssue(message: FinalMessage, he = false) {
+  const issue = promptIssue(message, he)
+  if (issue) return issue
   const { reply, unlock_url: url, unlock_title: title } = message
   if (url == null && title == null) return
   const parsed = url && URL.parse(url)
@@ -42,7 +64,12 @@ export function finalIssue(message: FinalMessage, he = false) {
 
 // Shared by the simulator and outbox. The configured reward is deliberately
 // not an argument here. A code is valid for just one prompt in one thread.
-export function promptFor(language: GateLanguage, stage: PromptStage, nonce: string) {
+export function promptFor(
+  language: GateLanguage,
+  stage: PromptStage,
+  nonce: string,
+  custom?: string | null,
+) {
   const he = language === 'he'
   const opening = stage === 'open'
   const code = nonce.slice(0, 8).toUpperCase()
@@ -63,12 +90,14 @@ export function promptFor(language: GateLanguage, stage: PromptStage, nonce: str
     open: he
       ? 'הפרטים שמורים לעוקבים שלנו. לבדוק אם אתם עוקבים ולשלוח לכם אותם?'
       : 'These details are for followers. Can we check your follow status and send them to you?',
-    follow: he
-      ? 'כדי לקבל את הפרטים, עקבו אחרי \u200e@' +
-        instagramHandle +
-        ' ואז בקשו בדיקה נוספת.\n' +
-        profileUrl
-      : 'Follow @' + instagramHandle + ' to get the details, then ask us to check again.\n' + profileUrl,
+    follow:
+      (custom?.trim() || defaultPrompt(language)) +
+      '\n' +
+      (he
+        ? 'עקבו אחרי \u200e@' + instagramHandle + ' ואז בחרו ״עקבתי, בדקו שוב״.'
+        : 'Follow @' + instagramHandle + ' and choose “I followed, recheck”.') +
+      '\n' +
+      profileUrl,
     unknown: he
       ? 'לא הצלחנו לאמת אם אתם עוקבים. אפשר לבקש בדיקה נוספת.'
       : 'We couldn’t verify whether you follow us. You can ask us to check again.',

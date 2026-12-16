@@ -16,7 +16,12 @@ const envelope = (entry) => ({ object: channel, entry: [{ id: account, time: Dat
 const button = (out) => out.message.quick_replies[0]
 const typed = (out) => out.message.text.split('\n').at(-1)
 const destination = 'https://example.test/trails/map?place=lake&lang=he#route'
-const link = { reply: 'הנה המפה שהבטחנו', unlock_url: destination, unlock_title: 'לפתיחת המפה' }
+const link = {
+  reply: 'הנה המפה שהבטחנו',
+  unlock_url: destination,
+  unlock_title: 'לפתיחת המפה',
+  follow_prompt: 'עוד רגע המפה אצלכם',
+}
 const website = { type: 'web_url', url: destination, title: link.unlock_title }
 
 test('Website buttons cannot be used for private comment replies or other channels', () => {
@@ -283,11 +288,15 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       const draft = await make('40', 'he', link)
       assert.equal(draft.unlock_url, destination)
       assert.equal(draft.unlock_title, link.unlock_title)
+      assert.equal(draft.follow_prompt, link.follow_prompt)
       assert.equal(draft.enabled, false)
       assert.equal((await api('workspace')).followWebsiteButton, false)
       assert.equal((await request('toggle', { ...draft, enabled: true })).status, 400)
       for (const invalid of [
         { follow_gate: 'off' },
+        ...[destination, 'example.test', link.reply, '@another', 'a'.repeat(161)].map(
+          (follow_prompt) => ({ follow_prompt }),
+        ),
         { channel: 'facebook', trigger: 'dm', media: '' },
         { unlock_url: null },
         { unlock_url: 'http://example.test' },
@@ -308,7 +317,15 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
         )
       }
       // Saving the off mode removes both fields. No template or profile GET is allowed.
-      await api('save', { rule: { ...draft, follow_gate: 'off', unlock_url: null, unlock_title: null } })
+      await api('save', {
+        rule: {
+          ...draft,
+          follow_gate: 'off',
+          follow_prompt: null,
+          unlock_url: null,
+          unlock_title: null,
+        },
+      })
       const cleared = (await api('workspace')).rules.find((r) => r.id === draft.id)
       assert.equal(cleared.unlock_url, null)
       assert.equal(cleared.unlock_title, null)
@@ -358,6 +375,7 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
     assert.match(follow.message.text, /instagram.com\/ela.maayan/)
     assert.equal(button(follow).title, 'עקבתי, בדקו שוב')
     noLeak()
+    assert.match(follow.message.text, /עוד רגע המפה אצלכם/)
     await expectQuiet(() =>
       reply(message('22', 'https://www.instagram.com/ela.maayan/'), tap(invitation)),
     )

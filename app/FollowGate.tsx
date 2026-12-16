@@ -1,12 +1,71 @@
 import { useState } from 'react'
 import { ExternalLink, LockKeyhole } from 'lucide-react'
 import type { GateLanguage, Rule } from '../supabase/functions/mychats/engine'
-import { finalText, promptFor, type FinalMessage } from '../supabase/functions/mychats/unlock'
+import {
+  defaultPrompt,
+  finalText,
+  promptIssue,
+  promptFor,
+  type FinalMessage,
+} from '../supabase/functions/mychats/unlock'
 import type { Workspace } from './shared'
 
 export const hebrew = /^he\b/i.test(navigator.language)
 export const gateTitle = hebrew ? 'שליחה לעוקבים בלבד' : 'Require a follow'
 
+export function FollowCopy({
+  lang,
+  rule,
+  change,
+}: {
+  lang: GateLanguage
+  rule: Rule
+  change: (r: Partial<Rule>) => void
+}) {
+  const issue = promptIssue(rule, hebrew)
+  const label = hebrew ? 'בקשה למי שעדיין לא עוקב' : 'Non-follower prompt'
+  return (
+    <div className="followCopy" dir={hebrew ? 'rtl' : 'ltr'}>
+      <label>
+        {label}
+        <input
+          dir="auto"
+          aria-label={label}
+          value={rule.follow_prompt ?? defaultPrompt(lang)}
+          onChange={(e) => change({ follow_prompt: e.target.value })}
+          aria-invalid={!!issue}
+        />
+      </label>
+      {issue && (
+        <small role="alert" className="error">
+          {issue}
+        </small>
+      )}
+      <small>
+        {hebrew
+          ? 'נוסיף את הפרופיל ואת הוראות הבדיקה. אם אי אפשר לאמת מעקב, הקישור נשאר חסוי.'
+          : 'The profile and recheck instructions are added automatically. If verification fails, the link stays private.'}
+      </small>
+      <div className="line wrap">
+        <button type="button" onClick={() => change({ follow_prompt: null })}>
+          {hebrew ? 'איפוס הבקשה' : 'Reset prompt'}
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            change({
+              reply: lang === 'he' ? 'הנה המפה של אל המעיין! 🗺️' : 'Here’s the El Hamaayan map! 🗺️',
+              unlock_url: rule.unlock_url ?? '',
+              unlock_title: lang === 'he' ? 'לפתיחת המפה' : 'Open the map',
+            })
+          }
+        >
+          {hebrew ? 'דוגמת מפה' : 'Use map example'}
+        </button>
+      </div>
+    </div>
+  )
+}
 export function GateSettings({
   value,
   change,
@@ -170,7 +229,10 @@ export function FinalLinkSettings({
 export function GatePreview({ language, reward }: { language: GateLanguage; reward: FinalMessage }) {
   const [result, select] = useState<'follow' | 'unknown' | 'unlock'>('follow')
   const opening = promptFor(language, 'open', 'A27B50E1')
-  const next = result === 'unlock' ? null : promptFor(language, result, '1B93F48A')
+  const next =
+    result === 'unlock'
+      ? null
+      : promptFor(language, result, '1B93F48A', promptIssue(reward) ? null : reward.follow_prompt)
   const labels = hebrew
     ? { follow: 'לא עוקב', unknown: 'לא ניתן לאמת', unlock: 'עוקב' }
     : { follow: 'Not following', unknown: 'Unknown', unlock: 'Follows' }

@@ -1231,6 +1231,7 @@ footer {
 .gatePreview small {
   text-align: end;
 }
+.followCopy,
 .finalLink {
   display: grid;
   gap: 12px;

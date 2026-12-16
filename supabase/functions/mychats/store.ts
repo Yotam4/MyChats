@@ -230,6 +230,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
     let language: GateLanguage | undefined
     let reward: string | undefined
     let website: WebsiteButton | undefined
+    let followPrompt: string | null = null
     let reason: string | null = null
     if (
       !link.token_secret ||
@@ -246,7 +247,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select follow_gate,reply,unlock_url,unlock_title from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
+        await tx`select follow_gate,follow_prompt,reply,unlock_url,unlock_title from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
       if (!live) reason = 'Rule paused or edited'
       else if (event.gate_stage || live.follow_gate !== 'off') {
         if (
@@ -272,6 +273,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
           reason = 'Follow check unavailable'
         else {
           language = live.follow_gate
+          if (check?.follows === false) followPrompt = live.follow_prompt
           if (check?.follows === true) {
             reward = finalText(live as Rule)
             if (live.unlock_title != null)
@@ -304,7 +306,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
         } else {
           event.gate_stage = check.follows === false ? 'follow' : 'unknown'
           event.gate_nonce = crypto.randomUUID()
-          const prompt = promptFor(language, event.gate_stage, event.gate_nonce)
+          const prompt = promptFor(language, event.gate_stage, event.gate_nonce, followPrompt)
           event.reply = prompt.text
           action = prompt.button
         }
