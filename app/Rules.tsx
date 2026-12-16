@@ -647,8 +647,18 @@ export default function Rules({
                 ))}
               </div>
               <small>{r.accepted} accepted</small>
-              <span className={'ruleState' + (r.enabled ? ' on' : '')}>
-                {r.enabled ? 'Live' : gateLocked(r, ws) ? (hebrew ? 'טיוטה' : 'Draft only') : 'Off'}
+              <span className={'ruleState' + (r.enabled && !gateLocked(r, ws) ? ' on' : '')}>
+                {gateLocked(r, ws)
+                  ? r.enabled
+                    ? hebrew
+                      ? 'חסום'
+                      : 'Blocked'
+                    : hebrew
+                      ? 'טיוטה'
+                      : 'Draft only'
+                  : r.enabled
+                    ? 'Live'
+                    : 'Off'}
               </span>
               {r.channel === 'instagram' && r.trigger === 'comment' && (
                 <button

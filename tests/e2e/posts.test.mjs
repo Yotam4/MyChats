@@ -106,6 +106,29 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
     assert.equal(row.unlock_url, 'https://example.test/map')
   }
   await click('All automations')
+  await t.test('Pause A without changing B and block both if verification disappears', async () => {
+    const toggle = (suffix) => page.getByRole('switch', { name: 'Enable Campaign ' + suffix })
+    assert.ok(await toggle('A').isDisabled())
+    app.env.MYCHATS_FOLLOW_UNLOCK_ACCOUNT = '11'
+    app.env.MYCHATS_FOLLOW_WEBSITE_BUTTON = 'true'
+    await click('Refresh')
+    await settle()
+    for (const suffix of ['A', 'B', 'A']) {
+      await toggle(suffix).click()
+      await settle()
+    }
+    await page.reload()
+    assert.equal(await toggle('A').getAttribute('aria-checked'), 'false')
+    assert.equal(await toggle('B').getAttribute('aria-checked'), 'true')
+    delete app.env.MYCHATS_FOLLOW_UNLOCK_ACCOUNT
+    delete app.env.MYCHATS_FOLLOW_WEBSITE_BUTTON
+    await click('Refresh')
+    await page.getByText('Blocked', { exact: true }).waitFor()
+    await toggle('B').click()
+    await settle()
+    assert.equal((await sql`select 1 from mychats.rules where enabled`).length, 0)
+    assert.equal(seen.sends.length, 0)
+  })
   await click('New automation')
   await page.getByLabel('Keywords', { exact: true }).fill('spring')
   await page.getByText(/Possible overlap/).waitFor()

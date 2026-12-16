@@ -256,12 +256,7 @@ function App() {
     setLoginIssue(issue)
   }
   const [page, setPage] = useState<Page>(
-    initialRoute?.page ??
-      (params.has('state') || loginIssue
-        ? 'Channels'
-        : sessionStorage.getItem('session') && sessionStorage.getItem('history-view')
-          ? 'Recovery'
-          : 'Automations'),
+    initialRoute?.page ?? (params.has('state') || loginIssue ? 'Channels' : 'Automations'),
   )
   const [place, setPlace] = useState<Place>(initialRoute?.place ?? list)
   function visit(next: Place, replace = false, p = activePage.current) {

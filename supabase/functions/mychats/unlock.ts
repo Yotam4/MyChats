@@ -15,13 +15,14 @@ export function defaultPrompt(lang: GateLanguage) {
 export function promptIssue(message: FinalMessage, he = false) {
   if (message.follow_prompt == null) return
   const text = message.follow_prompt.trim().normalize('NFKC')
+  const final = message.reply.trim().normalize('NFKC').toLowerCase()
   if (
     !text ||
     [...text].length > 160 ||
     new TextEncoder().encode(text).length > 600 ||
     /[\p{Cf}\p{Cc}@\/\\:。]|\.[\p{L}\p{N}]|\bwww\b/iu.test(text) ||
-    (message.reply.trim().length >= 8 &&
-      text.toLowerCase().includes(message.reply.trim().normalize('NFKC').toLowerCase()))
+    text.toLowerCase() === final ||
+    (final.length >= 8 && text.toLowerCase().includes(final))
   )
     return he
       ? 'כתבו עד 160 תווים בשורה אחת, ללא כתובות, שמות משתמש או ההודעה הסופית.'

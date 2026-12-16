@@ -57,6 +57,7 @@ function usePosts(scope?: string) {
   const active = useRef<AbortController | null>(null)
   const [query, find] = useState(''),
     [offset, move] = useState(0)
+  const latestQuery = useRef('')
   const size = 20
   useEffect(() => {
     if (wait > 0) {
@@ -85,16 +86,19 @@ function usePosts(scope?: string) {
       if (res.next && seen.has(res.next.proof)) throw Error(errors.cursor)
       if (res.next) seen.add(res.next.proof)
       const unique = new Map([...prior.items, ...res.items].map((p) => [p.id, p]))
+      const evicted = Math.max(0, unique.size - 2500)
       const next = {
         ...res,
         seen,
         excluded: prior.excluded + res.excluded,
-        omitted: prior.omitted + Math.max(0, unique.size - 2500),
+        omitted: prior.omitted + evicted,
         items: [...unique.values()].slice(-2500),
       }
       cache = { scope, at: Date.now(), data: next }
       set(next)
       if (prior === empty) move(0)
+      else if (unique.size > prior.items.length && !normalize(latestQuery.current))
+        move(Math.floor(Math.max(0, prior.items.length - evicted) / size) * size)
     } catch (e) {
       if (!controller.signal.aborted) warn(e instanceof Error ? e.message : errors.unavailable)
     } finally {
@@ -133,6 +137,7 @@ function usePosts(scope?: string) {
           placeholder={he ? 'חיפוש בפוסטים שנטענו' : 'Search loaded posts'}
           aria-label={he ? 'חיפוש בפוסטים שנטענו' : 'Search loaded posts'}
           onChange={(e) => {
+            latestQuery.current = e.target.value
             find(e.target.value)
             move(0)
           }}
@@ -384,7 +389,7 @@ export function Library({ scope, visit }: { scope: string; visit: Visit }) {
       {all && (
         <small>
           {he ? 'אוטומציות לכל הפוסטים' : 'All-post rules'} · {all.live} / {all.total}{' '}
-          {he ? 'פעילות' : 'live'}
+          {he ? 'מופעלות' : 'enabled'}
         </small>
       )}
       {issue && <p role="alert">{issue}</p>}
@@ -406,7 +411,7 @@ export function Library({ scope, visit }: { scope: string; visit: Visit }) {
                 {opening === p.id
                   ? '…'
                   : p.stats
-                    ? p.stats.live + ' / ' + p.stats.total + (he ? ' פעילות' : ' live')
+                    ? p.stats.live + ' / ' + p.stats.total + (he ? ' מופעלות' : ' enabled')
                     : he
                       ? 'ללא כלל ייעודי'
                       : 'No post rules'}

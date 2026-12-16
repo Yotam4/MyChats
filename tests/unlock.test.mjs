@@ -296,6 +296,7 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       assert.equal((await request('toggle', { ...draft, enabled: true })).status, 400)
       for (const invalid of [
         { follow_gate: 'off' },
+        { follow_prompt: 'code42', reply: 'CODE42' },
         ...[destination, 'example.test', link.reply, '@another', 'a'.repeat(161)].map(
           (follow_prompt) => ({ follow_prompt }),
         ),
