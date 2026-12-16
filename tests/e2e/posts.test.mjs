@@ -48,6 +48,19 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
     .getByText(/Full caption 51/)
     .first()
     .waitFor()
+  await click('Review comment history')
+  await click('Scan comments')
+  await button(page, 'Start over').waitFor()
+  assert.match(page.url(), /\?history=/)
+  assert.match(await page.locator('.preview').innerText(), /Not evidenced/)
+  assert.equal(await page.getByText('Import first page').count(), 0)
+  assert.equal((await sql`select 1 from mychats.events`).length, 0)
+  assert.equal(app.pending.length, 0)
+  await page.goBack()
+  await page
+    .getByText(/Full caption 51/)
+    .first()
+    .waitFor()
   await click('New automation')
   const picker = page.getByLabel('Post or Reel', { exact: true })
   assert.equal(await picker.inputValue(), '10051')
@@ -92,6 +105,11 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
     assert.equal(row.unlock_title, 'Open the map')
     assert.equal(row.unlock_url, 'https://example.test/map')
   }
+  await click('All automations')
+  await click('New automation')
+  await page.getByLabel('Keywords', { exact: true }).fill('spring')
+  await page.getByText(/Possible overlap/).waitFor()
+  await click('Close')
   for (const [lang, width] of [
     ['he-IL', 320],
     ['en-US', 390],

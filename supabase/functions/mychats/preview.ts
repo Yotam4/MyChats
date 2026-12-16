@@ -83,16 +83,14 @@ async function readPage(body: unknown): Promise<Page> {
   if (step?.after === 'local') return { issue: 'cursor' }
   const token = await readSecret<Tokens>(sql, link.token_secret)
   if (!step) {
-    const posts = await media(account, token, true)
-    const selected = posts.find((item: { id: string }) => item.id === post)
-    if (!selected) {
-      const [known] =
-        await sql`select 1 from mychats.post_refs where account=${account} and media=${post}`
-      if (!known) throw new Problem('Choose an owned post in MyChats first.')
-      await readPosts(account, token, post)
+    const [known] = await sql`select 1 from mychats.post_refs where account=${account} and media=${post}`
+    if (known) await readPosts(account, token, post)
+    else {
+      const posts = await media(account, token, true)
+      const selected = posts.find((item: { id: string }) => item.id === post)
+      if (!selected) throw new Problem('Choose an owned post in MyChats first.')
+      if (!selected.owned) return { issue: 'ownership' }
     }
-    // Visibility on a collaborator's profile does not establish media ownership.
-    if (selected && !selected.owned) return { issue: 'ownership' }
   }
   const root = step?.root ?? ''
   const fields = root

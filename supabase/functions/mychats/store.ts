@@ -107,8 +107,16 @@ export async function ingest(events: Inbound[]) {
       const last = dm && !late ? new Date(ev.time) : thread.last_dm
       await tx`update mychats.threads set last_dm=${last},destination=${late ? thread.destination : ev.destination},paused=${paused},stopped=${stopped},updated=now() where id=${thread.id}`
       const rules =
-        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
-      const response = dm && rules.some((r) => r.follow_gate !== 'off') ? gateResponse(ev) : undefined
+        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}
+          and trigger=${ev.kind} and media in ('',${ev.media})`
+      const candidate = dm ? gateResponse(ev) : undefined
+      const response =
+        candidate &&
+        (
+          await tx`select 1 from mychats.rules where enabled and channel='instagram' and account=${ev.account} and follow_gate<>'off' limit 1`
+        ).length
+          ? candidate
+          : undefined
       const prompt =
         response && !stopped && !paused && !cmd && !late
           ? await pendingPrompt(tx, thread.id, ev, link.generation, response)

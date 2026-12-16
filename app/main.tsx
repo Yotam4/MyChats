@@ -32,6 +32,7 @@ import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
+import { expirePosts } from './Posts'
 import { readRoute, path, list, type Place } from './navigation'
 const initialRoute = readRoute()
 const pages = {
@@ -264,6 +265,11 @@ function App() {
   )
   const [place, setPlace] = useState<Place>(initialRoute?.place ?? list)
   function visit(next: Place, replace = false, p = activePage.current) {
+    if (next.kind === 'history') {
+      p = 'Recovery'
+      activePage.current = p
+      setPage(p)
+    }
     const url = path(p, next)
     if (url !== location.pathname + location.search)
       history[replace ? 'replaceState' : 'pushState']({}, '', url)
@@ -271,14 +277,14 @@ function App() {
   }
   const activePage = useRef(page)
   const requestID = useRef(0)
-  const summary = (p: Page) => p === 'Channels' || p === 'Automations'
+  const network = useRef<AbortController | null>(null)
   function go(p: Page) {
     visit(list, false, p)
     activePage.current = p
     setPage(p)
   }
   async function navigate(p: Page) {
-    if (summary(page) && !summary(p)) {
+    if (page !== p || ws?.view !== p) {
       if (running.current) return
       running.current = true
       lock(true)
@@ -310,7 +316,10 @@ function App() {
     const current = ++requestID.current
     const token = sessionStorage.getItem('session')
     if (!token) return
-    const value = await api<Workspace>('workspace', { summary: summary(target) })
+    network.current?.abort()
+    const c = new AbortController()
+    network.current = c
+    const value = await api<Workspace>('workspace', { view: target }, c.signal)
     if (current === requestID.current && token === sessionStorage.getItem('session')) set(value)
   }
   const running = useRef(false)
@@ -374,7 +383,8 @@ function App() {
       }
     })
     const id = setInterval(() => {
-      if (!document.hidden && !running.current) void refresh().catch((e) => say(e.message))
+      if (!document.hidden && !running.current && !document.querySelector('[role=dialog]'))
+        void refresh().catch((e) => say(e.message))
     }, 20000)
     return () => {
       window.removeEventListener('popstate', back)
@@ -386,6 +396,7 @@ function App() {
     try {
       await api('logout')
     } finally {
+      expirePosts()
       sessionStorage.clear()
       setLoginIssue(undefined)
       set(undefined)
@@ -474,6 +485,8 @@ function App() {
               <Inbox ws={ws} run={run} initial={thread} />
             ) : page === 'Recovery' ? (
               <Recovery
+                place={place}
+                visit={visit}
                 ws={ws}
                 run={run}
                 open={(id) => {

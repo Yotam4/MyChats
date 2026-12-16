@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { browse, caseDetail } from './pages.ts'
 import { catalogue, conflicts, ownedPost, MediaError } from './catalogue.ts'
 import { finalIssue } from './unlock.ts'
 import { preview } from './preview.ts'
@@ -224,6 +225,32 @@ async function finishPassword(b: Record<string, unknown>) {
   }
 }
 
+async function dashboard(email: string, view: unknown) {
+  const connections =
+    await sql`select channel,app_secret is not null as configured,token_secret is not null as connected,
+          label,account,md5(generation::text) as scope,expires,verified_at,received_at,issue,instagram_login,signed_at from mychats.channels order by channel`
+  const link = connections.find((c) => c.channel === 'instagram')
+  const followUnlock = Boolean(
+    link?.connected &&
+    link.verified_at &&
+    !link.issue &&
+    link.expires &&
+    +link.expires > Date.now() &&
+    link.instagram_login === 'unified' &&
+    link.label === '@' + instagramHandle &&
+    link.account &&
+    link.account === Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT'),
+  )
+  return {
+    email,
+    connections,
+    followUnlock,
+    followWebsiteButton: followUnlock && Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') === 'true',
+    view,
+    ...(await browse({ view })),
+  }
+}
+// Keep the original bounded response for older clients during rollout.
 async function workspace(email: string, summary: boolean) {
   // Only fetch message bodies on screens that display conversations.
   const [info] = await sql`
@@ -234,7 +261,7 @@ async function workspace(email: string, summary: boolean) {
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.*, (select count(*)::int from mychats.events e
-          where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
+          where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r order by r.priority desc,r.updated desc,r.id limit 100
       ) r) as rules`
   const followUnlock =
     info.connections?.some(
@@ -331,6 +358,9 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         .parse(b),
     )
   if (action === 'preview') return preview(b)
+  if (action === 'browse') return browse(b)
+  if (action === 'case') return caseDetail(b.id)
+  if (action === 'workspace' && b.view) return dashboard(user.email, b.view)
   if (action === 'workspace') return workspace(user.email, b.summary === true)
   if (action === 'instagram-follow') {
     const { id } = z.object({ id: uuid }).strict().parse(b)
@@ -376,7 +406,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
       else {
         const result =
-          await tx`update mychats.rules set ${tx(record)},updated=now(),revision=gen_random_uuid() where id=${r.id} and revision=${uuid.parse(r.revision)} returning id`
+          await tx`update mychats.rules set ${tx(record)},updated=now(),revision=gen_random_uuid() where id=${r.id} and revision=${uuid.parse(r.revision)} and (account is null or account=(select account from mychats.channels where channel=mychats.rules.channel)) returning id`
         if (!result.length) throw new Problem('Rule changed. Refresh and try again.')
       }
     })
@@ -411,14 +441,20 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     if (!result.length)
       throw new Problem('Check the connection and save this rule for the current account first.')
   } else if (action === 'delete') {
-    await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+    const rows =
+      await sql`delete from mychats.rules r using mychats.channels c where c.channel=r.channel and (r.account is null or r.account=c.account) and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)} and not r.enabled returning r.id`
+    if (!rows.length) throw new Problem('Automation has changed or is unavailable.', 409)
   } else if (action === 'pause') {
-    await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)} where id=${uuid.parse(b.id)}`
+    const rows =
+      await sql`update mychats.threads t set paused=${z.boolean().parse(b.paused)} from mychats.channels c where c.channel=t.channel and c.account=t.account and t.id=${uuid.parse(b.id)} returning t.id`
+    if (!rows.length) throw new Problem('Conversation unavailable.', 404)
   } else if (action === 'manual') {
     await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request))
     EdgeRuntime.waitUntil(drain())
   } else if (action === 'erase') {
-    await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+    const rows =
+      await sql`delete from mychats.threads t using mychats.channels c where c.channel=t.channel and c.account=t.account and t.id=${uuid.parse(b.id)} returning t.id`
+    if (!rows.length) throw new Problem('Conversation unavailable.', 404)
   } else if (action === 'review') {
     const outcome = z.enum(['open', 'resolved', 'dismissed']).parse(b.outcome)
     const note = z.string().trim().max(500).parse(b.note)

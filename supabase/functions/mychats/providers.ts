@@ -584,8 +584,8 @@ export async function send(
 
 // Fetch history separately from webhook delivery. Never treat a scan as a fresh interaction.
 export async function comments(account: string, token: Tokens, post: string) {
-  const owned = await media(account, token)
-  if (!owned.some((item: { id: string }) => item.id === post))
+  const owned = await media(account, token, true)
+  if (!owned.some((item: { id: string; owned: boolean }) => item.id === post && item.owned))
     throw new Problem('Choose a recent post from this account.')
   const page = await call(
     query(graphFor('instagram', token, account) + post + '/comments', {

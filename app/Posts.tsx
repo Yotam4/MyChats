@@ -43,7 +43,9 @@ const errors = {
 type Pages = Result & { seen: Set<string>; omitted: number }
 const empty: Pages = { items: [], seen: new Set(), omitted: 0, excluded: 0, next: null }
 let cache: { scope: string; at: number; data: Pages } | undefined
+let opened: { ref: string; scope: string; result: Result; at: number } | undefined
 export function expirePosts() {
+  opened = undefined
   cache = undefined
 }
 window.addEventListener('expired', expirePosts)
@@ -239,11 +241,18 @@ function external(p: Post) {
   )
 }
 export function usePost(key: string | undefined, byRef: boolean, scope?: string) {
-  const [result, set] = useState<Result>(),
+  const [response, store] = useState<{ token: string; result: Result }>(),
     [version, retry] = useState(0)
+  const token = JSON.stringify([key, scope, byRef, version])
+  const result = response?.token === token ? response.result : undefined
   useEffect(() => {
-    set(undefined)
     if (!key || !scope) return
+    const set = (result: Result) => store({ token, result })
+    if (byRef && opened?.ref === key && opened.scope === scope && Date.now() - opened.at < 5000) {
+      set(opened.result)
+      opened = undefined
+      return
+    }
     const c = new AbortController()
     api<Result>('catalogue', byRef ? { ref: key } : { media: key }, c.signal)
       .then((v) => {
@@ -357,7 +366,10 @@ export function Library({ scope, visit }: { scope: string; visit: Visit }) {
       const data = await api<Result>('catalogue', { media, remember: true }, c.signal)
       if (c.signal.aborted) return
       if (!data.ref) warn(errors[data.issue ?? 'missing'])
-      else visit({ kind: 'post', id: data.ref })
+      else {
+        opened = { ref: data.ref, scope, result: data, at: Date.now() }
+        visit({ kind: 'post', id: data.ref })
+      }
     } catch {
       if (!c.signal.aborted) warn(errors.unavailable)
     } finally {

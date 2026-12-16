@@ -1620,3 +1620,50 @@ button[aria-pressed='true']:not(.switch) {
     gap: 6px;
   }
 }
+.pager {
+  justify-content: center;
+  gap: 6px;
+}
+.pager button,
+.threadList .pager button {
+  width: auto;
+  flex: none;
+  padding: 8px 9px;
+  font-size: 12px;
+}
+.pager small {
+  font-size: 12px;
+}
+@media (max-width: 735px) {
+  .inbox .threadList {
+    overflow: auto;
+  }
+  .threadList .pager {
+    margin-top: 6px;
+  }
+  .ruleRow:has(.textButton) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  .ruleRow .textButton {
+    grid-column: 2/-1;
+    text-align: start;
+    width: 100%;
+  }
+  .ruleRow .ruleState {
+    grid-column: 1/3;
+  }
+  .ruleRow .switch {
+    grid-column: -2;
+    grid-row: 2;
+  }
+  .ruleRow:has(.icon + .icon) .ruleState {
+    grid-column: 1;
+  }
+  .ruleRow:has(.icon + .icon) .icon:first-of-type {
+    justify-self: end;
+  }
+  .ruleRow:has(.icon + .icon) .icon {
+    justify-self: end;
+  }
+}

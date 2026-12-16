@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { usePage } from './Paging'
+import { useEffect, useState, useRef } from 'react'
 import {
   CirclePlay,
   ChevronRight,
@@ -428,9 +429,21 @@ export default function Rules({
       })
     return () => c.abort()
   }, [ruleId, scope])
+  const duplicatingRequest = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      duplicatingRequest.current?.abort()
+      duplicatingRequest.current = null
+    },
+    [place, scope],
+  )
   const duplicate = async (id: string) => {
+    if (duplicatingRequest.current) return
+    const c = new AbortController()
+    duplicatingRequest.current = c
     try {
-      const r = await api<Rule>('rule', { id })
+      const r = await api<Rule>('rule', { id }, c.signal)
+      if (c.signal.aborted) return
       copy(true)
       set({
         ...r,
@@ -440,20 +453,22 @@ export default function Rules({
         name: r.name.slice(0, 65) + (hebrew ? ' · עותק' : ' · Copy'),
       })
     } catch (e) {
-      warn(e instanceof Error ? e.message : 'Unavailable')
+      if (!c.signal.aborted) warn(e instanceof Error ? e.message : 'Unavailable')
+    } finally {
+      if (duplicatingRequest.current === c) duplicatingRequest.current = null
     }
   }
   const [search, find] = useState('')
   const [filter, select] = useState('')
-  const list = ws.rules.filter(
-    (r) =>
-      (!postId ||
-        (!!post &&
-          r.channel === 'instagram' &&
-          r.trigger === 'comment' &&
-          (!r.media || r.media === post.id))) &&
-      (!filter || r.channel === filter) &&
-      [r.name, ...r.keywords].join(' ').toLowerCase().includes(search.toLowerCase()),
+  const {
+    data: { rules: list },
+    controls,
+    loading,
+  } = usePage(
+    ws,
+    'Automations',
+    { media: postId ? post?.id : undefined, query: search, channel: filter },
+    place.kind === 'posts' || (!!postId && !post),
   )
   const connected = ws.connections.filter((c) => usable(c))
   const preferred = connected.some((c) => c.channel === 'instagram')
@@ -525,7 +540,14 @@ export default function Rules({
     <div className="stack">
       {browse}
       {missing && <p role="alert">{missing}</p>}
-      {postId && post && <PostHeading post={post} />}
+      {postId && post && (
+        <>
+          <PostHeading post={post} />
+          <button onClick={() => visit({ kind: 'history', id: postId })}>
+            {hebrew ? 'בדיקת תגובות לקריאה בלבד' : 'Review comment history'}
+          </button>
+        </>
+      )}
       {!connected.length && (
         <div className="callout">
           <div>
@@ -564,20 +586,23 @@ export default function Rules({
           <Search size={17} />
           <input
             type="search"
+            maxLength={120}
             aria-label="Search automations"
             placeholder="Search automations"
             value={search}
             onChange={(e) => find(e.target.value)}
           />
         </div>
-        <select aria-label="Filter channel" value={filter} onChange={(e) => select(e.target.value)}>
-          <option value="">All channels</option>
-          {channels.map((c) => (
-            <option key={c} value={c}>
-              {names[c]}
-            </option>
-          ))}
-        </select>
+        {!postId && (
+          <select aria-label="Filter channel" value={filter} onChange={(e) => select(e.target.value)}>
+            <option value="">All channels</option>
+            {channels.map((c) => (
+              <option key={c} value={c}>
+                {names[c]}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className={connected.length ? 'primary' : ''}
           onClick={() => set(postId && post ? { ...fresh, media: post.id } : draft(defaultChannel))}
@@ -587,7 +612,7 @@ export default function Rules({
         </button>
       </div>
       <section className="panel">
-        {!list.length ? (
+        {loading ? null : !list.length ? (
           <Empty
             icon={<Workflow />}
             title={ws.rules.length ? 'No matching rules' : 'No saved automations'}
@@ -678,6 +703,7 @@ export default function Rules({
           ))
         )}
       </section>
+      {controls}
       {edit && (
         <Editor
           key={edit.id}

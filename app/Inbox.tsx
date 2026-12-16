@@ -1,3 +1,4 @@
+import { usePage } from './Paging'
 import { useEffect, useState } from 'react'
 import { Inbox as Tray, Pause, Play, Send, Trash2, Activity as Chart, RefreshCw } from 'lucide-react'
 import { api, date, Empty, Icon, names, Status, usable, type Workspace, type Task } from './shared'
@@ -57,10 +58,12 @@ function FollowStatus({ id }: { id: string | null }) {
 }
 export function Activity({ ws }: { ws: Workspace }) {
   const [state, filter] = useState('')
+  const { data, controls, loading } = usePage(ws, 'Activity', { state })
+  const people = new Map(data.threads.map((t) => [t.id, t]))
   return (
     <div className="stack">
       <div className="line spread">
-        <p>Latest 500 interactions · 30-day retention</p>
+        <p>Recorded interactions · 30-day retention</p>
         <select aria-label="Filter outcomes" value={state} onChange={(e) => filter(e.target.value)}>
           <option value="">All outcomes</option>
           {['accepted', 'failed', 'skipped', 'queued', 'sending', 'unknown'].map((v) => (
@@ -69,33 +72,30 @@ export function Activity({ ws }: { ws: Workspace }) {
         </select>
       </div>
       <section className="panel">
-        {!ws.events.filter((e) => !state || e.status === state).length ? (
+        {loading ? null : !data.events.length ? (
           <Empty title="No activity here" icon={<Chart />}>
             <p>Inbound events and their outcomes will appear here.</p>
           </Empty>
         ) : (
-          ws.events
-            .filter((e) => !state || e.status === state)
-            .map((e) => {
-              const thread = ws.threads.find((t) => t.id === e.thread)
-              return (
-                <div className="ruleRow" key={e.id}>
-                  {thread && <Icon channel={thread.channel} />}
-                  <div className="grow">
-                    <b>
-                      {thread?.label || 'Contact'} · {e.kind}
-                    </b>
-                    <small>
-                      {e.reason || ws.rules.find((r) => r.id === e.rule_id)?.name || 'Manual response'}
-                    </small>
-                  </div>
-                  <small>{date(e.occurred)}</small>
-                  <Status active={e.status === 'accepted'}>{e.status}</Status>
+          data.events.map((e) => {
+            const thread = people.get(e.thread)
+            return (
+              <div className="ruleRow" key={e.id}>
+                {thread && <Icon channel={thread.channel} />}
+                <div className="grow">
+                  <b>
+                    {thread?.label || 'Contact'} · {e.kind}
+                  </b>
+                  <small>{e.reason || e.rule_name || 'Manual response'}</small>
                 </div>
-              )
-            })
+                <small>{date(e.occurred)}</small>
+                <Status active={e.status === 'accepted'}>{e.status}</Status>
+              </div>
+            )
+          })
         )}
       </section>
+      {controls}
     </div>
   )
 }
@@ -103,14 +103,17 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
   const [picked, pick] = useState(initial)
   const [draft, compose] = useState({ thread: '', text: '' })
   const [channel, change] = useState('')
-  const latest = new Map<string, string>()
-  for (const item of ws.events)
-    if (!latest.has(item.thread)) latest.set(item.thread, item.body || item.reply || 'Non-text message')
   const [filter, find] = useState('')
-  const list = ws.threads.filter(
-    (t) => (!channel || t.channel === channel) && t.label.toLowerCase().includes(filter.toLowerCase()),
-  )
-  const t = picked ? list.find((t) => t.id === picked) : list[0]
+  const {
+    data: { threads: list },
+    controls,
+    loading,
+  } = usePage(ws, 'Inbox', { query: filter, channel })
+  const target = picked || list[0]?.id
+  const messages = usePage(ws, 'Messages', { thread: target }, !target)
+  const t = target
+    ? (list.find((v) => v.id === target) ?? messages.data.threads.find((v) => v.id === target))
+    : undefined
   const body = draft.thread === t?.id ? draft.text : ''
   function set(text: string) {
     compose({ text, thread: t?.id ?? '' })
@@ -125,7 +128,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
     usable(ig)
       ? t.id
       : null
-  if (!ws.threads.length)
+  if (!ws.threads.length && !picked && ws.view === 'Inbox')
     return (
       <section className="panel">
         <Empty icon={<Tray />} title="Your inbox is clear">
@@ -138,6 +141,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
       <div className="threadList">
         <div className="contactSearch">
           <input
+            maxLength={120}
             aria-label="Find a contact"
             type="search"
             placeholder="Find a contact"
@@ -167,6 +171,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               ))}
           </select>
         </div>
+        {controls}
         <div className="contacts">
           {list.map((v) => (
             <button
@@ -181,7 +186,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               <span>
                 <b dir="auto">{v.label}</b>
                 <small className="snippet" dir="auto">
-                  {latest.get(v.id)}
+                  {v.snippet || 'Non-text message'}
                 </small>
                 <small>{v.stopped ? 'Opted out' : v.paused ? 'Manual' : date(v.updated)}</small>
               </span>
@@ -189,7 +194,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
           ))}
         </div>
       </div>
-      {!t && (
+      {!t && !loading && (
         <Empty title={list.length ? 'Select a conversation' : 'No matching contacts'} icon={<Tray />}>
           <p>
             {list.length ? 'The selected conversation is unavailable.' : 'Try another name or channel.'}
@@ -239,7 +244,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
             )}
           </header>
           <div className="history">
-            {ws.events
+            {messages.data.events
               .filter((e) => e.thread === t.id)
               .map((e) => (
                 <div key={e.id} className="entry">
@@ -268,6 +273,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   </small>
                 </div>
               ))}
+            {messages.controls}
           </div>
           <form
             onSubmit={(e) => {

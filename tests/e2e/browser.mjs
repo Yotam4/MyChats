@@ -139,6 +139,18 @@ export async function browserApp(t, { android = false } = {}) {
             },
           ],
         })
+      if (pathname.endsWith('/10051/comments'))
+        return json({
+          data: [
+            {
+              id: '551',
+              from: { id: '994' },
+              text: 'Past request',
+              timestamp: new Date(Date.now() - 2 * 86400000).toISOString(),
+              replies: { data: [] },
+            },
+          ],
+        })
       if (pathname.endsWith('/25/comments'))
         return json({
           data: [

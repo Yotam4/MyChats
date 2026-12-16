@@ -19,6 +19,7 @@ export type Link = {
   received_at: string | null
 }
 export type Thread = {
+  snippet?: string
   id: string
   label: string
   channel: Channel
@@ -28,6 +29,8 @@ export type Thread = {
   updated: string
 }
 export type Item = {
+  rule_name?: string
+  related?: boolean
   id: string
   thread: string
   kind: string
@@ -42,7 +45,10 @@ export type Item = {
   outcome: string
   review_note: string | null
 }
+export type Boundary = { id: string; time: string; priority?: number }
 export type Workspace = {
+  view?: string
+  next?: Boundary | null
   followUnlock?: boolean
   followWebsiteButton?: boolean
   email: string

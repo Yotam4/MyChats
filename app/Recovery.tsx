@@ -1,4 +1,7 @@
-import { useState } from 'react'
+import { usePost } from './Posts'
+import { usePage } from './Paging'
+import type { Place, Visit } from './navigation'
+import { useEffect, useState } from 'react'
 import HistoryPreview from './HistoryPreview'
 import { History } from 'lucide-react'
 import {
@@ -14,7 +17,7 @@ import {
   type Item,
   type Thread,
 } from './shared'
-import { day, normalize, windowOpen } from '../supabase/functions/mychats/engine'
+import { day, windowOpen } from '../supabase/functions/mychats/engine'
 type Scan = { scanned: number; added: number; skipped: number; known: number; more: boolean }
 
 function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
@@ -23,6 +26,7 @@ function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
   if (event.status === 'unknown') return 'Uncertain send · reconcile with provider'
   if (event.status === 'accepted') return 'Provider accepted · verify fulfillment'
   if (
+    event.related ||
     events.some(
       (other) =>
         other.thread === event.thread &&
@@ -50,7 +54,11 @@ export default function Recovery({
   ws,
   run,
   open,
+  place,
+  visit,
 }: {
+  place: Place
+  visit: Visit
   ws: Workspace
   run: Task
   open: (id: string) => void
@@ -59,33 +67,52 @@ export default function Recovery({
   const [scan, setScan] = useState<Scan>()
   const [query, find] = useState('')
   const [filter, show] = useState('review')
-  const [selected, pick] = useState<Item>()
+  const [selected, pick] = useState<Item & { contact: Thread }>()
+  const [issue, warn] = useState('')
+  const id = place.kind === 'case' ? place.id : undefined
+  const close = () => {
+    pick(undefined)
+    visit({ kind: 'list' }, true)
+  }
   const [note, setNote] = useState('')
   const [outcome, decide] = useState('resolved')
   const connection = ws.connections.find((c) => c.channel === 'instagram')
   const account = usable(connection) ? connection?.account : undefined
-  const post = account && choice?.account === account ? choice.id : ''
-  const people = new Map(ws.threads.map((t) => [t.id, t]))
-  const items = ws.events
-    .filter(
-      (e) =>
-        e.kind !== 'manual' &&
-        !['queued', 'sending'].includes(e.status) &&
-        (!post || e.media === post) &&
-        (filter === 'review'
-          ? e.outcome === 'open' && e.status !== 'accepted'
-          : filter === 'closed'
-            ? e.outcome !== 'open'
-            : true) &&
-        normalize([e.body, e.reason, e.media, people.get(e.thread)?.label].join(' ')).includes(
-          normalize(query),
-        ),
-    )
-    .sort((a, b) => Date.parse(b.occurred) - Date.parse(a.occurred))
+  const ref = place.kind === 'history' ? place.id : undefined
+  const { item: pinned, error } = usePost(ref, true, account ? connection?.scope : undefined)
+  const post = ref ? (pinned?.id ?? '') : account && choice?.account === account ? choice.id : ''
+  const { data, controls, loading } = usePage(ws, 'Recovery', {
+    query,
+    media: post,
+    state: filter === 'review' ? undefined : filter,
+  })
+  const people = new Map(data.threads.map((t) => [t.id, t]))
+  const items = data.events
+  useEffect(() => {
+    warn('')
+    pick(undefined)
+    if (!id) return
+    const c = new AbortController()
+    api<Item & { contact: Thread }>('case', { id }, c.signal)
+      .then((item) => {
+        if (c.signal.aborted) return
+        pick(item)
+        setNote(item.review_note || '')
+        decide(item.outcome === 'open' ? 'resolved' : 'open')
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) warn(e.message)
+      })
+    return () => c.abort()
+  }, [id, ws.connections.map((x) => x.scope).join()])
+  if (ref && !pinned)
+    return error ?? <p role="status">{account ? 'Loading…' : 'Connect Instagram to check this post.'}</p>
+  if (selected) people.set(selected.thread, selected.contact)
   return (
     <div className="stack">
       <HistoryPreview
-        key={account}
+        key={(account ?? '') + (ref ?? '')}
+        pinned={pinned ? { ...pinned, owned: true } : undefined}
         account={account}
         post={post}
         select={(id) => {
@@ -94,7 +121,7 @@ export default function Recovery({
         }}
       />
       <h3>Workspace review queue</h3>
-      {account && post && (
+      {account && post && !ref && (
         <details>
           <summary>Import the first page into the queue</summary>
           <p>
@@ -123,6 +150,8 @@ export default function Recovery({
       <div className="line wrap">
         <input
           className="grow"
+          maxLength={120}
+          aria-label="Search recovery cases"
           placeholder="Search request, contact, post ID or reason"
           type="search"
           value={query}
@@ -139,12 +168,12 @@ export default function Recovery({
           {items.length} interactions · {new Set(items.map((e) => e.thread)).size} conversations
         </b>
         <small>
-          This queue filters the latest 500 saved workspace events. A preview adds nothing to it. Check
-          the native inbox for replies made elsewhere.
+          Filters search all retained cases. Counts cover this page. A preview adds nothing. Check the
+          native inbox for replies made elsewhere.
         </small>
       </div>
       <section className="panel">
-        {items.length === 0 ? (
+        {loading ? null : items.length === 0 ? (
           <Empty title="No matching cases" icon={<History />}>
             <p>Only captured or imported activity is included.</p>
           </Empty>
@@ -164,35 +193,25 @@ export default function Recovery({
                   <small>
                     {e.reason} · {eligibility(e, t, ws.events)}
                   </small>
-                  {e.outcome !== 'open' && (
-                    <small>
-                      {e.outcome} · {e.review_note}
-                    </small>
-                  )}
+                  {e.outcome !== 'open' && <small>{e.outcome}</small>}
                 </div>
-                <button
-                  onClick={() => {
-                    pick(e)
-                    setNote(e.review_note || '')
-                    decide(e.outcome === 'open' ? 'resolved' : 'open')
-                  }}
-                >
-                  Review
-                </button>
+                <button onClick={() => visit({ kind: 'case', id: e.id })}>Review</button>
               </div>
             )
           })
         )}
       </section>
+      {controls}
+      {issue && <p role="alert">{issue}</p>}
       {selected && (
-        <Dialog title="Review request" onClose={() => pick(undefined)}>
+        <Dialog title="Review request" onClose={close}>
           <form
             className="stack"
             onSubmit={(e) => {
               e.preventDefault()
               void run(async () => {
                 await api('review', { id: selected.id, outcome, note })
-                pick(undefined)
+                close()
               }, 'Decision recorded. No message sent.')
             }}
           >
@@ -208,10 +227,16 @@ export default function Recovery({
                 <small>Recorded reply · {selected.status}</small>
                 <div dir="auto" className="bubble sent">
                   {selected.reply}
+                  {selected.unlock_button && (
+                    <div className="sentWebsite">
+                      <bdi>{selected.unlock_button.title}</bdi>
+                      <div dir="ltr">{selected.unlock_button.url}</div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
-            <p>{eligibility(selected, people.get(selected.thread), ws.events)}</p>
+            <p>{eligibility(selected, selected.contact, [])}</p>
             {people.has(selected.thread) && (
               <button type="button" onClick={() => open(selected.thread)}>
                 View {names[people.get(selected.thread)!.channel]} thread in Inbox

@@ -112,10 +112,12 @@ const pageSize = 20
 export default function HistoryPreview({
   account,
   post,
+  pinned,
   select,
 }: {
   account?: string
   post: string
+  pinned?: Post
   select: (id: string) => void
 }) {
   const [lang, language] = useState<'en' | 'he'>(() =>
@@ -123,7 +125,7 @@ export default function HistoryPreview({
   )
   const t = labels[lang]
   const [lost, showLost] = useState(() => sessionStorage.getItem('history-view') === '1')
-  const [posts, list] = useState<Post[]>([])
+  const [posts, list] = useState<Post[]>(pinned ? [pinned] : [])
   const [error, warn] = useState<'unavailable' | 'empty'>()
   const [scan, set] = useState<HistoryScan>()
   const [busy, lock] = useState<'posts' | 'scan'>()
@@ -200,7 +202,7 @@ export default function HistoryPreview({
           <p>{t.help}</p>
           {lost && <p role="alert">{t.lost}</p>}
           <small>
-            {t.scope}{' '}
+            {pinned ? (lang === 'he' ? 'הפוסט שנבחר בלבד' : 'Selected post only') : t.scope}{' '}
             {excluded > 0 && (
               <strong>
                 {t.excluded} · {excluded}
@@ -208,9 +210,11 @@ export default function HistoryPreview({
             )}
           </small>
           <div className="line wrap">
-            <button disabled={!!busy} onClick={load}>
-              {lost ? t.reload : t.load}
-            </button>
+            {!pinned && (
+              <button disabled={!!busy} onClick={load}>
+                {lost ? t.reload : t.load}
+              </button>
+            )}
             {posts.length > excluded && (
               <>
                 {/* A native select handles touch, keyboard and assistive technology.
@@ -233,7 +237,7 @@ export default function HistoryPreview({
                   <ChevronDown size={17} aria-hidden="true" />
                   <select
                     aria-label={t.choose}
-                    disabled={!!busy}
+                    disabled={!!busy || !!pinned}
                     value={post}
                     onChange={(e) => {
                       select(e.target.value)
