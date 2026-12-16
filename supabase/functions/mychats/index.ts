@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
 import {
   origin,
+  instagramHandle,
   authorize,
   exchange,
   media,
@@ -54,6 +55,7 @@ const ruleSchema = z.object({
   exclusions: words,
   mode: z.enum(['phrase', 'exact']),
   reply: text,
+  follow_gate: z.enum(['off', 'he', 'en']).default('off'),
   priority: z.number().int().min(0).max(100),
 })
 const appSchema = z.object({
@@ -228,7 +230,16 @@ async function workspace(email: string, summary: boolean) {
         select r.*, (select count(*)::int from mychats.events e
           where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
       ) r) as rules`
-  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [] }
+  const followUnlock =
+    info.connections?.some(
+      (c: { channel: string; account: string; label: string; instagram_login: string }) =>
+        c.channel === 'instagram' &&
+        c.instagram_login === 'unified' &&
+        c.label === '@' + instagramHandle &&
+        !!c.account &&
+        c.account === Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT'),
+    ) ?? false
+  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [], followUnlock }
   if (summary) return { ...base, threads: [], events: [] }
   // Keep contacts for every event in the review queue, including imported history
   // with an older thread timestamp. Never join across disconnected accounts.
@@ -296,6 +307,8 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   }
   if (action === 'save') {
     const r = ruleSchema.parse(b.rule)
+    if (r.follow_gate !== 'off' && (r.trigger !== 'comment' || r.channel !== 'instagram'))
+      throw new Problem('Follow checks require an Instagram comment trigger.')
     if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
       throw new Problem('Invalid trigger for this channel.')
     await sql.begin(async (tx) => {
@@ -312,6 +325,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         mode: r.mode,
         priority: r.priority,
         reply: r.reply,
+        follow_gate: r.follow_gate,
         enabled: false,
       }
       if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
@@ -326,6 +340,9 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const result =
       await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
    from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
+   and (not ${active}::boolean or r.follow_gate='off' or
+     (c.account=${Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT') ?? ''} and c.label=${'@' + instagramHandle}
+      and c.instagram_login='unified' and c.verified_at is not null and c.expires>now()))
    and (not ${active}::boolean or (c.token_secret is not null and (c.channel='tiktok' or c.verified_at is not null or c.received_at is not null) and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
     if (!result.length)
       throw new Problem('Check the connection and save this rule for the current account first.')

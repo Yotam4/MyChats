@@ -80,6 +80,8 @@ Reconnect by the earlier of the provider expiry and MyChats' 60-day limit. Autom
 
 ### Check whether an Instagram contact follows @ela.maayan
 
+This Inbox badge is read-only. The separate [follow-to-unlock review](follow-to-unlock.md) describes the optional comment automation, its independent activation locks and the remaining live checks.
+
 Open **Inbox**, select the Instagram conversation and read the badge below the contact name. The badge uses the browser language. Use **Refresh follow status** to check again. The selected conversation also checks again when the Inbox receives a new inbound DM. An ordinary refresh with no new DM does not poll Meta.
 
 | Meta result | English | Hebrew |

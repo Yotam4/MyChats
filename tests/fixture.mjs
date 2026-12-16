@@ -31,6 +31,11 @@ export async function schema() {
     f.endsWith('_instagram_unified_login.sql'),
   )
   await db.exec('begin;' + readFileSync('supabase/migrations/' + unified, 'utf8') + 'commit;')
+  await db.exec(
+    'begin;' +
+      readFileSync('supabase/migrations/20261216160000_instagram_follow_unlock.sql', 'utf8') +
+      'commit;',
+  )
   return db
 }
 export async function start(t) {
@@ -75,5 +80,5 @@ export async function start(t) {
     )
   await sql`insert into auth.users(id,email,email_confirmed_at) values(${user},${email},now())`
   await sql`insert into auth.sessions values(${session},${user})`
-  return { request, handler, email, user, session, bearer, sql, db, pending, saveSecret }
+  return { request, handler, email, user, session, bearer, sql, db, pending, saveSecret, env }
 }

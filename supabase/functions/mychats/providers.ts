@@ -1,4 +1,4 @@
-import { parseJson, payload, type Channel } from './engine.ts'
+import { parseJson, payload, type Channel, type QuickReply } from './engine.ts'
 export const origin = 'https://mychats-psi.vercel.app'
 // This deployment serves one workspace. Never take the allowed handle from the OAuth request.
 export const instagramHandle = 'ela.maayan'
@@ -530,12 +530,13 @@ export async function send(
   recipient: string,
   comment: string | null,
   body: string,
+  quickReply?: QuickReply,
 ) {
   const tt = channel === 'tiktok'
   const result = await call(
     graphFor(channel, token, account) + (tt ? 'business/message/send/' : account + '/messages'),
     post(
-      payload(channel, account, recipient, comment, body),
+      payload(channel, account, recipient, comment, body, quickReply),
       tt ? { 'Access-Token': token.access } : bearer(token.access),
     ),
   )

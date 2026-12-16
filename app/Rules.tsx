@@ -19,6 +19,7 @@ import {
   type Rule,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
+import { GateSettings, GatePreview, gateTitle, hebrew } from './FollowGate'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -57,6 +58,7 @@ function Editor({
   const ready = usable(account)
   const selected = items.find((i) => i.id === r.media)
   const comment = r.trigger === 'comment'
+  const gate = comment && r.channel === 'instagram' ? (r.follow_gate ?? 'off') : 'off'
   useEffect(() => {
     if (!comment || !ready) return
     let current = true
@@ -76,17 +78,24 @@ function Editor({
   function patch(d: Partial<Rule>) {
     set({ ...r, ...d })
   }
-  const rule = { ...r, keywords: split(keys), exclusions: split(exclude) }
+  const rule = { ...r, follow_gate: gate, keywords: split(keys), exclusions: split(exclude) }
   const bytes = new TextEncoder().encode(r.reply).length
   const sample = test || rule.keywords[0] || ''
   const hit = matches(rule, sample) && (comment || !command(sample))
   function save() {
-    void run(async () => {
-      if (!rule.keywords.length || ![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
-        throw Error('Enter at least one valid keyword. Separate phrases with commas.')
-      await api('save', { rule })
-      close()
-    }, 'Rule saved. Enable it when you’re ready.')
+    void run(
+      async () => {
+        if (!rule.keywords.length || ![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
+          throw Error('Enter at least one valid keyword. Separate phrases with commas.')
+        await api('save', { rule })
+        close()
+      },
+      gate !== 'off' && !ws.followUnlock
+        ? hebrew
+          ? 'הטיוטה נשמרה. ההפעלה נעולה.'
+          : 'Draft saved. Activation is locked.'
+        : 'Rule saved. Enable it when you’re ready.',
+    )
   }
   return (
     <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={close} wide>
@@ -121,6 +130,7 @@ function Editor({
                       patch({
                         channel: e.target.value as Channel,
                         trigger: e.target.value === 'instagram' ? 'comment' : 'dm',
+                        follow_gate: 'off',
                         media: '',
                       })
                     }
@@ -137,7 +147,13 @@ function Editor({
                   <select
                     aria-label="When someone"
                     value={r.trigger}
-                    onChange={(e) => patch({ trigger: e.target.value as Rule['trigger'], media: '' })}
+                    onChange={(e) =>
+                      patch({
+                        trigger: e.target.value as Rule['trigger'],
+                        media: '',
+                        follow_gate: 'off',
+                      })
+                    }
                   >
                     {r.channel === 'instagram' && <option value="comment">Comments on media</option>}
                     <option value="dm">Sends a DM</option>
@@ -251,7 +267,20 @@ function Editor({
               </details>
             </section>
             <section className="step">
-              <h3>Send a private reply</h3>
+              {comment && typeof ws.followUnlock === 'boolean' && (
+                <GateSettings
+                  value={gate}
+                  change={(follow_gate) => patch({ follow_gate })}
+                  available={ws.followUnlock}
+                />
+              )}
+              <h3 dir="auto">
+                {gate === 'off'
+                  ? 'Send a private reply'
+                  : hebrew
+                    ? 'הודעה אחרי אימות המעקב'
+                    : 'Message after verification'}
+              </h3>
               <label>
                 <span className="srOnly">Private reply</span>
                 <textarea
@@ -273,7 +302,7 @@ function Editor({
                 <CirclePlay size={19} />
                 <h3>Live preview</h3>
               </div>
-              <div className="panel simulator">
+              <div className={gate === 'off' ? 'panel simulator' : 'panel simulator gated'}>
                 <header>
                   <Icon channel={r.channel} />
                   <div className="grow">
@@ -292,8 +321,10 @@ function Editor({
                   <div className="bubble" dir="auto">
                     {sample || 'Add a keyword to try a message'}
                   </div>
-                  <small className="right">Private reply</small>
-                  {hit ? (
+                  {gate === 'off' && <small className="right">Private reply</small>}
+                  {hit && gate !== 'off' ? (
+                    <GatePreview key={gate} language={gate} reward={r.reply} />
+                  ) : hit ? (
                     <div className="bubble sent" dir="auto">
                       {r.reply || 'Write your private reply'}
                     </div>
@@ -324,9 +355,13 @@ function Editor({
                 </small>
               </label>
               <p className="note">
-                {comment
-                  ? 'One private reply per person and post. Further DMs require a response.'
-                  : 'Only eligible inbound messages can trigger a reply. Handled or opted-out contacts stay paused.'}
+                {gate !== 'off'
+                  ? hebrew
+                    ? 'התצוגה משתמשת בנתוני דמה בלבד.'
+                    : 'This preview uses simulated follow data.'
+                  : comment
+                    ? 'One private reply per person and post. Further DMs require a response.'
+                    : 'Only eligible inbound messages can trigger a reply. Handled or opted-out contacts stay paused.'}
               </p>
             </div>
           </aside>
@@ -484,6 +519,7 @@ export default function Rules({
                       ? 'One post or Reel'
                       : 'All posts and Reels'}{' '}
                   · Priority {r.priority}
+                  {r.follow_gate && r.follow_gate !== 'off' && ' · ' + gateTitle}
                 </small>
               </button>
               <div className="tags">
@@ -495,7 +531,13 @@ export default function Rules({
               </div>
               <small>{r.accepted} accepted</small>
               <span className={'ruleState' + (r.enabled ? ' on' : '')}>
-                {r.enabled ? 'Live' : 'Off'}
+                {r.enabled
+                  ? 'Live'
+                  : r.follow_gate && r.follow_gate !== 'off' && !ws.followUnlock
+                    ? hebrew
+                      ? 'טיוטה'
+                      : 'Draft only'
+                    : 'Off'}
               </span>
               <button className="icon" aria-label="Edit" onClick={() => set(r)}>
                 <Pencil size={16} />
@@ -503,6 +545,7 @@ export default function Rules({
               <button
                 role="switch"
                 aria-label={'Enable ' + r.name}
+                disabled={!r.enabled && !!r.follow_gate && r.follow_gate !== 'off' && !ws.followUnlock}
                 aria-checked={!!r.enabled}
                 className="switch"
                 onClick={() => {

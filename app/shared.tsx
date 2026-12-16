@@ -41,6 +41,7 @@ export type Item = {
   review_note: string | null
 }
 export type Workspace = {
+  followUnlock?: boolean
   email: string
   rules: (Rule & { accepted: number })[]
   connections: Link[]

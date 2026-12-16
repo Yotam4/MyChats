@@ -1,6 +1,9 @@
 export const channels = ['instagram', 'facebook', 'tiktok'] as const
 export type Channel = (typeof channels)[number]
+export type GateLanguage = 'he' | 'en'
+export type QuickReply = { content_type: 'text'; title: string; payload: string }
 export type Rule = {
+  follow_gate?: 'off' | GateLanguage
   id?: string
   revision?: string
   channel: Channel
@@ -25,6 +28,8 @@ export type Inbound = {
   media: string
   body: string
   time: number
+  // null means a malformed button, which must never count as typed consent.
+  quickReply?: string | null
 }
 export const day = 86400000
 export function normalize(text: string) {
@@ -94,6 +99,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
     body: unknown,
     time: number,
     media = '',
+    quickReply?: string | null,
   ) {
     if (
       !account ||
@@ -116,6 +122,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
       time,
       media,
       kind: media ? 'comment' : 'dm',
+      ...(quickReply === undefined ? {} : { quickReply }),
     })
   }
   for (const p of many(data)) {
@@ -141,6 +148,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
         const m = msg.message
         if (
           !m ||
+          (channel === 'instagram' && msg.postback != null) ||
           m.is_echo ||
           m.is_deleted ||
           m.is_self ||
@@ -149,7 +157,13 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
         )
           continue
         const person = id(msg.sender?.id)
-        add(account, person, person, '', id(m.mid), m.text, ms(msg.timestamp))
+        const quickReply =
+          channel === 'instagram' && Object.hasOwn(m, 'quick_reply')
+            ? typeof m.quick_reply?.payload === 'string' && m.quick_reply.payload.length <= 256
+              ? m.quick_reply.payload
+              : null
+            : undefined
+        add(account, person, person, '', id(m.mid), m.text, ms(msg.timestamp), '', quickReply)
       }
       if (channel !== 'instagram') continue
       for (const change of many(e.changes ?? (e.field ? e : []))) {
@@ -212,6 +226,7 @@ export function payload(
   recipient: string,
   comment: string | null,
   body: string,
+  quickReply?: QuickReply,
 ) {
   if (channel === 'tiktok') {
     if (comment) throw Error('Unsupported recipient')
@@ -225,7 +240,10 @@ export function payload(
   }
   return {
     recipient: comment ? { comment_id: comment } : { id: recipient },
-    message: { text: body },
+    message: {
+      text: body,
+      ...(channel === 'instagram' && quickReply ? { quick_replies: [quickReply] } : {}),
+    },
     ...(channel === 'facebook' ? { messaging_type: 'RESPONSE' } : {}),
   }
 }

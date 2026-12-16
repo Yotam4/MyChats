@@ -1,4 +1,6 @@
 import postgres from 'postgres'
+import { gateResponse, promptFor } from './unlock.ts'
+import type { QuickReply, GateLanguage } from './engine.ts'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
 import {
   AccessRevoked,
@@ -53,11 +55,42 @@ export async function renewToken(channel: Channel) {
     await tx`update mychats.channels set token_secret=${ref},expires=${grant.expires},issue=null where channel=${channel}`
   })
 }
+// The existing thread upsert serializes inbound events for the same sender.
+// A unique parent index also prevents two distinct message IDs consuming
+// the same button or typed code.
+async function pendingPrompt(
+  tx: DB,
+  thread: string,
+  event: Inbound,
+  generation: string,
+  response: NonNullable<ReturnType<typeof gateResponse>>,
+) {
+  if (!response.code || !windowOpen('instagram', event.time)) return
+  const [prompt] = await tx`
+    select e.id,e.rule_id,e.revision,e.gate_stage,e.gate_nonce,e.gate_button,r.follow_gate
+    from mychats.events e join mychats.rules r on r.id=e.rule_id and r.revision=e.revision
+    where e.thread=${thread} and e.gate_generation=${generation} and e.status='accepted'
+      and e.gate_stage in ('open','follow','unknown') and e.gate_nonce is not null
+      and left(e.gate_nonce::text,8)=${response.code}
+      and e.finished>now()-interval '24 hours' and date_trunc('milliseconds',e.finished)<=${new Date(event.time)}
+      and r.enabled and r.channel='instagram' and r.account=${event.account} and r.follow_gate<>'off'
+      and not exists(select 1 from mychats.events c where c.gate_parent=e.id)`
+  if (!prompt) return
+  const expected = promptFor(prompt.follow_gate, prompt.gate_stage, prompt.gate_nonce)
+  if (
+    'payload' in response
+      ? !prompt.gate_button || response.payload !== expected.button.payload
+      : response.typed !== expected.typed
+  )
+    return
+  return prompt
+}
+
 export async function ingest(events: Inbound[]) {
   await sql.begin(async (tx) => {
     for (const ev of events) {
       const [link] =
-        await tx`select account from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
+        await tx`select account,generation from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
       if (!link || ev.time > Date.now() + 60000 || ev.time < Date.now() - 7 * day) continue
       const [thread] =
         await tx`insert into mychats.threads as t(channel,account,person,label,destination)
@@ -75,7 +108,12 @@ export async function ingest(events: Inbound[]) {
       await tx`update mychats.threads set last_dm=${last},destination=${late ? thread.destination : ev.destination},paused=${paused},stopped=${stopped},updated=now() where id=${thread.id}`
       const rules =
         await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
-      const match = choose(rules as unknown as Rule[], ev)
+      const response = dm && rules.some((r) => r.follow_gate !== 'off') ? gateResponse(ev) : undefined
+      const prompt =
+        response && !stopped && !paused && !cmd && !late
+          ? await pendingPrompt(tx, thread.id, ev, link.generation, response)
+          : undefined
+      const match = response ? undefined : choose(rules as unknown as Rule[], ev)
       let reason = stopped
         ? 'Opted out'
         : paused
@@ -86,18 +124,50 @@ export async function ingest(events: Inbound[]) {
               ? 'Older message'
               : Date.now() - ev.time > 3600000
                 ? 'Delayed event'
-                : !ev.body
-                  ? 'Non-text message'
-                  : !match
-                    ? 'No matching rule'
-                    : null
+                : response
+                  ? prompt
+                    ? null
+                    : 'No eligible follow request'
+                  : !ev.body
+                    ? 'Non-text message'
+                    : !match
+                      ? 'No matching rule'
+                      : null
       if (!reason && !dm) {
         const [already] =
           await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
       }
-      await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,reason)
-    values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${reason ? null : match.reply},${reason ? 'skipped' : 'queued'},${reason})`
+      const language = match?.follow_gate ?? 'off'
+      let nonce: string | null = null
+      let reply: string | null = null
+      if (match && !reason && language !== 'off') {
+        const [existing] = await tx`select 1 from mychats.events where thread=${thread.id}
+          and rule_id=${match.id!} and revision=${match.revision!} and gate_stage in ('open','unlock')`
+        if (existing) reason = 'Follow request already started'
+        else {
+          nonce = crypto.randomUUID()
+          reply = promptFor(language, 'open', nonce).text
+        }
+      } else if (!reason && match) reply = match.reply
+      const stage = reason ? null : prompt ? 'check' : nonce ? 'open' : null
+      await tx`insert into mychats.events ${tx({
+        thread: thread.id,
+        external: ev.external,
+        kind: ev.kind,
+        media: ev.media,
+        body: ev.body,
+        occurred: new Date(ev.time),
+        rule_id: prompt?.rule_id ?? match?.id ?? null,
+        revision: prompt?.revision ?? match?.revision ?? null,
+        reply,
+        status: reason ? 'skipped' : 'queued',
+        reason,
+        gate_stage: stage,
+        gate_generation: stage ? link.generation : null,
+        gate_nonce: nonce,
+        gate_parent: !reason && prompt ? prompt.id : null,
+      })}`
     }
   })
 }
@@ -145,15 +215,20 @@ export async function manual(threadId: string, reply: string, requestId: string)
     await tx`insert into mychats.events(thread,external,kind,body,occurred,reply,status) values(${thread.id},${requestId},'manual','',now(),${reply},'queued') on conflict do nothing`
   })
 }
-async function claim() {
+// Reserve the inbound event before doing a profile GET. After the GET, lock
+// and check the exact reservation again before materializing any reward.
+async function claim(check?: { id: string; ref: string; follows: boolean | null }) {
   return await sql.begin(async (tx) => {
-    const [event] =
-      await tx`select * from mychats.events where status='queued' order by created,id for update skip locked limit 1`
+    const [event] = check
+      ? await tx`select * from mychats.events where id=${check.id} and gate_stage='check' and status='sending' for update`
+      : await tx`select * from mychats.events where status='queued' order by created,id for update skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
     const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
     const automatic = event.kind !== 'manual'
     const comment = event.kind === 'comment'
+    let language: GateLanguage | undefined
+    let reward: string | undefined
     let reason: string | null = null
     if (
       !link.token_secret ||
@@ -170,8 +245,33 @@ async function claim() {
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select id from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled for share`
+        await tx`select follow_gate,reply from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
       if (!live) reason = 'Rule paused or edited'
+      else if (event.gate_stage || live.follow_gate !== 'off') {
+        if (
+          thread.channel !== 'instagram' ||
+          thread.person !== thread.destination ||
+          !/^[1-9]\d{0,39}$/.test(thread.person) ||
+          link.instagram_login !== 'unified' ||
+          link.account !== Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT') ||
+          link.label !== '@' + instagramHandle ||
+          !link.verified_at ||
+          !link.expires ||
+          link.generation !== event.gate_generation ||
+          live.follow_gate === 'off' ||
+          (check && link.token_secret !== check.ref) ||
+          (comment
+            ? event.gate_stage !== 'open' || !event.gate_nonce
+            : event.gate_stage !== 'check' ||
+              !event.gate_parent ||
+              !windowOpen('instagram', +event.occurred))
+        )
+          reason = 'Follow check unavailable'
+        else {
+          language = live.follow_gate
+          if (check?.follows === true) reward = live.reply
+        }
+      }
     }
     if (!reason && thread.channel === 'tiktok') {
       const [quota] =
@@ -183,15 +283,46 @@ async function claim() {
       return false
     }
     const token = await readSecret<Tokens>(tx, link.token_secret)
-    await tx`update mychats.events set status='sending',claimed=now() where id=${event.id}`
-    return { event, thread, token, ref: link.token_secret }
+    let quickReply: QuickReply | undefined
+    if (language) {
+      if (token.unified?.account !== thread.account || !token.access) {
+        await tx`update mychats.events set status='skipped',reason='Follow check unavailable' where id=${event.id}`
+        return false
+      }
+      if (check) {
+        if (check.follows === true) {
+          event.gate_stage = 'unlock'
+          event.reply = reward
+        } else {
+          event.gate_stage = check.follows === false ? 'follow' : 'unknown'
+          event.gate_nonce = crypto.randomUUID()
+          const prompt = promptFor(language, event.gate_stage, event.gate_nonce)
+          event.reply = prompt.text
+          quickReply = prompt.button
+        }
+        await tx`update mychats.events set gate_stage=${event.gate_stage},gate_nonce=${event.gate_nonce},gate_button=${!!quickReply},
+          reply=${event.reply} where id=${event.id}`
+      } else if (comment && Deno.env.get('MYCHATS_FOLLOW_OPENING_BUTTON') === 'true') {
+        quickReply = promptFor(language, 'open', event.gate_nonce).button
+      }
+    }
+    if (!check)
+      await tx`update mychats.events set status='sending',claimed=now(),gate_button=${!!quickReply} where id=${event.id}`
+    return { event, thread, token, ref: link.token_secret, quickReply }
   })
 }
 export async function drain() {
   for (let i = 0; i < 20; i++) {
-    const task = await claim()
+    let task = await claim()
     if (task === null) return
     if (!task) continue
+    if (task.event.gate_stage === 'check') {
+      const follows = await instagramFollows(task.thread.account, task.token, task.thread.person).catch(
+        () => null,
+      )
+      task = await claim({ id: task.event.id, ref: task.ref, follows })
+      if (!task) continue
+    }
     const { event, thread, token } = task
     try {
       const receipt = await send(
@@ -201,6 +332,7 @@ export async function drain() {
         thread.destination,
         event.kind === 'comment' ? event.external : null,
         event.reply,
+        task.quickReply,
       )
       await sql`update mychats.events set status='accepted',provider_id=${receipt},finished=now() where id=${event.id}`
     } catch (e) {
