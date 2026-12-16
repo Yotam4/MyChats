@@ -479,7 +479,7 @@ export async function renew(channel: Channel, c: Config, token: Tokens) {
   )
   return tokenInfo(result.access_token, result.expires_in)
 }
-function imageUrl(value?: string) {
+export function imageUrl(value?: string) {
   if (!value) return
   try {
     const url = new URL(value)

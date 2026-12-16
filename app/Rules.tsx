@@ -8,6 +8,7 @@ import {
   Workflow,
   ArrowRight,
   SlidersHorizontal,
+  Copy,
   Pencil,
 } from 'lucide-react'
 import {
@@ -45,14 +46,17 @@ const split = (s: string) =>
     .split(/[,،\n]/)
     .map((x) => x.trim())
     .filter(Boolean)
-type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
+import { PostPicker, Library, PostHeading, usePost, Conflicts, expirePosts } from './Posts'
+import type { Place, Visit } from './navigation'
 function Editor({
   initial,
+  duplicating,
   ws,
   close,
   run,
 }: {
   initial: Rule
+  duplicating: boolean
   ws: Workspace
   close: () => void
   run: Task
@@ -61,29 +65,10 @@ function Editor({
   const [keys, setKeys] = useState(initial.keywords.join(', '))
   const [exclude, setExclude] = useState(initial.exclusions.join(', '))
   const [test, setTest] = useState('')
-  const [items, setItems] = useState<Media[]>([])
-  const [problem, warn] = useState('')
   const account = ws.connections.find((c) => c.channel === r.channel)
   const ready = usable(account)
-  const selected = items.find((i) => i.id === r.media)
   const comment = r.trigger === 'comment'
   const gate = comment && r.channel === 'instagram' ? (r.follow_gate ?? 'off') : 'off'
-  useEffect(() => {
-    if (!comment || !ready) return
-    let current = true
-    warn('')
-    setItems([])
-    api<{ items: Media[] }>('media')
-      .then((v) => {
-        if (current) setItems(v.items)
-      })
-      .catch((e) => {
-        if (current) warn(e.message)
-      })
-    return () => {
-      current = false
-    }
-  }, [comment, ready, account?.account])
   function patch(d: Partial<Rule>) {
     set({
       ...r,
@@ -92,6 +77,12 @@ function Editor({
     })
   }
   const rule = { ...r, follow_gate: gate, keywords: split(keys), exclusions: split(exclude) }
+  const duplicateBlocked =
+    duplicating &&
+    (!rule.media ||
+      rule.media === initial.media ||
+      rule.trigger !== 'comment' ||
+      rule.channel !== 'instagram')
   const issue = finalIssue(rule, hebrew)
   const bytes = new TextEncoder().encode(finalText(rule)).length
   const sample = test || rule.keywords[0] || ''
@@ -102,6 +93,7 @@ function Editor({
         if (!rule.keywords.length || ![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
           throw Error('Enter at least one valid keyword. Separate phrases with commas.')
         await api('save', { rule })
+        expirePosts()
         close()
       },
       gateLocked(rule, ws)
@@ -112,7 +104,19 @@ function Editor({
     )
   }
   return (
-    <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={close} wide>
+    <Dialog
+      title={
+        duplicating
+          ? hebrew
+            ? 'שכפול לפוסט אחר'
+            : 'Duplicate to another post'
+          : r.id
+            ? 'Edit automation'
+            : 'New automation'
+      }
+      onClose={close}
+      wide
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -121,6 +125,11 @@ function Editor({
       >
         <div className="builder">
           <div className="stack">
+            {duplicateBlocked && (
+              <small role="status" dir="auto">
+                {hebrew ? 'בחרו פוסט אחר לעותק.' : 'Select a different post for this copy.'}
+              </small>
+            )}
             <label>
               Automation name
               <input
@@ -175,58 +184,12 @@ function Editor({
                 </label>
               </div>
               {comment && (
-                <label>
-                  Post or Reel
-                  <select
-                    aria-label="Post or Reel"
-                    value={r.media}
-                    onChange={(e) => patch({ media: e.target.value })}
-                  >
-                    <option value="">All eligible posts and Reels</option>
-                    {r.media && !items.some((i) => i.id === r.media) && (
-                      <option value={r.media}>{r.media}</option>
-                    )}
-                    {items.map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.date?.slice(0, 10)} · {i.caption || i.id}
-                      </option>
-                    ))}
-                  </select>
-                  <small>
-                    {problem ||
-                      (!ready
-                        ? 'Connect Instagram to pick a specific post.'
-                        : r.media
-                          ? 'Only comments on the selected post will match.'
-                          : 'This includes future posts. Select a post to limit the audience.')}
-                  </small>
-                </label>
-              )}
-              {comment && ready && items.some((i) => i.thumbnail) && (
-                <div className="mediaStrip">
-                  {items
-                    .filter((i) => i.thumbnail)
-                    .slice(0, 8)
-                    .map((i) => (
-                      <button
-                        type="button"
-                        key={i.id}
-                        aria-pressed={r.media === i.id}
-                        aria-label={'Choose ' + (i.caption || i.id)}
-                        onClick={() => patch({ media: i.id })}
-                      >
-                        <img
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          src={i.thumbnail}
-                          onError={(e) => {
-                            e.currentTarget.parentElement!.hidden = true
-                          }}
-                          alt=""
-                        />
-                      </button>
-                    ))}
-                </div>
+                <PostPicker
+                  key={account?.scope}
+                  connection={ready ? account : undefined}
+                  selected={r.media}
+                  change={(media) => patch({ media })}
+                />
               )}
             </section>
             <section className="step">
@@ -241,6 +204,7 @@ function Editor({
                   placeholder="Separate words or phrases with commas"
                 />
               </label>
+              {comment && <Conflicts rule={rule} />}
               <details open={!!r.exclusions.length || r.mode !== 'phrase' || r.priority !== 50}>
                 <summary>
                   <SlidersHorizontal size={15} />
@@ -333,7 +297,7 @@ function Editor({
                     <small>
                       {comment
                         ? r.media
-                          ? selected?.caption || 'Post ' + r.media
+                          ? 'Post ' + r.media
                           : 'All posts and Reels'
                         : 'Direct messages'}
                     </small>
@@ -398,6 +362,7 @@ function Editor({
                 if (confirm('Delete this rule?'))
                   void run(async () => {
                     await api('delete', r)
+                    expirePosts()
                     close()
                   }, 'Rule deleted.')
               }}
@@ -412,7 +377,7 @@ function Editor({
                 ? 'Saving pauses this rule.'
                 : 'Saved rules start off.'}
           </span>
-          <button className="primary" disabled={bytes > 1000 || !!issue}>
+          <button className="primary" disabled={bytes > 1000 || !!issue || duplicateBlocked}>
             Save rule
           </button>
         </footer>
@@ -428,17 +393,65 @@ export default function Rules({
   run,
   setup,
   starter,
+  place,
+  visit,
 }: {
   ws: Workspace
   run: Task
   setup: (c: Channel) => void
   starter?: Channel
+  place: Place
+  visit: Visit
 }) {
   const [edit, set] = useState<Rule | null>(starter ? draft(starter) : null)
+  const ig = ws.connections.find((c) => c.channel === 'instagram')
+  const scope = usable(ig) ? ig?.scope : undefined
+  const postId = place.kind === 'post' ? place.id : undefined
+  const { item: post, error: postError } = usePost(postId, true, scope)
+  const ruleId = place.kind === 'automation' ? place.id : undefined
+  const [missing, warn] = useState('')
+  const [duplicating, copy] = useState(false)
+  useEffect(() => {
+    warn('')
+    if (!ruleId) {
+      if (!starter) set(null)
+      return
+    }
+    const c = new AbortController()
+    set(null)
+    api<Rule>('rule', { id: ruleId }, c.signal)
+      .then((r) => {
+        if (!c.signal.aborted) set(r)
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) warn(e.message)
+      })
+    return () => c.abort()
+  }, [ruleId, scope])
+  const duplicate = async (id: string) => {
+    try {
+      const r = await api<Rule>('rule', { id })
+      copy(true)
+      set({
+        ...r,
+        id: undefined,
+        revision: undefined,
+        enabled: false,
+        name: r.name.slice(0, 65) + (hebrew ? ' · עותק' : ' · Copy'),
+      })
+    } catch (e) {
+      warn(e instanceof Error ? e.message : 'Unavailable')
+    }
+  }
   const [search, find] = useState('')
   const [filter, select] = useState('')
   const list = ws.rules.filter(
     (r) =>
+      (!postId ||
+        (!!post &&
+          r.channel === 'instagram' &&
+          r.trigger === 'comment' &&
+          (!r.media || r.media === post.id))) &&
       (!filter || r.channel === filter) &&
       [r.name, ...r.keywords].join(' ').toLowerCase().includes(search.toLowerCase()),
   )
@@ -458,8 +471,61 @@ export default function Rules({
     ['tiktok', 'dm', 'Reply to TikTok DMs', 'Answer questions sent to your Business account.'],
     ['facebook', 'dm', 'Reply on Messenger', 'Respond to incoming messages on your Facebook Page.'],
   ]
+  const library = place.kind === 'posts'
+  const browse = (
+    <div className="line wrap">
+      <button
+        aria-pressed={!library && !postId}
+        onClick={() => {
+          find('')
+          select('')
+          visit({ kind: 'list' })
+        }}
+      >
+        {hebrew ? 'כל האוטומציות' : 'All automations'}
+      </button>
+      <button
+        aria-pressed={library || !!postId}
+        onClick={() => {
+          find('')
+          select('')
+          visit({ kind: 'posts' })
+        }}
+      >
+        {hebrew ? 'פוסטים ורילים' : 'Browse posts'}
+      </button>
+    </div>
+  )
+  if (library || postId) {
+    if (!scope)
+      return (
+        <div className="stack">
+          {browse}
+          <button onClick={() => setup('instagram')}>
+            {hebrew ? 'חיבור אינסטגרם' : 'Connect Instagram'}
+          </button>
+        </div>
+      )
+    if (library)
+      return (
+        <div className="stack">
+          {browse}
+          <Library key={scope} scope={scope} visit={visit} />
+        </div>
+      )
+    if (postError || !post)
+      return (
+        <div className="stack">
+          {browse}
+          {postError ?? <p role="status">Loading…</p>}
+        </div>
+      )
+  }
   return (
     <div className="stack">
+      {browse}
+      {missing && <p role="alert">{missing}</p>}
+      {postId && post && <PostHeading post={post} />}
       {!connected.length && (
         <div className="callout">
           <div>
@@ -471,7 +537,7 @@ export default function Rules({
           </button>
         </div>
       )}
-      {!ws.rules.length && (
+      {!postId && !ws.rules.length && (
         <>
           <h2>Start with a trigger</h2>
           <div className="templates">
@@ -493,7 +559,7 @@ export default function Rules({
         </>
       )}
       <div className="line toolbar">
-        <h2>My automations</h2>
+        <h2>{postId ? (hebrew ? 'כללים לפוסט' : 'Rules for this post') : 'My automations'}</h2>
         <div className="search">
           <Search size={17} />
           <input
@@ -512,7 +578,10 @@ export default function Rules({
             </option>
           ))}
         </select>
-        <button className={connected.length ? 'primary' : ''} onClick={() => set(draft(defaultChannel))}>
+        <button
+          className={connected.length ? 'primary' : ''}
+          onClick={() => set(postId && post ? { ...fresh, media: post.id } : draft(defaultChannel))}
+        >
           <Plus size={18} />
           New automation
         </button>
@@ -533,7 +602,7 @@ export default function Rules({
           list.map((r) => (
             <div key={r.id} className="ruleRow">
               <Icon channel={r.channel} />
-              <button className="textButton" onClick={() => set(r)}>
+              <button className="textButton" onClick={() => visit({ kind: 'automation', id: r.id! })}>
                 <b dir="auto">{r.name}</b>
                 <small>
                   {r.trigger === 'dm'
@@ -556,7 +625,20 @@ export default function Rules({
               <span className={'ruleState' + (r.enabled ? ' on' : '')}>
                 {r.enabled ? 'Live' : gateLocked(r, ws) ? (hebrew ? 'טיוטה' : 'Draft only') : 'Off'}
               </span>
-              <button className="icon" aria-label="Edit" onClick={() => set(r)}>
+              {r.channel === 'instagram' && r.trigger === 'comment' && (
+                <button
+                  aria-label={hebrew ? 'שכפול לפוסט אחר' : 'Duplicate to another post'}
+                  className="icon"
+                  onClick={() => void duplicate(r.id!)}
+                >
+                  <Copy size={16} />
+                </button>
+              )}
+              <button
+                className="icon"
+                aria-label="Edit"
+                onClick={() => visit({ kind: 'automation', id: r.id! })}
+              >
                 <Pencil size={16} />
               </button>
               <button
@@ -584,6 +666,7 @@ export default function Rules({
                   void run(
                     async () => {
                       await api('toggle', { id: r.id, revision: r.revision, enabled: !r.enabled })
+                      expirePosts()
                     },
                     r.enabled ? 'Automation paused.' : 'Automation enabled.',
                   )
@@ -595,7 +678,20 @@ export default function Rules({
           ))
         )}
       </section>
-      {edit && <Editor initial={edit} run={run} close={() => set(null)} ws={ws} />}
+      {edit && (
+        <Editor
+          key={edit.id}
+          duplicating={duplicating}
+          initial={edit}
+          run={run}
+          close={() => {
+            set(null)
+            copy(false)
+            if (ruleId) visit({ kind: 'list' }, true)
+          }}
+          ws={ws}
+        />
+      )}
     </div>
   )
 }

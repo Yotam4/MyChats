@@ -32,6 +32,8 @@ import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
+import { readRoute, path, list, type Place } from './navigation'
+const initialRoute = readRoute()
 const pages = {
   Automations: [Workflow, 'Manage how your accounts respond to comments and messages.'],
   Inbox: [Tray, 'Review conversations and take over from an automation.'],
@@ -60,7 +62,7 @@ const resetReturn =
     ? params.get('code')
     : null
 const invalidReset = isReset && !!(location.hash || location.search) && !resetReturn
-if (location.search || location.hash) history.replaceState({}, '', location.pathname)
+if (!initialRoute && (location.search || location.hash)) history.replaceState({}, '', location.pathname)
 function LoginForm({ run }: { run: Task }) {
   const [newUser, set] = useState(false),
     [show, reveal] = useState(false)
@@ -253,16 +255,25 @@ function App() {
     setLoginIssue(issue)
   }
   const [page, setPage] = useState<Page>(
-    params.has('state') || loginIssue
-      ? 'Channels'
-      : sessionStorage.getItem('session') && sessionStorage.getItem('history-view')
-        ? 'Recovery'
-        : 'Automations',
+    initialRoute?.page ??
+      (params.has('state') || loginIssue
+        ? 'Channels'
+        : sessionStorage.getItem('session') && sessionStorage.getItem('history-view')
+          ? 'Recovery'
+          : 'Automations'),
   )
+  const [place, setPlace] = useState<Place>(initialRoute?.place ?? list)
+  function visit(next: Place, replace = false, p = activePage.current) {
+    const url = path(p, next)
+    if (url !== location.pathname + location.search)
+      history[replace ? 'replaceState' : 'pushState']({}, '', url)
+    setPlace(next)
+  }
   const activePage = useRef(page)
   const requestID = useRef(0)
   const summary = (p: Page) => p === 'Channels' || p === 'Automations'
   function go(p: Page) {
+    visit(list, false, p)
     activePage.current = p
     setPage(p)
   }
@@ -323,6 +334,18 @@ function App() {
       rememberIssue()
       set(undefined)
     }
+    function back() {
+      const r = readRoute() ?? { page: 'Automations' as Page, place: list }
+      focusThread('')
+      start(undefined)
+      setPlace(r.place)
+      setPage(r.page)
+      if (activePage.current !== r.page) {
+        activePage.current = r.page
+        void refresh().catch((e) => say(e.message))
+      }
+    }
+    window.addEventListener('popstate', back)
     window.addEventListener('expired', reset)
     void run(async () => {
       if (params.has('state') || (!confirmation && params.has('error'))) {
@@ -354,6 +377,7 @@ function App() {
       if (!document.hidden && !running.current) void refresh().catch((e) => say(e.message))
     }, 20000)
     return () => {
+      window.removeEventListener('popstate', back)
       window.removeEventListener('expired', reset)
       clearInterval(id)
     }
@@ -436,6 +460,8 @@ function App() {
               />
             ) : page === 'Automations' ? (
               <Rules
+                place={place}
+                visit={visit}
                 ws={ws}
                 run={run}
                 starter={starter}

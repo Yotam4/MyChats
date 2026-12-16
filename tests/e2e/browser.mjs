@@ -116,6 +116,15 @@ export async function browserApp(t, { android = false } = {}) {
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })
       }
+      if (seen.catalogue && init.method === 'GET' && searchParams.get('fields')?.includes('media_type'))
+        return seen.catalogue(new URL(url))
+      if (pathname.endsWith('/25') && searchParams.get('fields')?.includes('media_type'))
+        return json({
+          id: '25',
+          owner: { id: '11' },
+          caption: 'Hidden spring',
+          media_product_type: 'REELS',
+        })
       if (pathname.endsWith('/11/media'))
         return json({
           data: [
@@ -210,6 +219,8 @@ export async function browserApp(t, { android = false } = {}) {
         )
         // PGlite runs all sockets in one PostgreSQL session. Finish the worker before another request.
         await Promise.all(pending.splice(0))
+        if (r.status >= 500)
+          seen.errors.push('Unexpected backend failure ' + url.pathname.split('/').at(-1))
         return await route.fulfill({
           status: r.status,
           headers: Object.fromEntries(r.headers),

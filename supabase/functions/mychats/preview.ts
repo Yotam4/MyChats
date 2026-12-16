@@ -1,5 +1,6 @@
 import type { Comment, Evidence, Page, PageRequest } from './history.ts'
 import { z } from 'zod'
+import { readPosts, MediaError } from './catalogue.ts'
 import { parseJson } from './engine.ts'
 import { graphFor, media, Problem, AccessRevoked, type Tokens } from './providers.ts'
 import { readSecret, sql } from './store.ts'
@@ -44,6 +45,8 @@ export async function preview(body: unknown): Promise<Page> {
     return await readPage(body)
   } catch (error) {
     if (error instanceof Error && error.name === 'TimeoutError') return { issue: 'timeout' }
+    if (error instanceof MediaError)
+      return { issue: error.issue === 'missing' ? 'ownership' : error.issue }
     if (error instanceof AccessRevoked) return { issue: 'permission' }
     if (error instanceof TypeError || error instanceof SyntaxError) return { issue: 'unavailable' }
     throw error
@@ -82,9 +85,14 @@ async function readPage(body: unknown): Promise<Page> {
   if (!step) {
     const posts = await media(account, token, true)
     const selected = posts.find((item: { id: string }) => item.id === post)
-    if (!selected) throw new Problem('Choose a recent post from this account.')
+    if (!selected) {
+      const [known] =
+        await sql`select 1 from mychats.post_refs where account=${account} and media=${post}`
+      if (!known) throw new Problem('Choose an owned post in MyChats first.')
+      await readPosts(account, token, post)
+    }
     // Visibility on a collaborator's profile does not establish media ownership.
-    if (!selected.owned) return { issue: 'ownership' }
+    if (selected && !selected.owned) return { issue: 'ownership' }
   }
   const root = step?.root ?? ''
   const fields = root

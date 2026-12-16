@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { catalogue, conflicts, ownedPost, MediaError } from './catalogue.ts'
 import { finalIssue } from './unlock.ts'
 import { preview } from './preview.ts'
 import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
@@ -229,7 +230,7 @@ async function workspace(email: string, summary: boolean) {
     select
       (select json_agg(c order by c.channel) from (
         select channel,app_secret is not null as configured,token_secret is not null as connected,
-          label,account,expires,verified_at,received_at,issue,instagram_login,signed_at from mychats.channels
+          label,account,md5(generation::text) as scope,expires,verified_at,received_at,issue,instagram_login,signed_at from mychats.channels
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.*, (select count(*)::int from mychats.events e
@@ -308,6 +309,27 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return { access: data.access_token }
   }
   const user = await operator(req.headers.get('authorization'))
+  if (action === 'rule') {
+    const [rule] =
+      await sql`select r.* from mychats.rules r join mychats.channels c on c.channel=r.channel where r.id=${uuid.parse(b.id)} and (r.account is null or r.account=c.account)`
+    if (!rule) throw new Problem('Automation unavailable for this connection.', 404)
+    return rule
+  }
+  if (action === 'catalogue') return catalogue(b)
+  if (action === 'conflicts')
+    return conflicts(
+      ruleSchema
+        .pick({
+          channel: true,
+          trigger: true,
+          media: true,
+          id: true,
+          mode: true,
+          keywords: true,
+          exclusions: true,
+        })
+        .parse(b),
+    )
   if (action === 'preview') return preview(b)
   if (action === 'workspace') return workspace(user.email, b.summary === true)
   if (action === 'instagram-follow') {
@@ -360,9 +382,27 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     })
   } else if (action === 'toggle') {
     const active = z.boolean().parse(b.enabled)
+    let generation: string | null = null
+    if (active) {
+      const [draft] =
+        await sql`select media from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and channel='instagram' and trigger='comment' and media<>''`
+      if (draft) {
+        try {
+          generation = (await ownedPost(draft.media)).generation
+        } catch (e) {
+          throw new Problem(
+            e instanceof MediaError && e.issue === 'limited'
+              ? 'Instagram limited requests. Wait before enabling.'
+              : 'Unable to verify ownership. Check Instagram access and whether the post is still available.',
+            422,
+          )
+        }
+      }
+    }
     const result =
       await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
    from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
+   and (${generation}::uuid is null or c.generation=${generation})
    and (not ${active}::boolean or r.unlock_title is null or ${Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') === 'true'}::boolean)
    and (not ${active}::boolean or r.follow_gate='off' or
      (c.account=${Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT') ?? ''} and c.label=${'@' + instagramHandle}

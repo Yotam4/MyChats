@@ -6,6 +6,7 @@ export const endpoint = 'https://dvjqnqmxkwhqnqtoihkd.supabase.co/functions/v1/m
 export const names = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }
 export type Link = {
   channel: Channel
+  scope?: string
   label: string
   account: string
   configured: boolean
@@ -74,7 +75,11 @@ export class ApiError extends Error {
     super(message)
   }
 }
-export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
+export async function api<T = unknown>(
+  action: string,
+  body: unknown = {},
+  signal?: AbortSignal,
+): Promise<T> {
   const token =
     action === 'password-request' || action === 'password-reset'
       ? null
@@ -86,7 +91,9 @@ export async function api<T = unknown>(action: string, body: unknown = {}): Prom
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(action === 'callback' ? 40000 : 25000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(25000)])
+      : AbortSignal.timeout(action === 'callback' ? 40000 : 25000),
   })
   const data = await r.json()
   if (!r.ok) {

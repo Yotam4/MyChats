@@ -16,7 +16,7 @@ import {
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
   prepare: false,
-  max: 3,
+  max: Deno.env.get('MYCHATS_DB_POOL_SIZE') === '1' ? 1 : 3,
   idle_timeout: 10,
   connect_timeout: 7,
   onnotice: () => {},

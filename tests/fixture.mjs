@@ -61,6 +61,8 @@ export async function start(t) {
   let handler
   const pending = []
   const env = {
+    // PGlite exposes one PostgreSQL session, even over multiple sockets.
+    MYCHATS_DB_POOL_SIZE: '1',
     SUPABASE_DB_URL: 'postgres://postgres@' + conn + '/postgres',
     SUPABASE_URL: 'https://test.invalid',
     SUPABASE_ANON_KEY: 'fixture',

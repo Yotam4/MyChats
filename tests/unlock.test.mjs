@@ -71,6 +71,8 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
         reads++
         return lookup()
       }
+      if (init.method === 'GET' && url.includes('fields=id%2Ccaption'))
+        return Response.json({ id: new URL(url).pathname.split('/').pop(), owner: { id: account } })
       if (url === 'https://graph.facebook.com/v27.0/11/messages' && init.method === 'POST') {
         sent.push(JSON.parse(init.body))
         if (failSend === 'reject') return Response.json({ error: { code: 100 } }, { status: 400 })

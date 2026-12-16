@@ -45,6 +45,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
       subscriptions++
       return Response.json({ success: true })
     }
+    if (url.includes('/25?fields=id%2Ccaption')) return Response.json({ id: '25', owner: { id: '11' } })
     if (revoked && url.includes('/11/media?'))
       return Response.json({ error: { code: 190 } }, { status: 400 })
     if (url.includes('/11/media?')) return Response.json({ data: [{ id: '25' }] })
