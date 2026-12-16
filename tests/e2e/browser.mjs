@@ -19,12 +19,12 @@ export async function browserApp(t) {
   await db.exec(readFileSync('supabase/migrations/20261214084503_first_operator.sql', 'utf8'))
   await sql`insert into mychats.operators(email) values(${email})`
   const browser = await chromium.launch({
+    chromiumSandbox: process.env.CHROMIUM_SANDBOX === '1',
     executablePath:
       process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
   })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' })
-  page.setDefaultTimeout(5500)
   const seen = { sends: [], registered: [], errors: [], emails: [], exchanges: [], consents: [] }
+  const profile = { reads: 0, reply: () => Response.json({}) }
   const recovery = { code: randomUUID(), saves: 0, logouts: 0 }
   const recoveryBearer =
     'Bearer fake.' +
@@ -84,6 +84,18 @@ export async function browserApp(t) {
       if (url === auth + 'logout?scope=local') return json({})
     }
     if (host === 'https://graph.facebook.com' && pathname.startsWith('/v27.0/')) {
+      if (searchParams.get('fields') === 'is_user_follow_business') {
+        profile.reads++
+        if (
+          pathname !== '/v27.0/22' ||
+          searchParams.size !== 1 ||
+          init.method !== 'GET' ||
+          init.redirect !== 'error' ||
+          new Headers(init.headers).get('authorization') !== 'Bearer synthetic-system-user'
+        )
+          seen.errors.push('Unexpected profile request or grant')
+        return profile.reply()
+      }
       if (pathname.endsWith('/oauth/access_token') && searchParams.get('client_id') === '111') {
         seen.exchanges.push([searchParams.get('code'), searchParams.get('redirect_uri')])
         return json({ access_token: 'synthetic-system-user', expires_in: 5184000 })
@@ -163,12 +175,10 @@ export async function browserApp(t) {
         return json({ code: 0, data: { message: { message_id: 'receipt' } } })
       }
     }
-    seen.errors.push('Unexpected backend request ' + host + pathname)
+    seen.errors.push('Unexpected backend request ' + host)
     throw Error('No external network in tests')
   })
-  page.on('pageerror', (e) => seen.errors.push(e.message))
-  page.on('dialog', (d) => d.accept())
-  await page.route('**/*', async (route) => {
+  const intercept = async (route) => {
     const req = route.request(),
       url = new URL(req.url())
     try {
@@ -224,7 +234,20 @@ export async function browserApp(t) {
       seen.errors.push(e.message)
       await route.abort().catch(() => {})
     }
-  })
+  }
+  const newPage = async (locale = 'en-US', width = 1440) => {
+    const page = await browser.newPage({
+      locale,
+      viewport: { width, height: 960 },
+      serviceWorkers: 'block',
+    })
+    page.setDefaultTimeout(5500)
+    page.on('pageerror', (e) => seen.errors.push(e.message))
+    page.on('dialog', (d) => d.accept())
+    await page.context().route('**/*', intercept)
+    return page
+  }
+  const page = await newPage()
   const idle = () => page.getByRole('progressbar').waitFor({ state: 'hidden' })
   const settle = async () => {
     await idle()
@@ -250,5 +273,5 @@ export async function browserApp(t) {
     await browser.close()
     assert.deepEqual(seen.errors, [])
   })
-  return { ...fixture, page, seen, settle, event, recovery }
+  return { ...fixture, page, newPage, profile, seen, settle, event, recovery }
 }

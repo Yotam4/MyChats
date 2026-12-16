@@ -1188,6 +1188,18 @@ footer {
 .thread header button {
   flex-shrink: 0;
 }
+.thread header:has(.followStatus) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.followStatus {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--sub);
+}
 @media (min-width: 951px) {
   nav {
     position: sticky;

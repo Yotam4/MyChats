@@ -485,6 +485,29 @@ function imageUrl(value?: string) {
     /* Some media have no usable thumbnail. The caption and ID remain selectable. */
   }
 }
+// The node is the sender's Instagram-scoped ID from a signed inbound DM.
+// Use only our assigned Unified Login grant, never a Page or a username lookup.
+export async function instagramFollows(
+  account: string,
+  token: Tokens,
+  sender: string,
+): Promise<boolean | null> {
+  if (
+    !token.unified ||
+    token.unified.account !== account ||
+    !token.access ||
+    sender === account ||
+    !/^[1-9]\d{0,39}$/.test(sender)
+  )
+    return null
+  const profile = await call(
+    query(graphFor('instagram', token, account) + sender, { fields: 'is_user_follow_business' }),
+    { method: 'GET', headers: bearer(token.access) },
+  )
+  if (profile.id !== undefined && String(profile.id) !== sender) return null
+  const follows = profile.is_user_follow_business
+  return typeof follows === 'boolean' ? follows : null
+}
 export async function media(account: string, token: Tokens) {
   const { data } = await call(
     graphFor('instagram', token, account) +

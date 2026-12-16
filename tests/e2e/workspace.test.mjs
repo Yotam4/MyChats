@@ -322,6 +322,7 @@ test('Private workspace in Chromium', async (t) => {
   await t.test('An erased contact cannot pass a draft to another conversation', async () => {
     await click('Inbox')
     await page.locator('.contacts button').filter({ hasText: 'guest' }).click()
+    assert.equal(await page.locator('.followStatus').count(), 0)
     await page.getByPlaceholder('Write a private message').fill('Draft just for this person')
     const thread = (await (await request('workspace')).json()).threads.find(
       (x) => x.channel === 'tiktok',

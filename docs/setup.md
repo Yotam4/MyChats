@@ -78,6 +78,27 @@ MyChats rejects missing, ambiguous, paginated or switched account grants. Both l
 
 Reconnect by the earlier of the provider expiry and MyChats' 60-day limit. Automatic system-user token management would require broader access. Revocation errors flag the account for reconnection. Existing legacy Instagram Login registrations retain their original provider and refresh path until disconnected and replaced.
 
+### Check whether an Instagram contact follows @ela.maayan
+
+Open **Inbox**, select the Instagram conversation and read the badge below the contact name. The badge uses the browser language. Use **Refresh follow status** to check again. The selected conversation also checks again when the Inbox receives a new inbound DM. An ordinary refresh with no new DM does not poll Meta.
+
+| Meta result | English | Hebrew |
+| --- | --- | --- |
+| Boolean true | Follows | עוקב |
+| Boolean false | Does not follow | לא עוקב |
+| No eligible DM, missing field, denied access or error | Could not verify | לא ניתן לאמת |
+
+The operator-only `instagram-follow` action accepts a thread UUID. The server resolves the sender from that thread, checks the active Unified Login assignment, and requires a retained inbound DM from a verified webhook. A public comment, an imported comment or a private reply sent by the business cannot qualify a contact. Stopped contacts are excluded. The result stays in the open conversation. It never enables a rule, gates a link, queues a job or sends a message.
+
+**What still needs live verification**
+
+Meta's [User Profile API](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/features/user-profile) describes consent, the sender's Instagram-scoped ID and `is_user_follow_business`. Its example uses a Page token. The [Unified Login authentication guide](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication) and [migration guide](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/migration-guide) document the business integration system-user token and Graph host for messaging. They do not explicitly confirm this particular field for that token. The mock tests verify MyChats sends a bearer-authenticated GET for just this field on the sender node at `graph.facebook.com`. Live support remains unconfirmed. There is no Page token fallback.
+
+1. After review and release, sign in and confirm **Channels → Instagram** shows **@ela.maayan** connected after reload. Verify the saved account matches the intended professional account privately. Check that messaging is enabled and all reply automations are off.
+2. Use two consenting test accounts eligible for the app's access mode. Confirm in Instagram that one follows the business and the other does not. Have each send one new ordinary DM to the business. Do not reply from MyChats.
+3. Refresh **Inbox** and select each conversation. Expect **Follows** for the first and **Does not follow** for the second. Use the badge refresh button on each. A fresh public-comment-only contact must remain **Could not verify**.
+4. If either DM still shows **Could not verify**, confirm inbound receipt and Unified Login access to the field before proceeding. Record only the time and outcome. Keep identifiers, payloads, credentials and private messages out of logs. Leave link gating off.
+
 ### Facebook Page
 
 1. In Meta add Messenger and Facebook Login for the relevant Page. Register the OAuth return URL. The connecting person needs to manage the Page and have the messaging and subscription tasks.

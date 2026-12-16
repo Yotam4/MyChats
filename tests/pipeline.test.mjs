@@ -13,6 +13,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   let rejectSubscription = false
   let denyAssignment = false
   let profileReads = 0
+  let followReads = 0
+  let followResponse = () => Response.json({})
   const sends = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('https://test.invalid/auth/v1/signup')) return Response.json({})
@@ -32,6 +34,10 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     if (url.endsWith('/11?fields=id,username')) {
       profileReads++
       return Response.json({ id: profileId, username })
+    }
+    if (url.endsWith('/22?fields=is_user_follow_business')) {
+      followReads++
+      return followResponse()
     }
     if (url.endsWith('/11/subscribed_apps')) {
       if (rejectSubscription)
@@ -243,14 +249,92 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(ws.events.length, 2)
   assert.equal(ws.rules[0].accepted, 1)
   const id = ws.threads[0].id
+  const follow = 'instagram-follow'
+  const check = async (expected, thread = id) =>
+    assert.deepEqual(await api(follow, { id: thread }), { follows: expected })
+  await check(null) // A public comment and our outbound private reply are not consent.
+  assert.equal(followReads, 0)
   const manual = { id, request: randomUUID(), reply: 'manual' }
   assert.equal((await request('manual', manual)).status, 400)
   await event('m1', 'question', true)
+  await t.test('Only the operator can check a current Instagram DM by internal thread ID', async () => {
+    assert.equal((await request(follow, { id }, {})).status, 401)
+    assert.equal((await request(follow, { id, username: 'not_a_lookup' })).status, 400)
+    assert.equal((await request(follow, { id: 'not-a-uuid' })).status, 400)
+    await check(null, randomUUID())
+    await sql`delete from mychats.operators where email=${email}`
+    assert.equal((await request(follow, { id })).status, 403)
+    await sql`insert into mychats.operators(email) values(${email})`
+    await sql`update mychats.threads set account='other' where id=${id}`
+    await check(null)
+    await sql`update mychats.threads set account='11',channel='facebook' where id=${id}`
+    await check(null)
+    await sql`update mychats.threads set channel='instagram',person='invalid/path' where id=${id}`
+    await check(null)
+    await sql`update mychats.threads set person='22' where id=${id}`
+    await sql`update mychats.channels set label='@other' where channel='instagram'`
+    await check(null)
+    await sql`update mychats.channels set label='@ela.maayan' where channel='instagram'`
+    const [saved] = await sql`select token_secret from mychats.channels where channel='instagram'`
+    for (const grant of [{ access: 'page' }, { access: 'wrong', unified: { account: 'other' } }]) {
+      const [temp] = await sql`select vault.create_secret(${JSON.stringify(grant)}) as ref`
+      await sql`update mychats.channels set token_secret=${temp.ref} where channel='instagram'`
+      await check(null)
+      await sql`update mychats.channels set token_secret=${saved.token_secret} where channel='instagram'`
+      await sql`delete from vault.secrets where id=${temp.ref}`
+    }
+    await sql`update mychats.channels set expires=now() where channel='instagram'`
+    await check(null)
+    await sql`update mychats.channels set expires=${connected.expires} where channel='instagram'`
+    assert.equal(followReads, 0)
+  })
+  await t.test(
+    'Only an explicit profile boolean counts and failures stay private and read-only',
+    async () => {
+      const snapshot = await api('workspace')
+      const logs = ['warn', 'log', 'error'].map((name) => t.mock.method(console, name, () => {}))
+      try {
+        for (const [body, expected] of [
+          [{ is_user_follow_business: true }, true],
+          [{ is_user_follow_business: false, is_business_follow_user: true }, false],
+          [{ is_user_follow_business: 'false' }, null],
+          [{ is_user_follow_business: 0 }, null],
+          [{ is_business_follow_user: false }, null],
+          [{ id: 'another', is_user_follow_business: false }, null],
+          [{ error: { code: 190, message: 'private' }, is_user_follow_business: false }, null],
+        ]) {
+          followResponse = () => Response.json(body)
+          await check(expected)
+        }
+        followResponse = () => Response.json({ is_user_follow_business: false }, { status: 429 })
+        await check(null)
+        followResponse = () => new Response('not-json')
+        await check(null)
+        followResponse = () => {
+          throw new Error('private')
+        }
+        await check(null)
+        assert.equal(followReads, 10)
+        assert.deepEqual(await api('workspace'), snapshot)
+        assert.equal(sends.length, 1)
+        for (const log of logs) assert.equal(log.mock.calls.length, 0)
+      } finally {
+        for (const log of logs) log.mock.restore()
+      }
+      followResponse = async () => {
+        await sql`update mychats.channels set generation=gen_random_uuid() where channel='instagram'`
+        return Response.json({ is_user_follow_business: true })
+      }
+      await check(null)
+      assert.equal(followReads, 11)
+    },
+  )
   await api('manual', manual)
   await Promise.all(pending.splice(0))
   assert.equal(sends[1].recipient.id, '22')
   assert.equal((await api('workspace')).threads[0].paused, true)
   await event('m2', 'STOP', true)
+  await check(null)
   assert.equal((await request('manual', { ...manual, request: randomUUID() })).status, 400)
   const scan = await api('discover', { media: '25' })
   assert.equal(scan.added, 1)
@@ -258,6 +342,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const candidate = afterScan.events.find((e) => e.reason === 'Imported for review')
   assert.equal(candidate.status, 'skipped')
   assert.equal(afterScan.threads.find((x) => x.id === candidate.thread).last_dm, null)
+  await check(null, candidate.thread)
+  assert.equal(followReads, 11)
   await api('review', { id: candidate.id, outcome: 'resolved', note: 'Handled elsewhere' })
   assert.equal((await api('discover', { media: '25' })).known, 1)
   assert.equal((await api('workspace')).events.find((e) => e.id === candidate.id).outcome, 'resolved')

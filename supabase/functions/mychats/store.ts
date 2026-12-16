@@ -1,6 +1,15 @@
 import postgres from 'postgres'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
-import { AccessRevoked, Problem, send, renew, type Tokens, type Config } from './providers.ts'
+import {
+  AccessRevoked,
+  Problem,
+  send,
+  renew,
+  instagramFollows,
+  instagramHandle,
+  type Tokens,
+  type Config,
+} from './providers.ts'
 
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
@@ -91,6 +100,40 @@ export async function ingest(events: Inbound[]) {
     values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${reason ? null : match.reply},${reason ? 'skipped' : 'queued'},${reason})`
     }
   })
+}
+export async function instagramFollowStatus(threadId: string): Promise<boolean | null> {
+  // Only a retained, signed inbound DM establishes consent here. Imports and
+  // public comments can create a thread but never supply this evidence.
+  const eligible = async () => {
+    const [row] = await sql`
+      select t.person,c.account,c.generation,c.token_secret
+      from mychats.threads t join mychats.channels c using(channel,account)
+      where t.id=${threadId} and t.channel='instagram' and not t.stopped
+        and c.instagram_login='unified' and c.label=${'@' + instagramHandle}
+        and c.verified_at is not null and c.token_secret is not null
+        and c.issue is null and c.expires>now()
+        and exists (select 1 from mychats.events e
+          where e.thread=t.id and e.kind='dm' and e.occurred=t.last_dm)`
+    return row
+  }
+  const thread = await eligible()
+  if (!thread) return null
+  try {
+    const token = await readSecret<Tokens>(sql, thread.token_secret)
+    const result = await instagramFollows(thread.account, token, thread.person)
+    if (result === null) return null
+    // Don't hold a transaction across Graph. Discard results after an opt-out,
+    // erasure or account change while the request was in flight.
+    const current = await eligible()
+    return current?.generation === thread.generation &&
+      current.person === thread.person &&
+      current.token_secret === thread.token_secret
+      ? result
+      : null
+  } catch {
+    // A profile denial says nothing about message access. No logs or channel writes.
+    return null
+  }
 }
 export async function manual(threadId: string, reply: string, requestId: string) {
   await sql.begin(async (tx) => {

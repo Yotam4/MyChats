@@ -1,7 +1,60 @@
-import { useState } from 'react'
-import { Inbox as Tray, Pause, Play, Send, Trash2, Activity as Chart } from 'lucide-react'
-import { api, date, Empty, Icon, names, Status, type Workspace, type Task } from './shared'
+import { useEffect, useState } from 'react'
+import { Inbox as Tray, Pause, Play, Send, Trash2, Activity as Chart, RefreshCw } from 'lucide-react'
+import { api, date, Empty, Icon, names, Status, usable, type Workspace, type Task } from './shared'
 import { windowOpen } from '../supabase/functions/mychats/engine'
+import { instagramHandle } from '../supabase/functions/mychats/providers'
+
+function FollowStatus({ id }: { id: string | null }) {
+  const he = /^he\b/i.test(navigator.language)
+  const labels = he
+    ? { yes: 'עוקב', no: 'לא עוקב', unknown: 'לא ניתן לאמת', checking: 'בודק…' }
+    : { yes: 'Follows', no: 'Does not follow', unknown: 'Could not verify', checking: 'Checking…' }
+  const [attempt, refresh] = useState(0)
+  const [state, set] = useState<keyof typeof labels>(id ? 'checking' : 'unknown')
+  useEffect(() => {
+    if (!id) return
+    let current = true
+    void api<{ follows: unknown }>('instagram-follow', { id })
+      .then((data) => {
+        if (current) set(data.follows === true ? 'yes' : data.follows === false ? 'no' : 'unknown')
+      })
+      .catch(() => {
+        if (current) set('unknown')
+      })
+    return () => {
+      current = false
+    }
+  }, [id, attempt])
+  const retry = he ? 'רענון מצב המעקב' : 'Refresh follow status'
+  return (
+    <div className="followStatus" lang={he ? 'he' : 'en'} dir={he ? 'rtl' : 'ltr'}>
+      <span
+        role="status"
+        aria-label={he ? 'מצב המעקב' : 'Follow status'}
+        className={state === 'yes' ? 'status active' : 'status'}
+      >
+        <i />
+        {labels[state]}
+      </span>
+      <bdi dir="ltr">@{instagramHandle}</bdi>
+      {id && (
+        <button
+          className="icon"
+          type="button"
+          aria-label={retry}
+          title={retry}
+          disabled={state === 'checking'}
+          onClick={() => {
+            set('checking')
+            refresh((n) => n + 1)
+          }}
+        >
+          <RefreshCw size={15} />
+        </button>
+      )}
+    </div>
+  )
+}
 export function Activity({ ws }: { ws: Workspace }) {
   const [state, filter] = useState('')
   return (
@@ -63,6 +116,15 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
     compose({ text, thread: t?.id ?? '' })
   }
   const open = t?.last_dm && !t.stopped && windowOpen(t.channel, Date.parse(t.last_dm))
+  const ig = ws.connections.find((c) => c.channel === 'instagram')
+  const followId =
+    t?.channel === 'instagram' &&
+    t.last_dm &&
+    !t.stopped &&
+    ig?.instagram_login === 'unified' &&
+    usable(ig)
+      ? t.id
+      : null
   if (!ws.threads.length)
     return (
       <section className="panel">
@@ -172,6 +234,9 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
             >
               <Trash2 size={16} />
             </button>
+            {t.channel === 'instagram' && (
+              <FollowStatus key={`${t.id}:${t.last_dm}:${!!followId}`} id={followId} />
+            )}
           </header>
           <div className="history">
             {ws.events

@@ -16,6 +16,7 @@ import {
   readSecret,
   saveSecret,
   ingest,
+  instagramFollowStatus,
   discover,
   manual,
   drain,
@@ -285,6 +286,10 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   }
   const user = await operator(req.headers.get('authorization'))
   if (action === 'workspace') return workspace(user.email, b.summary === true)
+  if (action === 'instagram-follow') {
+    const { id } = z.object({ id: uuid }).strict().parse(b)
+    return { follows: await instagramFollowStatus(id) }
+  }
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
