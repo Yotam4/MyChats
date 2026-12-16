@@ -23,6 +23,8 @@ test('Private workspace in Chromium', async (t) => {
     await click('Send reset link')
     await visible('Check your email')
     const reset = origin + 'reset-password'
+    // Open the email link as a new document. A hash change alone keeps the request form mounted.
+    await page.goto('about:blank')
     await page.goto(reset + '#type=recovery&access_token=bogus')
     await visible('Request a new link here')
     assert.equal(page.url(), reset)
