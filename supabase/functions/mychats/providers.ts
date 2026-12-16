@@ -20,10 +20,12 @@ export type Tokens = {
   refresh?: string
   unified?: { businessId: string; configId: string; account: string }
 }
+export type InstagramLoginIssue = 'instagram_access' | 'instagram_state'
 export class Problem extends Error {
   constructor(
     message: string,
     public status = 400,
+    public loginIssue?: InstagramLoginIssue,
   ) {
     super(message)
   }
@@ -150,6 +152,7 @@ function loginFailure(
         ? 'invalid response'
         : 'network error'
   let next: string = hint
+  let loginIssue: InstagramLoginIssue | undefined
   if (stage === 'account_lookup' && category === 'permission') {
     next =
       'Check the selected configuration’s instagram_basic permission, app role and portfolio access.'
@@ -162,8 +165,14 @@ function loginFailure(
       next = 'Check that the configuration uses Unified Login with instagram_basic.'
     else if (evidence?.access.includes('instagram_tester'))
       next = 'Check the Instagram Tester invitation for this professional account.'
+    else if (
+      metaCode === 100 &&
+      portfolio === 'id_present' &&
+      evidence?.permissions.includes('instagram_basic')
+    )
+      loginIssue = 'instagram_access'
   }
-  throw new Problem(label + ' failed (' + reason + '). ' + next, status ? 422 : 502)
+  throw new Problem(label + ' failed (' + reason + '). ' + next, status ? 422 : 502, loginIssue)
 }
 async function call(
   url: string,

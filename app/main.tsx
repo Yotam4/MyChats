@@ -23,8 +23,9 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
-import { Logo, Icon, api, type Task, type Workspace } from './shared'
+import { Logo, Icon, api, ApiError, type Task, type Workspace } from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
+import type { InstagramLoginIssue } from '../supabase/functions/mychats/providers'
 import Connections from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
@@ -41,10 +42,11 @@ const pages = {
 type Page = keyof typeof pages
 const params = new URLSearchParams(location.search)
 const isReset = location.pathname === '/reset-password'
-const returning =
-  !isReset && params.has('state')
-    ? JSON.parse(sessionStorage.getItem('oauth') || '{}').channel
-    : undefined
+const saved = !isReset && params.has('state') ? JSON.parse(sessionStorage.getItem('oauth') || '{}') : {}
+const outsideTab = !isReset && params.has('state') && params.has('code') && !saved.state
+function instagramIssue(value: unknown): InstagramLoginIssue | undefined {
+  return value === 'instagram_access' || value === 'instagram_state' ? value : undefined
+}
 // Confirmation links can contain bearer tokens. Never persist a session from an
 // unsolicited URL. Drop the fragment before rendering, then use password login.
 const confirmation = (() => {
@@ -94,6 +96,12 @@ function LoginForm({ run }: { run: Task }) {
             : 'Sign in to manage your conversations.'}
         </p>
       </div>
+      {outsideTab && !status && (
+        <div className="note" role="alert">
+          This tab didn’t start the connection. Open MyChats in your browser, sign in and start again
+          from Channels. Finish in the same tab.
+        </div>
+      )}
       {status && (
         <div className="note" role="status">
           {status === 'confirmed'
@@ -233,9 +241,19 @@ function LoginScreen({ children }: { children: React.ReactNode }) {
 }
 function App() {
   const [ws, set] = useState<Workspace>()
-  const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
+  const [busy, lock] = useState(() => Boolean(sessionStorage.getItem('session')))
+  const [loginIssue, setLoginIssue] = useState(() =>
+    sessionStorage.getItem('session')
+      ? instagramIssue(sessionStorage.getItem('instagramIssue'))
+      : undefined,
+  )
+  function rememberIssue(issue?: InstagramLoginIssue) {
+    if (issue) sessionStorage.setItem('instagramIssue', issue)
+    else sessionStorage.removeItem('instagramIssue')
+    setLoginIssue(issue)
+  }
   const [page, setPage] = useState<Page>(
-    params.has('state')
+    params.has('state') || loginIssue
       ? 'Channels'
       : sessionStorage.getItem('session') && sessionStorage.getItem('history-view')
         ? 'Recovery'
@@ -268,7 +286,7 @@ function App() {
     go(p)
   }
   const [starter, start] = useState<Channel>()
-  const [channel, select] = useState<Channel>(returning ?? 'instagram')
+  const [channel, select] = useState<Channel>(saved.channel ?? 'instagram')
   const [thread, focusThread] = useState('')
   const [notice, notify] = useState('')
   const timer = useRef<number>(0)
@@ -302,26 +320,31 @@ function App() {
   }
   useEffect(() => {
     function reset() {
+      rememberIssue()
       set(undefined)
     }
     window.addEventListener('expired', reset)
     void run(async () => {
       if (params.has('state') || (!confirmation && params.has('error'))) {
-        const saved = JSON.parse(sessionStorage.getItem('oauth') || '{}')
-        sessionStorage.removeItem('oauth')
-        if (
-          params.has('error') ||
-          !saved.state ||
-          saved.state !== params.get('state') ||
-          !params.get('code')
-        ) {
+        const matches = saved.state && saved.state === params.get('state')
+        // An unrelated return must not consume a pending login in this tab.
+        if (matches) sessionStorage.removeItem('oauth')
+        if (params.has('error') || !matches || !params.get('code')) {
+          if (outsideTab && !sessionStorage.getItem('session')) return
           await refresh()
-          throw Error('Connection cancelled or expired. Try connecting again.')
+          throw Error('Connection cancelled or expired. Start again and finish in the same browser tab.')
         }
         try {
-          await api('callback', { ...saved, code: params.get('code') })
+          await api('callback', { channel: saved.channel, state: saved.state, code: params.get('code') })
+          if (saved.channel === 'instagram') rememberIssue()
           say('Account authorized. Check its status before enabling automations.')
         } catch (e) {
+          const issue =
+            saved.channel === 'instagram' && e instanceof ApiError && instagramIssue(e.loginIssue)
+          if (issue) {
+            rememberIssue(issue)
+            return
+          }
           await refresh()
           throw e
         }
@@ -340,6 +363,7 @@ function App() {
       await api('logout')
     } finally {
       sessionStorage.clear()
+      setLoginIssue(undefined)
       set(undefined)
       go('Automations')
     }
@@ -400,6 +424,8 @@ function App() {
             {page === 'Channels' ? (
               <Connections
                 connections={ws.connections}
+                loginIssue={loginIssue}
+                dismissIssue={() => rememberIssue()}
                 run={run}
                 selected={channel}
                 select={select}

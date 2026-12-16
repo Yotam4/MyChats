@@ -1,4 +1,4 @@
-import { chromium } from 'playwright'
+import { chromium, devices } from 'playwright'
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
@@ -13,7 +13,7 @@ const headers = Object.fromEntries(
     .headers.map((h) => [h.key, h.value]),
 )
 export const secret = 'fixture-signature-secret'
-export async function browserApp(t) {
+export async function browserApp(t, { android = false } = {}) {
   const fixture = await start(t)
   const { email, sql, user, bearer, db, handler, pending, request } = fixture
   await db.exec(readFileSync('supabase/migrations/20261214084503_first_operator.sql', 'utf8'))
@@ -102,8 +102,14 @@ export async function browserApp(t) {
       }
       if (pathname.endsWith('/me') && searchParams.get('fields') === 'client_business_id')
         return json({ id: '999', client_business_id: '99999' })
-      if (pathname.endsWith('/me/assigned_instagram_accounts') && !searchParams.size)
+      if (pathname.endsWith('/me/assigned_instagram_accounts') && !searchParams.size) {
+        if (seen.denyAssignment)
+          return Response.json(
+            { error: { code: 100, message: 'Permission denied for instagram_basic (provider detail)' } },
+            { status: 400 },
+          )
         return json({ data: [{ id: '11' }] })
+      }
       if (pathname.endsWith('/11') && searchParams.get('fields') === 'id,username')
         return json({ id: '11', username: 'ela.maayan' })
       if (pathname.endsWith('/11/subscribed_apps')) {
@@ -240,7 +246,7 @@ export async function browserApp(t) {
   const newPage = async (locale = 'en-US', width = 1440) => {
     const page = await browser.newPage({
       locale,
-      viewport: { width, height: 960 },
+      ...(android ? devices['Pixel 7'] : { viewport: { width, height: 960 } }),
       serviceWorkers: 'block',
     })
     page.setDefaultTimeout(5500)
@@ -275,5 +281,5 @@ export async function browserApp(t) {
     await browser.close()
     assert.deepEqual(seen.errors, [])
   })
-  return { ...fixture, page, newPage, profile, seen, settle, event, recovery }
+  return { ...fixture, page, newPage, newBrowserPage: newPage, profile, seen, settle, event, recovery }
 }

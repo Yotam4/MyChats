@@ -1,0 +1,156 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { browserApp, origin, secret } from './browser.mjs'
+
+test('Instagram Unified Login in Android Chrome emulation', async (t) => {
+  const { page, newBrowserPage, email, request, handler, seen, settle, sql } = await browserApp(t, {
+    android: true,
+  })
+  const channel = 'instagram'
+  const verify = 'fixture-webhook-challenge'
+  const config = { appId: '111', configId: '123456', secret, verify }
+  assert.equal((await request('configure', { channel, config })).status, 200)
+  const hook = 'https://test.invalid/mychats/hooks/instagram'
+  const challenge = await handler(
+    new Request(hook + '?hub.mode=subscribe&hub.challenge=ok&hub.verify_token=' + verify),
+  )
+  assert.equal(await challenge.text(), 'ok')
+  const button = (tab, name) => tab.getByRole('button', { name, exact: true })
+  const signIn = async (tab) => {
+    await tab.goto(origin)
+    await tab.locator('[name=email]').fill(email)
+    await tab.locator('[name=password]').fill('fixture-password')
+    await button(tab, 'Sign in').click()
+    await button(tab, 'Channels').click()
+  }
+  const begin = async (label = 'Continue with Meta') => {
+    await button(page, label).click()
+    const allow = page.getByRole('link', { name: 'Allow' })
+    await allow.waitFor()
+    assert.equal(new URL(page.url()).pathname, '/dialog/oauth')
+    return allow
+  }
+  const finish = async (allow, status) => {
+    const response = page.waitForResponse((r) => r.url().endsWith('/callback'))
+    await allow.click()
+    assert.equal((await response).status(), status)
+    await button(page, 'Channels').waitFor()
+    await settle()
+    assert.equal(page.url(), origin)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('oauth')), null)
+  }
+  const stored = async () => {
+    const [row] = await sql`select account, token_secret is not null as saved,
+      exists(select 1 from vault.secrets where id = token_secret) as in_vault
+      from mychats.channels where channel='instagram'`
+    return { ...row }
+  }
+  const empty = { account: null, saved: false, in_vault: false }
+  const connected = { account: '11', saved: true, in_vault: true }
+  const alert = page.getByRole('alert')
+  const profile = (tab) => tab.getByRole('heading', { name: '@ela.maayan', exact: true })
+  await signIn(page)
+  assert.match(await page.evaluate(() => navigator.userAgent), /Android/)
+
+  await t.test('Expired return stops before token exchange and offers a fresh login', async () => {
+    const allow = await begin()
+    await sql`update mychats.states set expires=now()-interval '1 second' where channel='instagram'`
+    await finish(allow, 400)
+    assert.match(await alert.innerText(), /expired or was already used/)
+    assert.equal(seen.exchanges.length, 0)
+    assert.deepEqual(await stored(), empty)
+  })
+
+  await t.test(
+    'Meta 100 on assignment persists as an actionable notice without saving a grant',
+    async () => {
+      seen.denyAssignment = true
+      await finish(await begin(), 422)
+      assert.match(await alert.innerText(), /instagram_basic/)
+      assert.doesNotMatch(await page.locator('body').innerText(), /provider detail/)
+      await button(page, 'Refresh').click()
+      await settle()
+      await page.reload()
+      assert.match(await alert.innerText(), /Meta 100/)
+      assert.equal(
+        await page.evaluate(() => sessionStorage.getItem('instagramIssue')),
+        'instagram_access',
+      )
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      const retry = await button(page, 'Continue with Meta').boundingBox()
+      assert.ok(retry && retry.y + retry.height <= page.viewportSize().height)
+      assert.equal(seen.exchanges.length, 1)
+      assert.deepEqual(seen.registered, [])
+      assert.deepEqual(await stored(), empty)
+      seen.denyAssignment = false
+    },
+  )
+
+  await t.test('A separate browser cannot redeem the return or inherit a session', async () => {
+    const allow = await begin()
+    const valid = await allow.getAttribute('href')
+    const other = await newBrowserPage()
+    await other.goto(valid)
+    assert.match(await other.getByRole('alert').innerText(), /same tab/)
+    assert.equal(other.url(), origin)
+    assert.equal(await other.evaluate(() => sessionStorage.length), 0)
+    await other.close()
+    assert.equal(seen.exchanges.length, 1)
+    assert.deepEqual(await stored(), empty)
+    await finish(allow, 200)
+    await profile(page).waitFor()
+    assert.equal(await alert.count(), 0)
+    assert.deepEqual(await stored(), connected)
+    assert.deepEqual(seen.registered, ['messages,comments'])
+  })
+
+  await t.test('A mismatched return does not consume the valid login pending in this tab', async () => {
+    const allow = await begin('Reconnect Instagram')
+    const valid = await allow.getAttribute('href')
+    await page.getByRole('link', { name: 'Mismatch' }).click()
+    await page.getByText(/cancelled or expired/).waitFor()
+    assert.equal(seen.exchanges.length, 2)
+    assert.deepEqual(await stored(), connected)
+    await page.goto(valid)
+    await page.getByText(/Account authorized/).waitFor()
+    await settle()
+    assert.equal(page.url(), origin)
+    assert.equal(await alert.count(), 0)
+    assert.deepEqual(await stored(), connected)
+    assert.deepEqual(seen.registered, ['messages,comments', 'messages,comments'])
+  })
+
+  await t.test(
+    'Reload and a fresh operator login read the saved account from the workspace',
+    async () => {
+      await page.reload()
+      await button(page, 'Channels').click()
+      await profile(page).waitFor()
+      const fresh = await newBrowserPage()
+      await signIn(fresh)
+      await profile(fresh).waitFor()
+      await fresh.close()
+      const ws = await (await request('workspace')).json()
+      assert.deepEqual(
+        ws.connections.filter((c) => c.connected).map((c) => c.channel),
+        ['instagram'],
+      )
+      assert.equal(JSON.stringify(ws).includes('synthetic-system-user'), false)
+      assert.equal(seen.exchanges.length, 3)
+      assert.equal(seen.sends.length, 0)
+    },
+  )
+
+  await t.test('A denied reconnect preserves the working grant', async () => {
+    seen.denyAssignment = true
+    await finish(await begin('Reconnect Instagram'), 422)
+    assert.match(await alert.innerText(), /reconnect failed/)
+    await profile(page).waitFor()
+    assert.deepEqual(await stored(), connected)
+    assert.equal(seen.registered.length, 2)
+    assert.deepEqual(seen.sends, [])
+    await button(page, 'Dismiss').click()
+    assert.equal(await alert.count(), 0)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('instagramIssue')), null)
+  })
+})

@@ -125,7 +125,9 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const log = t.mock.method(console, 'warn', () => {})
   const denied = await request('callback', await grant())
   assert.equal(denied.status, 422)
-  assert.match((await denied.json()).error, /Instagram assignment lookup failed \(Meta 100\)/)
+  const deniedBody = await denied.json()
+  assert.match(deniedBody.error, /Instagram assignment lookup failed \(Meta 100\)/)
+  assert.equal(deniedBody.loginIssue, 'instagram_access')
   assert.equal(log.mock.calls.length, 1)
   assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
     event: 'instagram_login_failed',
@@ -151,7 +153,9 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     const rejected = await request('callback', callback)
     assert.equal(rejected.status, 400)
     assert.match((await rejected.json()).error, /Only @ela\.maayan /)
-    assert.match((await (await request('callback', callback)).json()).error, /Expired connection/)
+    const replay = await (await request('callback', callback)).json()
+    assert.match(replay.error, /Expired connection/)
+    assert.equal(replay.loginIssue, 'instagram_state')
     assert.deepEqual(await instagram(), before)
     assert.equal(await countSecrets(), initialCount)
     assert.equal(subscriptions, 0)

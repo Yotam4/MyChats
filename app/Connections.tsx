@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import { ArrowRight, ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
 import { api, date, Dialog, endpoint, Icon, names, Status, usable, type Link, type Task } from './shared'
-import { callback, instagramHandle } from '../supabase/functions/mychats/providers'
+import {
+  callback,
+  instagramHandle,
+  type InstagramLoginIssue,
+} from '../supabase/functions/mychats/providers'
 const instructions = {
   instagram: `Share only @${instagramHandle} from your Meta business portfolio.`,
   facebook:
@@ -50,13 +54,6 @@ function CopyField({
       </div>
     </label>
   )
-}
-function connect(item: Link, run: Task) {
-  void run(async () => {
-    const grant = await api<{ state: string; url: string }>('connect', { channel: item.channel })
-    sessionStorage.setItem('oauth', JSON.stringify({ channel: item.channel, state: grant.state }))
-    location.assign(grant.url)
-  })
 }
 function Setup({ item, run, close }: { item: Link; run: Task; close: () => void }) {
   const c = item.channel,
@@ -211,12 +208,16 @@ function status(item: Link) {
 }
 export default function Connections({
   connections,
+  loginIssue,
+  dismissIssue,
   run,
   selected,
   select,
   create,
 }: {
   connections: Link[]
+  loginIssue?: InstagramLoginIssue
+  dismissIssue: () => void
   run: Task
   selected: Channel
   select: (c: Channel) => void
@@ -230,6 +231,15 @@ export default function Connections({
     ready = usable(item)
   const unified = c === 'instagram' && item.instagram_login !== 'legacy'
   const pending = status(item) === 'Verify webhook'
+  const showIssue = c === 'instagram' && item.configured && !!loginIssue
+  function connect() {
+    void run(async () => {
+      const grant = await api<{ state: string; url: string }>('connect', { channel: c })
+      if (c === 'instagram') dismissIssue()
+      sessionStorage.setItem('oauth', JSON.stringify({ channel: c, state: grant.state }))
+      location.assign(grant.url)
+    })
+  }
   return (
     <>
       <div className="panel channels">
@@ -255,13 +265,39 @@ export default function Connections({
           })}
         </div>
         <section className="channelDetail">
-          <Icon channel={c} />
+          {showIssue && (
+            <div className="loginIssue" role="alert">
+              <b>
+                {item.connected ? 'Instagram reconnect failed' : 'Instagram connection wasn’t saved'}
+              </b>
+              {loginIssue === 'instagram_access' ? (
+                <p>
+                  Meta found your portfolio but denied access to its Instagram accounts (Meta 100). Your
+                  app settings are saved. In{' '}
+                  <a href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer">
+                    Meta for Developers
+                  </a>
+                  , check your app role and the <b>instagram_basic</b> permission in the selected Unified
+                  Login configuration.
+                </p>
+              ) : (
+                <p>
+                  This login expired or was already used. Start a new login below and return to this tab
+                  within 10 minutes.
+                </p>
+              )}
+              <button className="link" onClick={dismissIssue}>
+                Dismiss
+              </button>
+            </div>
+          )}
+          {!showIssue && <Icon channel={c} />}
           <div>
-            <h2>{item.label || 'Connect ' + title}</h2>
-            <p>{descriptions[c]}</p>
+            {(!showIssue || item.connected) && <h2>{item.label || 'Connect ' + title}</h2>}
+            {!showIssue && <p>{descriptions[c]}</p>}
             {c === 'instagram' && !item.connected && (
               <p>
-                This workspace accepts only{' '}
+                Share only{' '}
                 <a
                   href={`https://www.instagram.com/${instagramHandle}/`}
                   target="_blank"
@@ -294,6 +330,10 @@ export default function Connections({
                 <p>
                   <b>Meta Unified Login</b> · MyChats reads your profile and posts, matches comments and
                   sends private replies when an automation is enabled.
+                  {item.verified_at &&
+                    !ready &&
+                    loginIssue !== 'instagram_state' &&
+                    ' Finish login in this browser tab within 10 minutes.'}
                 </p>
               )}
               {c === 'instagram' && !unified && <small>Existing Instagram Login registration</small>}
@@ -324,7 +364,7 @@ export default function Connections({
                       {c === 'instagram' ? 'comments and messages' : 'messages'}.
                     </p>
                   )}
-                  <button className="primary" onClick={() => connect(item, run)}>
+                  <button className="primary" onClick={connect}>
                     <Link2 size={16} />
                     {(item.connected ? 'Reconnect ' : 'Continue with ') +
                       (!item.connected && unified ? 'Meta' : title)}
@@ -347,7 +387,7 @@ export default function Connections({
                   </button>
                 ) : (
                   <>
-                    {ready && <button onClick={() => connect(item, run)}>Reconnect {title}</button>}
+                    {ready && <button onClick={connect}>Reconnect {title}</button>}
                     <button
                       onClick={() => {
                         if (
@@ -357,6 +397,7 @@ export default function Connections({
                         )
                           void run(async () => {
                             await api('disconnect', { channel: c })
+                            if (c === 'instagram') dismissIssue()
                           }, 'Account disconnected. Automations paused.')
                       }}
                     >

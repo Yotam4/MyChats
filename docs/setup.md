@@ -51,6 +51,12 @@ After step 5, use Meta's webhook test for the Instagram object. Refresh **Channe
 
 Meta's consent screen can finish before MyChats has the information required to save a connection. A Meta error number alone cannot identify the failing request. Check the step shown in MyChats before trying again.
 
+On Android, open MyChats directly in Chrome and start under **Channels → Instagram**. If the return opens in another browser with no pending login, sign in there and start a new connection. Never copy a return URL between browsers. Each login works once in the initiating tab for ten minutes.
+
+If MyChats shows **Meta 100** with a portfolio and an `instagram_basic` access warning, the code exchange worked. Meta refused the assigned account lookup before profile verification, subscription or saving. Check the configuration and account access below before starting another login. Keep the verified webhook and existing app registration. The tab remembers only a fixed error label for this warning or an expired attempt. Refreshing the page restores the notice, and dismissing it, starting a new attempt or signing out clears it.
+
+To verify a successful connection, reload **MyChats**, reopen **Channels → Instagram** and check that **@ela.maayan** still shows **Connected**. A verified webhook alone does not confirm a connected account. No test message is needed.
+
 | Step | Check |
 | --- | --- |
 | Code exchange | Use the Meta app ID and matching secret. Check the exact OAuth redirect, including its trailing slash. Start a new login instead of reloading the return page. |

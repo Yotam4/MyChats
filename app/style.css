@@ -1027,6 +1027,25 @@ footer {
 .channelDetail .line {
   justify-content: center;
 }
+.loginIssue {
+  max-width: 410px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  border: 1px solid #f3d0be;
+  border-radius: 12px;
+  background: #fff7f1;
+  color: #772f19;
+  padding: 16px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.loginIssue p {
+  color: inherit;
+}
+.channelDetail p a {
+  display: inline;
+}
 .templates {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -448,7 +448,12 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     } else if (action === 'callback') {
       const [state] =
         await sql`delete from mychats.states where nonce=${uuid.parse(b.state)} and actor=${user.id} and channel=${channel} and expires>now() returning *`
-      if (!state) throw new Problem('Expired connection. Start again.')
+      if (!state)
+        throw new Problem(
+          'Expired connection. Start again.',
+          400,
+          channel === 'instagram' ? 'instagram_state' : undefined,
+        )
       const [row] =
         await sql`select * from mychats.channels where channel=${channel} and generation=${state.generation}`
       if (!row) throw new Problem('Connection changed. Start again.')
@@ -540,6 +545,9 @@ Deno.serve(async (req) => {
           ? new Problem('Check the form. ' + e.issues[0].path.join('.') + ' ' + e.issues[0].message)
           : new Problem('Could not complete request. Check the connection and try again.', 500)
     if (err.status === 500) console.error('Request failed', e instanceof Error ? e.name : 'Unknown')
-    return Response.json({ error: err.message }, { status: err.status, headers })
+    return Response.json(
+      { error: err.message, loginIssue: err.loginIssue },
+      { status: err.status, headers },
+    )
   }
 })

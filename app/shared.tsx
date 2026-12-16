@@ -66,6 +66,14 @@ export function usable(c?: Link) {
     (!c.expires || Date.parse(c.expires) > Date.now())
   )
 }
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly loginIssue?: unknown,
+  ) {
+    super(message)
+  }
+}
 export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
   const token =
     action === 'password-request' || action === 'password-reset'
@@ -86,7 +94,7 @@ export async function api<T = unknown>(action: string, body: unknown = {}): Prom
       sessionStorage.removeItem('session')
       window.dispatchEvent(new Event('expired'))
     }
-    throw Error(data.error || 'Unable to reach MyChats.')
+    throw new ApiError(data.error || 'Unable to reach MyChats.', data.loginIssue)
   }
   return data
 }
