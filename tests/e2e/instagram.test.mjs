@@ -48,9 +48,33 @@ test('Instagram Unified Login in Android Chrome emulation', async (t) => {
   const empty = { account: null, saved: false, in_vault: false }
   const connected = { account: '11', saved: true, in_vault: true }
   const alert = page.getByRole('alert')
+  const capture = async (name) => {
+    if (process.env.MYCHATS_MOCK_SCREENS)
+      await page.screenshot({ path: process.env.MYCHATS_MOCK_SCREENS + '/' + name + '.png' })
+  }
   const profile = (tab) => tab.getByRole('heading', { name: '@ela.maayan', exact: true })
   await signIn(page)
   assert.match(await page.evaluate(() => navigator.userAgent), /Android/)
+
+  await t.test('Reopening developer settings keeps the registration and hides credentials', async () => {
+    await button(page, 'Developer settings').waitFor()
+    await page.reload()
+    await page.getByText(/Developer settings saved/).waitFor()
+    await button(page, 'Developer settings').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText(/Developer settings are saved/).waitFor()
+    assert.equal(await dialog.locator('[name=secret]').inputValue(), '')
+    assert.notEqual(await dialog.getByLabel(/^Verification token/).inputValue(), verify)
+    assert.ok(await button(page, 'Replace configuration').isVisible())
+    await capture('settings')
+    await button(page, 'Close').click()
+    await button(page, 'Continue with Meta').waitFor()
+    const ws = await (await request('workspace', { view: 'Channels' })).json()
+    const ig = ws.connections.find((c) => c.channel === channel)
+    assert.ok(ig.configured && ig.verified_at && !ig.connected)
+    assert.ok(!JSON.stringify(ws).includes(secret))
+    assert.ok(!JSON.stringify(ws).includes(verify))
+  })
 
   await t.test('Expired return stops before token exchange and offers a fresh login', async () => {
     const allow = await begin()
@@ -72,6 +96,7 @@ test('Instagram Unified Login in Android Chrome emulation', async (t) => {
       await settle()
       await page.reload()
       assert.match(await alert.innerText(), /Meta 100/)
+      await capture('meta-100')
       assert.equal(
         await page.evaluate(() => sessionStorage.getItem('instagramIssue')),
         'instagram_access',
@@ -126,6 +151,7 @@ test('Instagram Unified Login in Android Chrome emulation', async (t) => {
       await page.reload()
       await button(page, 'Channels').click()
       await profile(page).waitFor()
+      await capture('connected')
       const fresh = await newBrowserPage()
       await signIn(fresh)
       await profile(fresh).waitFor()
@@ -152,5 +178,16 @@ test('Instagram Unified Login in Android Chrome emulation', async (t) => {
     await button(page, 'Dismiss').click()
     assert.equal(await alert.count(), 0)
     assert.equal(await page.evaluate(() => sessionStorage.getItem('instagramIssue')), null)
+  })
+  await t.test('Missing assignment keeps the verified profile after reload', async () => {
+    seen.denyAssignment = false
+    seen.noAssignment = true
+    await finish(await begin('Reconnect Instagram'), 400)
+    await page.reload()
+    await profile(page).waitFor()
+    assert.match(await alert.innerText(), /share only @ela\.maayan/)
+    assert.deepEqual(await stored(), connected)
+    assert.equal(seen.registered.length, 2)
+    assert.equal(seen.sends.length, 0)
   })
 })

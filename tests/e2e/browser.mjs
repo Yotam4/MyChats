@@ -103,6 +103,7 @@ export async function browserApp(t, { android = false } = {}) {
       if (pathname.endsWith('/me') && searchParams.get('fields') === 'client_business_id')
         return json({ id: '999', client_business_id: '99999' })
       if (pathname.endsWith('/me/assigned_instagram_accounts') && !searchParams.size) {
+        if (seen.noAssignment) return json({ data: [] })
         if (seen.denyAssignment)
           return Response.json(
             { error: { code: 100, message: 'Permission denied for instagram_basic (provider detail)' } },

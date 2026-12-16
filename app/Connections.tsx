@@ -80,6 +80,12 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
       >
         {ig ? (
           <div className="stack">
+            {item.configured && (
+              <div className="note">
+                <b>Developer settings are saved.</b> These fields stay blank for security. Close this
+                form to keep your settings. Replacing them requires webhook verification again.
+              </div>
+            )}
             <p>
               In Meta, choose <b>API setup with Unified login</b>. {instructions.instagram}
             </p>
@@ -169,7 +175,9 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
             ? 'Sign in after saving.'
             : 'Save here first, then verify the callback in Meta before connecting.'}
         </p>
-        <button className="primary">Save configuration</button>
+        <button className="primary">
+          {ig && item.configured ? 'Replace configuration' : 'Save configuration'}
+        </button>
         {item.configured && (
           <button
             type="button"
@@ -280,6 +288,11 @@ export default function Connections({
                   , check your app role and the <b>instagram_basic</b> permission in the selected Unified
                   Login configuration.
                 </p>
+              ) : loginIssue === 'instagram_selection' ? (
+                <p>
+                  Meta didn’t return exactly one matching profile. Your developer settings are saved.
+                  Restart login and share only @{instagramHandle} from the portfolio that owns it.
+                </p>
               ) : (
                 <p>
                   This login expired or was already used. Start a new login below and return to this tab
@@ -328,8 +341,10 @@ export default function Connections({
             <>
               {unified && (
                 <p>
-                  <b>Meta Unified Login</b> · MyChats reads your profile and posts, matches comments and
-                  sends private replies when an automation is enabled.
+                  <b>Meta Unified Login</b> ·{' '}
+                  {!item.connected && !showIssue && 'Developer settings saved. '}
+                  MyChats reads your profile and posts, matches comments and sends private replies when
+                  an automation is enabled.
                   {item.verified_at &&
                     !ready &&
                     loginIssue !== 'instagram_state' &&

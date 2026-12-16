@@ -48,7 +48,9 @@ const isReset = location.pathname === '/reset-password'
 const saved = !isReset && params.has('state') ? JSON.parse(sessionStorage.getItem('oauth') || '{}') : {}
 const outsideTab = !isReset && params.has('state') && params.has('code') && !saved.state
 function instagramIssue(value: unknown): InstagramLoginIssue | undefined {
-  return value === 'instagram_access' || value === 'instagram_state' ? value : undefined
+  return value === 'instagram_access' || value === 'instagram_state' || value === 'instagram_selection'
+    ? value
+    : undefined
 }
 // Confirmation links can contain bearer tokens. Never persist a session from an
 // unsolicited URL. Drop the fragment before rendering, then use password login.

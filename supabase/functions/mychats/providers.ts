@@ -20,7 +20,7 @@ export type Tokens = {
   refresh?: string
   unified?: { businessId: string; configId: string; account: string }
 }
-export type InstagramLoginIssue = 'instagram_access' | 'instagram_state'
+export type InstagramLoginIssue = 'instagram_access' | 'instagram_state' | 'instagram_selection'
 export class Problem extends Error {
   constructor(
     message: string,
@@ -298,6 +298,8 @@ function instagramLabel(username: unknown) {
   )
     throw new Problem(
       `Only @${instagramHandle} can connect here. Select that Instagram account and try again.`,
+      400,
+      'instagram_selection',
     )
   return '@' + instagramHandle
 }
@@ -340,6 +342,8 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   if (!Array.isArray(assigned.data) || !assigned.data.length)
     throw new Problem(
       'No professional account was shared. Choose your portfolio and Instagram account in Meta.',
+      400,
+      'instagram_selection',
     )
   if (
     assigned.data.length !== 1 ||
@@ -349,6 +353,8 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
   )
     throw new Problem(
       'Share only one Instagram account with MyChats. Review access in Meta and reconnect.',
+      400,
+      'instagram_selection',
     )
   const assignment = assigned.data[0]
   const account = instagramId(assignment?.id)
