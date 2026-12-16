@@ -38,12 +38,16 @@ test('Scale through the signed-in workspace', async (t) => {
   await page.locator('[name=email]').fill(email)
   await page.locator('[name=password]').fill('fixture-password')
   page.setDefaultTimeout(30000)
-  let requests = []
+  let requests = [],
+    firstResponse
   page.on('response', (r) => {
-    if (r.url().includes('/functions/v1/')) requests.push(r)
+    if (!r.url().includes('/functions/v1/')) return
+    if (!r.url().endsWith('/login')) firstResponse ??= performance.now()
+    requests.push(r)
   })
   async function measure(view, trigger, selector) {
     requests = []
+    firstResponse = undefined
     const start = performance.now()
     await trigger()
     const first = page.locator(selector).first()
@@ -52,7 +56,8 @@ test('Scale through the signed-in workspace', async (t) => {
     await page.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     )
-    if (view === 'Inbox' && process.env.PLANS) await page.locator('.history .entry').first().waitFor()
+    if (view === 'Inbox' && (await page.locator('.pager').count()))
+      await page.locator('.history .entry').first().waitFor()
     const responses = await Promise.all(
       requests.map(async (r) => [r.url().split('/').at(-1), (await r.body()).length]),
     )
@@ -63,6 +68,7 @@ test('Scale through the signed-in workspace', async (t) => {
     console.log(
       JSON.stringify({
         view,
+        responseMs: firstResponse == null ? null : Math.round(firstResponse - start),
         firstMs: Math.round(ready - start),
         paintMs: Math.round(performance.now() - start),
         nodes,
@@ -78,12 +84,15 @@ test('Scale through the signed-in workspace', async (t) => {
   await measure('Activity', () => button('Activity').click(), '.ruleRow .status')
   await measure('Recovery', () => button('Recovery').click(), '.ruleRow button')
   await button('Automations').click()
+  // Include only the requests initiated by opening the picker.
+  await page.locator('.ruleRow [role="switch"]').first().waitFor()
   await measure(
     'Picker',
     () => button('New automation').click(),
     'select[aria-label="Post or Reel"] option:nth-child(n+2)',
   )
   assert.equal(catalogue.requests.length, 1)
+  assert.equal(requests.length, 1)
   assert.equal(seen.sends.length, 0)
   if (process.env.PLANS) {
     assert.ok(plans.length >= 5)

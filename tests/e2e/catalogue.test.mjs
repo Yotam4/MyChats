@@ -46,6 +46,9 @@ test('A rate limit preserves loaded posts and the final page stays bounded', asy
     .getByText(/Full caption 2199/)
     .first()
     .waitFor()
+  // The post header arrives before the scoped rules read. Verify both
+  // before the shared fixture closes its database.
+  await page.getByRole('heading', { name: 'No saved automations' }).waitFor()
   assert.equal(provider.requests.length, 45)
   assert.equal(seen.sends.length, 0)
 })
