@@ -12,6 +12,8 @@
     "check": "tsc --noEmit",
     "test": "node --import tsx --test --test-reporter=spec tests/*.test.ts tests/*.test.mjs",
     "check:edge": "deno check --config supabase/functions/mychats/deno.json --node-modules-dir=none supabase/functions/mychats/index.ts",
+    "smoke:history": "npm run build && node --import tsx tests/history-smoke.mjs",
+    "test:history": "npm run build && node --import tsx --test --test-reporter=spec tests/history.test.mjs tests/e2e/history.test.mjs",
     "test:e2e": "npm run build && node --import tsx --test --test-reporter=spec tests/e2e/*.test.mjs",
     "verify": "npm test && npm run check:edge && npm run test:e2e",
     "benchmark": "node tests/benchmark.mjs",

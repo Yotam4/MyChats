@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { finalIssue } from './unlock.ts'
+import { preview } from './preview.ts'
 import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
 import {
   origin,
@@ -306,6 +307,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return { access: data.access_token }
   }
   const user = await operator(req.headers.get('authorization'))
+  if (action === 'preview') return preview(b)
   if (action === 'workspace') return workspace(user.email, b.summary === true)
   if (action === 'instagram-follow') {
     const { id } = z.object({ id: uuid }).strict().parse(b)
@@ -388,12 +390,12 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     if (!link) throw new Problem('Connect Instagram to read posts and comments.')
     const tokens = await readSecret<Tokens>(sql, link.token_secret)
     try {
-      if (action === 'media') return { items: await media(link.account, tokens) }
+      if (action === 'media') return { items: await media(link.account, tokens, b.readOnly === true) }
       const post = z.string().regex(/^\d+$/).parse(b.media)
       const page = await comments(link.account, tokens, post)
       return { ...(await discover(link.account, post, page.items)), more: page.more }
     } catch (error) {
-      await markRevoked(link.token_secret, error)
+      if (action !== 'media' || b.readOnly !== true) await markRevoked(link.token_secret, error)
       throw error
     }
   } else {

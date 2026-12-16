@@ -116,6 +116,8 @@ export async function browserApp(t) {
             {
               id: '25',
               caption: 'Hidden spring',
+              owner: { id: '11' },
+              comments_count: 4,
               media_type: 'VIDEO',
               thumbnail_url: 'https://mock.cdninstagram.com/thumb',
               timestamp: '2026-07-01T12:00:00Z',

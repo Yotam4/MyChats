@@ -135,11 +135,48 @@ Deploy database changes before compatible Edge Function updates. Use the reposit
 
 For smoke testing, check that an anonymous POST to the workspace route returns 401, an unconfigured or unsigned webhook is rejected and no channels or rules are enabled automatically. A production delivery test requires real consent and review. Always distinguish a verified callback from an actual received event.
 
+### Owner consent verification
+
+Keep all rules off. Record each check as pass, pending or failed with UTC time and an opaque trace ID only. Never share tokens, callback URLs with parameters, screenshots of conversations, account IDs or message text.
+
+1. Confirm the tester invitation is accepted for **@ela.maayan** before owner consent. Sign in to MyChats with an approved operator. A successful workspace login only proves operator access.
+2. After consent, verify a single assigned ID matches the returned profile, the subscription succeeded and the workspace saved a connected account with that ID and the exact handle. The allowed handle printed before login and the GET challenge are insufficient.
+3. Sign out. In a separate browser session, sign in again and confirm the same saved identity without repeating consent.
+4. Check signed POST evidence separately from callback verification. A signed dashboard sample alone cannot prove account delivery.
+5. Look for a newly stored, account-matched Instagram inbound event after consent. Check the event exists and is unique using a redacted count. A timestamp alone can advance for a discarded event. Leave this pending if no natural inbound exists. Do not send a test message or activate a rule.
+
 ## Reviewing missed requests
 
-Open **Recovery** to filter captured interactions by text, contact, media ID or reason. **Load posts** lists recent Instagram media after connection. Select one and choose **Scan comments** to read one page. Check the reported scan counts. A partial result or unreadable comment is not proof that all requests were handled. The search works across the latest 500 captured events, including imports.
+In **Recovery**, choose **Load posts**, select one recent owned Instagram post or Reel, then **Scan comments**. No automation is required. The preview reads available top-level pages and visible reply continuations, then checks retained MyChats evidence in batches of up to 100 comments. It does not import data, queue work or open a DM window. The separate workspace review queue filters the latest 500 saved events.
+
+The picker checks up to 50 recent items. Both the picker and the first preview request require the connected account to match the media owner. Items with missing or different owners are excluded. A creator-owned Collab visible on the brand profile is excluded from this workflow. See [Meta's collaborative media comments reference](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/collaboration#collaborative-media-comments). No collaboration feed or new grant is used.
+
+**Partial** means coverage is unfinished. Counts apply to loaded records only. Unconfirmed results stay **Unknown** and the **Not evidenced** column displays a dash. Resume in the same open view after a timeout or rate limit. Restart if access or cursor validation fails. Leaving the view or reloading clears all scan rows and cursors. A session flag records only that the scan was lost. Use **Reload posts**, select the post and start a fresh scan.
+
+**Complete** covers the visible pages and saved records available during that scan. Each table row counts unique top-level comments. Duplicate rows, replies read and the API headline count are separate metrics. The headline can be unavailable or differ from the scan. Flags can overlap. **Inspect comments** shows up to 20 records per page.
+
+**Not evidenced** means no matching evidence was found. Manual, external or deleted replies may still exist. Never infer that a comment is unanswered or eligible. **Unknown** indicates ambiguous or incomplete evidence. Public evidence requires an identifiable account reply. A matching DM receipt confirms provider acceptance only. The seven-day cutoff uses original comment time and does not authorize a send.
+
+The separate **Import first page** action saves identifiable comments aged one hour to 30 days for review. It does not import the full preview.
 
 **Review** shows the source, recorded outcome and possible action. Verify native inbox activity and any previous service's replies. Record your decision and an internal note or go to the existing conversation. No scan, filter or decision sends a message. Only the normal inbox can send a manual reply inside an eligible DM window. Historical comment sending and bulk catch-up are intentionally unavailable.
+
+### Local verification with synthetic accounts
+
+From the repository root with Node 24 and a free loopback socket, run `npm ci`, then `npm test` and `npm run check:edge`. The focused scan test is `node --import tsx --test tests/history.test.mjs`. It uses 1,802 unique comments, 37 Graph pages, two duplicate rows, an interrupted reply chain and 19 independent evidence batches. All provider traffic is intercepted.
+
+For the read-only browser smoke check, run **`npm run smoke:history`** after installing dependencies. Open **http://127.0.0.1:4179/** in an ordinary browser. The compiled client uses a synthetic operator session, an ephemeral local database and mock Graph responses. No credentials are needed. Use one tab for the scan. The server exposes only the workspace, media and preview read paths. Do not use this harness with live accounts.
+
+1. Choose **Recovery → Load posts**. Confirm four selectable posts and two ownership exclusions. Choose a post and press **Scan comments** for each case.
+2. **Access lost on page two** shows Partial, two loaded and one confirmed public reply. **Access lost in reply chain** shows Partial, one loaded and an unknown API count. Both require a restart and suppress negative totals.
+3. **Expired only • nested reply** shows two expired parents, four reply rows and an API count of nine. The second reply page contains an embedded brand reply three levels deep. Inspect the comments to see that only the first parent has a confirmed public reply. Check the Hebrew and English views.
+4. **Large post • two interruptions** pauses at 650 rows and 648 unique comments. Refresh the post list, then reload the browser. Confirm the lost-scan warning with no old results or Resume button. Reload posts, select the same post and repeat. Press **Resume** after the simulated rate limit and again after the simulated reply timeout.
+5. Expect 1,804 top-level rows, 1,802 unique, two duplicates, five reply rows and an API count of 1,943. In column order (already replied, not evidenced, unknown), Public is 2 / 1,798 / 2 and DM is 600 / 1,199 / 3. The expired, unknown date, hidden and unknown author flags each count one. Check **1–20**, **21–40**, **1701–1720** (unknown author) and **1801–1802** (last DM receipt and disabled Next).
+6. Open **http://127.0.0.1:4179/counts** separately. Expect `{"writes":0,"unexpected":0,"jobs":0}`. Stop the local server with Ctrl+C.
+
+Run `npm run test:history` for the handler and isolated Chromium checks. The browser test starts its own loopback fixture and saves panels in `playwright-report/history/`. It checks the entire selected caption using keyboard navigation in the English and Hebrew views at 320 and 390 CSS pixels. The native menu appearance depends on the device. The selected value wraps in the panel.
+
+For the broader mocked Chromium suite, run `npx playwright install chromium` if no local browser is installed, then `npm run test:e2e`. Its smaller workspace fixture checks that a preview does not import or send, including after reload.
 
 ### Production database notes
 

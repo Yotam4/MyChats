@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { History, ScanSearch } from 'lucide-react'
+import HistoryPreview from './HistoryPreview'
+import { History } from 'lucide-react'
 import {
   api,
   date,
@@ -14,7 +15,6 @@ import {
   type Thread,
 } from './shared'
 import { day, normalize, windowOpen } from '../supabase/functions/mychats/engine'
-type Post = { id: string; caption: string; date: string }
 type Scan = { scanned: number; added: number; skipped: number; known: number; more: boolean }
 
 function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
@@ -55,15 +55,16 @@ export default function Recovery({
   run: Task
   open: (id: string) => void
 }) {
-  const [posts, setPosts] = useState<Post[]>([])
-  const [post, select] = useState('')
+  const [choice, select] = useState<{ account?: string; id: string }>()
   const [scan, setScan] = useState<Scan>()
   const [query, find] = useState('')
   const [filter, show] = useState('review')
   const [selected, pick] = useState<Item>()
   const [note, setNote] = useState('')
   const [outcome, decide] = useState('resolved')
-  const connected = usable(ws.connections.find((c) => c.channel === 'instagram'))
+  const connection = ws.connections.find((c) => c.channel === 'instagram')
+  const account = usable(connection) ? connection?.account : undefined
+  const post = account && choice?.account === account ? choice.id : ''
   const people = new Map(ws.threads.map((t) => [t.id, t]))
   const items = ws.events
     .filter(
@@ -83,72 +84,42 @@ export default function Recovery({
     .sort((a, b) => Date.parse(b.occurred) - Date.parse(a.occurred))
   return (
     <div className="stack">
-      <section className="panel connect">
-        <h3>Instagram comment history</h3>
-        <p>
-          Scan up to 100 comments from one recent post. Import identifiable requests between one hour and
-          30 days old for review. This never sends messages or extends a reply window.
-        </p>
-        {!connected ? (
-          <small>Connect Instagram first to access post history.</small>
-        ) : (
-          <div className="line wrap">
-            <button
-              onClick={() =>
-                void run(async () => {
-                  const { items } = await api<{ items: Post[] }>('media')
-                  setPosts(items)
-                  if (!items.length) throw Error('No recent posts are visible to this account.')
-                })
-              }
-            >
-              Load posts
-            </button>
-            {posts.length > 0 && (
-              <>
-                <select
-                  className="grow"
-                  aria-label="Post or Reel"
-                  value={post}
-                  onChange={(e) => {
-                    select(e.target.value)
-                    setScan(undefined)
-                  }}
-                >
-                  <option value="">All captured interactions</option>
-                  {posts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.date?.slice(0, 10)} · {p.caption || p.id}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="primary"
-                  disabled={!post}
-                  onClick={() =>
-                    void run(async () => {
-                      setScan(undefined)
-                      const result = await api<Scan>('discover', { media: post })
-                      setScan(result)
-                      show('review')
-                      find('')
-                    })
-                  }
-                >
-                  <ScanSearch size={17} /> Scan comments
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        {scan && (
+      <HistoryPreview
+        key={account}
+        account={account}
+        post={post}
+        select={(id) => {
+          select({ account, id })
+          setScan(undefined)
+        }}
+      />
+      <h3>Workspace review queue</h3>
+      {account && post && (
+        <details>
+          <summary>Import the first page into the queue</summary>
           <p>
-            {scan.scanned} scanned · {scan.added} imported · {scan.known} already recorded ·{' '}
-            {scan.skipped} outside scope or unavailable.{' '}
-            {scan.more ? 'Additional pages exist. Only the first page was scanned.' : ''}
+            Save identifiable comments between one hour and 30 days old for team review. This is separate
+            from the read-only preview.
           </p>
-        )}
-      </section>
+          <button
+            onClick={() =>
+              void run(async () => {
+                setScan(await api<Scan>('discover', { media: post }))
+                show('review')
+                find('')
+              })
+            }
+          >
+            Import first page
+          </button>
+          {scan && (
+            <small>
+              {scan.scanned} scanned · {scan.added} imported · {scan.known} already recorded ·{' '}
+              {scan.skipped} outside scope or unavailable. {scan.more ? 'Additional pages exist.' : ''}
+            </small>
+          )}
+        </details>
+      )}
       <div className="line wrap">
         <input
           className="grow"
@@ -168,8 +139,8 @@ export default function Recovery({
           {items.length} interactions · {new Set(items.map((e) => e.thread)).size} conversations
         </b>
         <small>
-          Latest 500 workspace events. Replies made elsewhere may be missing. Check the native inbox
-          before following up.
+          This queue filters the latest 500 saved workspace events. A preview adds nothing to it. Check
+          the native inbox for replies made elsewhere.
         </small>
       </div>
       <section className="panel">

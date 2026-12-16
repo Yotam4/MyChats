@@ -37,7 +37,7 @@ const base = (channel: Channel) =>
   channel === 'tiktok'
     ? 'https://business-api.tiktok.com/open_api/v1.3/'
     : 'https://graph.' + channel + '.com/' + graph + '/'
-function graphFor(channel: Channel, token: Tokens, account: string) {
+export function graphFor(channel: Channel, token: Tokens, account: string) {
   if (!token.unified) return base(channel)
   if (channel !== 'instagram' || token.unified.account !== account)
     throw new Problem('Instagram account changed. Reconnect in Channels.')
@@ -508,20 +508,46 @@ export async function instagramFollows(
   const follows = profile.is_user_follow_business
   return typeof follows === 'boolean' ? follows : null
 }
-export async function media(account: string, token: Tokens) {
+type MediaItem = {
+  id: string
+  caption?: string
+  timestamp?: string
+  permalink?: string
+  media_type?: string
+  media_url?: string
+  thumbnail_url?: string
+  owner?: { id?: string }
+  comments_count?: number
+}
+export async function media(account: string, token: Tokens, history = false) {
   const { data } = await call(
     graphFor('instagram', token, account) +
       account +
-      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url&limit=50',
+      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url' +
+      (history ? ',owner,comments_count' : '') +
+      '&limit=50',
     { headers: bearer(token.access) },
   )
-  return data.map((item: Record<string, string>) => ({
-    id: item.id,
-    caption: (item.caption ?? '').slice(0, 80),
-    date: item.timestamp,
-    url: item.permalink,
-    thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
-  }))
+  return data.map((item: MediaItem) => {
+    const owned = !!item.owner?.id && String(item.owner.id) === account
+    const caption = item.caption ?? ''
+    return {
+      id: String(item.id),
+      ...(history && {
+        owned,
+        headline:
+          typeof item.comments_count === 'number' &&
+          Number.isSafeInteger(item.comments_count) &&
+          item.comments_count >= 0
+            ? item.comments_count
+            : null,
+      }),
+      caption: history && owned ? caption : caption.slice(0, 80),
+      date: item.timestamp,
+      url: item.permalink,
+      thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
+    }
+  })
 }
 export async function send(
   channel: Channel,

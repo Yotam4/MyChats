@@ -234,7 +234,13 @@ function LoginScreen({ children }: { children: React.ReactNode }) {
 function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
-  const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [page, setPage] = useState<Page>(
+    params.has('state')
+      ? 'Channels'
+      : sessionStorage.getItem('session') && sessionStorage.getItem('history-view')
+        ? 'Recovery'
+        : 'Automations',
+  )
   const activePage = useRef(page)
   const requestID = useRef(0)
   const summary = (p: Page) => p === 'Channels' || p === 'Automations'
