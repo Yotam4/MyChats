@@ -1212,6 +1212,31 @@ footer {
 .gatePreview small {
   text-align: end;
 }
+.finalLink {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.websiteExample {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 10px;
+  padding: 11px;
+  margin-top: 4px;
+  background: #eeedff;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sentWebsite {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #ffffff60;
+  overflow-wrap: anywhere;
+}
 .quickExample {
   display: block;
   margin: 5px 0 4px auto;

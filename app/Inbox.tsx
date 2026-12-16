@@ -254,6 +254,12 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   {e.reply && (
                     <div className="bubble sent" dir="auto">
                       {e.reply}
+                      {e.unlock_button && (
+                        <div className="sentWebsite">
+                          <bdi>{e.unlock_button.title}</bdi>
+                          <div dir="ltr">{e.unlock_button.url}</div>
+                        </div>
+                      )}
                     </div>
                   )}
                   <small>

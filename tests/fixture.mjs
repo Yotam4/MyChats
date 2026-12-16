@@ -36,6 +36,11 @@ export async function schema() {
       readFileSync('supabase/migrations/20261216160000_instagram_follow_unlock.sql', 'utf8') +
       'commit;',
   )
+  await db.exec(
+    'begin;' +
+      readFileSync('supabase/migrations/20261216170000_instagram_unlock_link.sql', 'utf8') +
+      'commit;',
+  )
   return db
 }
 export async function start(t) {

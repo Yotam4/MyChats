@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { LockKeyhole } from 'lucide-react'
-import type { GateLanguage } from '../supabase/functions/mychats/engine'
-import { promptFor } from '../supabase/functions/mychats/unlock'
+import { ExternalLink, LockKeyhole } from 'lucide-react'
+import type { GateLanguage, Rule } from '../supabase/functions/mychats/engine'
+import { finalText, promptFor, type FinalMessage } from '../supabase/functions/mychats/unlock'
+import type { Workspace } from './shared'
 
 export const hebrew = /^he\b/i.test(navigator.language)
 export const gateTitle = hebrew ? 'שליחה לעוקבים בלבד' : 'Require a follow'
@@ -65,7 +66,108 @@ export function GateSettings({
   )
 }
 
-export function GatePreview({ language, reward }: { language: GateLanguage; reward: string }) {
+export function gateLocked(r: Rule, ws: Workspace) {
+  return (
+    !!r.follow_gate &&
+    r.follow_gate !== 'off' &&
+    (!ws.followUnlock || (r.unlock_title != null && !ws.followWebsiteButton))
+  )
+}
+
+export function FinalLinkSettings({
+  rule,
+  change,
+  available,
+  issue,
+}: {
+  rule: FinalMessage
+  change: (value: Partial<FinalMessage>) => void
+  available: boolean
+  issue?: string
+}) {
+  const mode = rule.unlock_title != null ? 'button' : rule.unlock_url != null ? 'url' : 'text'
+  const format = hebrew ? 'אופן הצגת הקישור' : 'Link format'
+  const label = hebrew ? 'כותרת הכפתור' : 'Button label'
+  return (
+    <div className="finalLink" dir={hebrew ? 'rtl' : 'ltr'} lang={hebrew ? 'he' : 'en'}>
+      <label>
+        {format}
+        <select
+          aria-label={format}
+          value={mode}
+          onChange={(e) =>
+            change({
+              unlock_url: e.target.value === 'text' ? null : (rule.unlock_url ?? ''),
+              unlock_title: e.target.value === 'button' ? '' : null,
+            })
+          }
+        >
+          <option value="text">{hebrew ? 'טקסט בלבד' : 'Text only'}</option>
+          <option value="url">{hebrew ? 'קישור גלוי' : 'Plain URL'}</option>
+          <option value="button">{hebrew ? 'כפתור לאתר' : 'Website button'}</option>
+        </select>
+      </label>
+      {mode !== 'text' && (
+        <label>
+          {hebrew ? 'כתובת האתר' : 'Website URL'}
+          <input
+            type="url"
+            required
+            dir="ltr"
+            placeholder="https://…"
+            maxLength={2048}
+            value={rule.unlock_url ?? ''}
+            onChange={(e) => change({ unlock_url: e.target.value })}
+          />
+        </label>
+      )}
+      {mode === 'button' && (
+        <>
+          <label>
+            <span className="line spread">
+              {label}
+              <small dir="ltr">{[...(rule.unlock_title ?? '')].length} / 20</small>
+            </span>
+            <input
+              required
+              dir="auto"
+              aria-label={label}
+              placeholder={hebrew ? 'לפתיחת המפה' : 'Open the map'}
+              value={rule.unlock_title ?? ''}
+              onChange={(e) => change({ unlock_title: e.target.value })}
+            />
+          </label>
+          <small>
+            {hebrew
+              ? 'אינסטגרם בדפדפן אינה מציגה כפתורי אתר. לקהל שמשתמש גם במחשב, בחרו קישור גלוי. לא יישלח קישור נוסף אוטומטית.'
+              : 'Instagram on the web doesn’t show website buttons. Choose Plain URL for desktop readers. No second message is sent automatically.'}
+          </small>
+          {!available && (
+            <small className="gateLock">
+              {hebrew
+                ? 'אפשר לשמור טיוטה. הפעלת הכפתור נעולה עד לבדיקתו בחשבון המחובר.'
+                : 'Draft only. Button delivery is locked until tested on the connected account.'}
+            </small>
+          )}
+        </>
+      )}
+      {mode === 'url' && (
+        <small>
+          {hebrew
+            ? 'הקישור יופיע בשורה נפרדת באותה הודעה, גם במחשב.'
+            : 'The URL appears on a new line in the same message, including on desktop.'}
+        </small>
+      )}
+      {issue && (
+        <small className="error" aria-live="polite">
+          {issue}
+        </small>
+      )}
+    </div>
+  )
+}
+
+export function GatePreview({ language, reward }: { language: GateLanguage; reward: FinalMessage }) {
   const [result, select] = useState<'follow' | 'unknown' | 'unlock'>('follow')
   const opening = promptFor(language, 'open', 'A27B50E1')
   const next = result === 'unlock' ? null : promptFor(language, result, '1B93F48A')
@@ -96,8 +198,14 @@ export function GatePreview({ language, reward }: { language: GateLanguage; rewa
       </div>
       <div aria-live="polite">
         <div className="bubble sent" dir="auto">
-          {next?.text ?? (reward || (hebrew ? 'ההודעה הסופית' : 'Your final message'))}
+          {next?.text ?? (finalText(reward) || (hebrew ? 'ההודעה הסופית' : 'Your final message'))}
         </div>
+        {!next && reward.unlock_title != null && (
+          <div className="websiteExample">
+            <ExternalLink size={15} aria-hidden />
+            <bdi>{reward.unlock_title || (hebrew ? 'כותרת הכפתור' : 'Button label')}</bdi>
+          </div>
+        )}
         {next && (
           <span className="quickExample" dir="auto">
             {next.button.title}
@@ -106,8 +214,8 @@ export function GatePreview({ language, reward }: { language: GateLanguage; rewa
       </div>
       <small>
         {hebrew
-          ? 'הכפתורים להמחשה. במחשב אפשר להקליד את הקוד.'
-          : 'Sample buttons. On desktop, type the code instead.'}
+          ? 'הכפתורים להמחשה. במחשב אפשר להשיב לבקשת האימות עם הקוד.'
+          : 'Sample buttons. On desktop, type the code to request verification.'}
       </small>
     </div>
   )

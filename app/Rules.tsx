@@ -19,7 +19,15 @@ import {
   type Rule,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
-import { GateSettings, GatePreview, gateTitle, hebrew } from './FollowGate'
+import {
+  FinalLinkSettings,
+  GateSettings,
+  GatePreview,
+  gateLocked,
+  gateTitle,
+  hebrew,
+} from './FollowGate'
+import { finalIssue, finalText } from '../supabase/functions/mychats/unlock'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -76,10 +84,11 @@ function Editor({
     }
   }, [comment, ready, account?.account])
   function patch(d: Partial<Rule>) {
-    set({ ...r, ...d })
+    set({ ...r, ...d, ...(d.follow_gate === 'off' && { unlock_title: null, unlock_url: null }) })
   }
   const rule = { ...r, follow_gate: gate, keywords: split(keys), exclusions: split(exclude) }
-  const bytes = new TextEncoder().encode(r.reply).length
+  const issue = finalIssue(rule, hebrew)
+  const bytes = new TextEncoder().encode(finalText(rule)).length
   const sample = test || rule.keywords[0] || ''
   const hit = matches(rule, sample) && (comment || !command(sample))
   function save() {
@@ -90,7 +99,7 @@ function Editor({
         await api('save', { rule })
         close()
       },
-      gate !== 'off' && !ws.followUnlock
+      gateLocked(rule, ws)
         ? hebrew
           ? 'הטיוטה נשמרה. ההפעלה נעולה.'
           : 'Draft saved. Activation is locked.'
@@ -294,6 +303,14 @@ function Editor({
                 />
                 <small className={bytes > 1000 ? 'error' : ''}>{bytes} / 1,000 UTF-8 bytes</small>
               </label>
+              {gate !== 'off' && typeof ws.followWebsiteButton === 'boolean' && (
+                <FinalLinkSettings
+                  rule={rule}
+                  change={patch}
+                  available={ws.followWebsiteButton}
+                  issue={issue}
+                />
+              )}
             </section>
           </div>
           <aside className="preview">
@@ -323,7 +340,7 @@ function Editor({
                   </div>
                   {gate === 'off' && <small className="right">Private reply</small>}
                   {hit && gate !== 'off' ? (
-                    <GatePreview key={gate} language={gate} reward={r.reply} />
+                    <GatePreview key={gate} language={gate} reward={rule} />
                   ) : hit ? (
                     <div className="bubble sent" dir="auto">
                       {r.reply || 'Write your private reply'}
@@ -389,7 +406,7 @@ function Editor({
                 ? 'Saving pauses this rule.'
                 : 'Saved rules start off.'}
           </span>
-          <button className="primary" disabled={bytes > 1000}>
+          <button className="primary" disabled={bytes > 1000 || !!issue}>
             Save rule
           </button>
         </footer>
@@ -531,13 +548,7 @@ export default function Rules({
               </div>
               <small>{r.accepted} accepted</small>
               <span className={'ruleState' + (r.enabled ? ' on' : '')}>
-                {r.enabled
-                  ? 'Live'
-                  : r.follow_gate && r.follow_gate !== 'off' && !ws.followUnlock
-                    ? hebrew
-                      ? 'טיוטה'
-                      : 'Draft only'
-                    : 'Off'}
+                {r.enabled ? 'Live' : gateLocked(r, ws) ? (hebrew ? 'טיוטה' : 'Draft only') : 'Off'}
               </span>
               <button className="icon" aria-label="Edit" onClick={() => set(r)}>
                 <Pencil size={16} />
@@ -545,7 +556,7 @@ export default function Rules({
               <button
                 role="switch"
                 aria-label={'Enable ' + r.name}
-                disabled={!r.enabled && !!r.follow_gate && r.follow_gate !== 'off' && !ws.followUnlock}
+                disabled={!r.enabled && gateLocked(r, ws)}
                 aria-checked={!!r.enabled}
                 className="switch"
                 onClick={() => {

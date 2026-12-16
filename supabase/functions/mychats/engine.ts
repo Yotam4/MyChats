@@ -2,8 +2,12 @@ export const channels = ['instagram', 'facebook', 'tiktok'] as const
 export type Channel = (typeof channels)[number]
 export type GateLanguage = 'he' | 'en'
 export type QuickReply = { content_type: 'text'; title: string; payload: string }
+export type WebsiteButton = { type: 'web_url'; url: string; title: string }
+export type MessageAction = QuickReply | WebsiteButton
 export type Rule = {
   follow_gate?: 'off' | GateLanguage
+  unlock_url?: string | null
+  unlock_title?: string | null
   id?: string
   revision?: string
   channel: Channel
@@ -226,8 +230,25 @@ export function payload(
   recipient: string,
   comment: string | null,
   body: string,
-  quickReply?: QuickReply,
+  action?: MessageAction,
 ) {
+  if (action && 'type' in action) {
+    if (channel !== 'instagram' || comment !== null || action.type !== 'web_url')
+      throw Error('Website buttons require an Instagram DM')
+    return {
+      recipient: { id: recipient },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'button',
+            text: body,
+            buttons: [{ type: 'web_url', title: action.title, url: action.url }],
+          },
+        },
+      },
+    }
+  }
   if (channel === 'tiktok') {
     if (comment) throw Error('Unsupported recipient')
     return {
@@ -242,7 +263,7 @@ export function payload(
     recipient: comment ? { comment_id: comment } : { id: recipient },
     message: {
       text: body,
-      ...(channel === 'instagram' && quickReply ? { quick_replies: [quickReply] } : {}),
+      ...(channel === 'instagram' && action ? { quick_replies: [action] } : {}),
     },
     ...(channel === 'facebook' ? { messaging_type: 'RESPONSE' } : {}),
   }

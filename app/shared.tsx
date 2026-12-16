@@ -1,6 +1,6 @@
 import { useRef, useEffect, type ReactNode } from 'react'
 import { CheckCircle2, X } from 'lucide-react'
-import type { Rule, Channel } from '../supabase/functions/mychats/engine.ts'
+import type { Rule, Channel, WebsiteButton } from '../supabase/functions/mychats/engine.ts'
 
 export const endpoint = 'https://dvjqnqmxkwhqnqtoihkd.supabase.co/functions/v1/mychats'
 export const names = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }
@@ -32,6 +32,7 @@ export type Item = {
   kind: string
   body: string
   reply: string
+  unlock_button?: WebsiteButton | null
   status: string
   reason: string | null
   occurred: string
@@ -42,6 +43,7 @@ export type Item = {
 }
 export type Workspace = {
   followUnlock?: boolean
+  followWebsiteButton?: boolean
   email: string
   rules: (Rule & { accepted: number })[]
   connections: Link[]

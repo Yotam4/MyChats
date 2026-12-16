@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { finalIssue } from './unlock.ts'
 import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
 import {
   origin,
@@ -56,6 +57,8 @@ const ruleSchema = z.object({
   mode: z.enum(['phrase', 'exact']),
   reply: text,
   follow_gate: z.enum(['off', 'he', 'en']).default('off'),
+  unlock_url: z.string().trim().nullable().default(null),
+  unlock_title: z.string().trim().nullable().default(null),
   priority: z.number().int().min(0).max(100),
 })
 const appSchema = z.object({
@@ -239,14 +242,21 @@ async function workspace(email: string, summary: boolean) {
         !!c.account &&
         c.account === Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT'),
     ) ?? false
-  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [], followUnlock }
+  const followWebsiteButton = followUnlock && Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') === 'true'
+  const base = {
+    email,
+    connections: info.connections ?? [],
+    rules: info.rules ?? [],
+    followUnlock,
+    followWebsiteButton,
+  }
   if (summary) return { ...base, threads: [], events: [] }
   // Keep contacts for every event in the review queue, including imported history
   // with an older thread timestamp. Never join across disconnected accounts.
   const [activity] = await sql`
     with recent as materialized (
       select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-        e.created,e.media,e.outcome,e.review_note
+        e.created,e.media,e.outcome,e.review_note,e.unlock_button
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
       order by e.created desc,e.id desc limit 500
@@ -309,6 +319,10 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const r = ruleSchema.parse(b.rule)
     if (r.follow_gate !== 'off' && (r.trigger !== 'comment' || r.channel !== 'instagram'))
       throw new Problem('Follow checks require an Instagram comment trigger.')
+    if (r.follow_gate === 'off' && (r.unlock_url !== null || r.unlock_title !== null))
+      throw new Problem('Final links require a follow check.')
+    const issue = finalIssue(r)
+    if (issue) throw new Problem(issue)
     if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
       throw new Problem('Invalid trigger for this channel.')
     await sql.begin(async (tx) => {
@@ -326,6 +340,8 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         priority: r.priority,
         reply: r.reply,
         follow_gate: r.follow_gate,
+        unlock_url: r.unlock_url,
+        unlock_title: r.unlock_title,
         enabled: false,
       }
       if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
@@ -340,6 +356,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const result =
       await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
    from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
+   and (not ${active}::boolean or r.unlock_title is null or ${Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') === 'true'}::boolean)
    and (not ${active}::boolean or r.follow_gate='off' or
      (c.account=${Deno.env.get('MYCHATS_FOLLOW_UNLOCK_ACCOUNT') ?? ''} and c.label=${'@' + instagramHandle}
       and c.instagram_login='unified' and c.verified_at is not null and c.expires>now()))

@@ -1,8 +1,44 @@
-import type { GateLanguage, Inbound, QuickReply } from './engine.ts'
+import type { GateLanguage, Inbound, QuickReply, Rule } from './engine.ts'
 import { instagramHandle } from './providers.ts'
 
 export type PromptStage = 'open' | 'follow' | 'unknown'
 export const profileUrl = 'https://www.instagram.com/' + instagramHandle + '/'
+
+// Null URL keeps existing free-form messages intact. Only a title selects
+// the button template. A plain destination is part of the same text DM.
+export type FinalMessage = Pick<Rule, 'reply' | 'unlock_url' | 'unlock_title'>
+export function finalText({ reply, unlock_url: url, unlock_title: title }: FinalMessage) {
+  return url && title == null ? reply + '\n' + url : reply
+}
+export function finalIssue(message: FinalMessage, he = false) {
+  const { reply, unlock_url: url, unlock_title: title } = message
+  if (url == null && title == null) return
+  const parsed = url && URL.parse(url)
+  if (
+    !url ||
+    !parsed ||
+    !/^https:\/\/[^/?#]/i.test(url) ||
+    url.length > 2048 ||
+    parsed.username ||
+    parsed.password ||
+    /[\s\\\p{Cc}\p{Cf}]/u.test(url)
+  )
+    return he
+      ? 'יש להזין כתובת HTTPS מלאה ללא פרטי התחברות.'
+      : 'Enter a full HTTPS URL without credentials.'
+  if (title != null) {
+    if (!title.trim() || [...title].length > 20 || /[\p{Cc}\p{Cf}]/u.test(title))
+      return he
+        ? 'יש להזין כותרת של עד 20 תווים בשורה אחת.'
+        : 'Enter a single-line button label of 1–20 characters.'
+    if ([...reply].length > 640)
+      return he ? 'הודעה עם כפתור מוגבלת ל־640 תווים.' : 'Keep the button message within 640 characters.'
+  }
+  if (new TextEncoder().encode(finalText(message)).length > 1000)
+    return he
+      ? 'יש לקצר את ההודעה והקישור ל־1,000 בתים יחד.'
+      : 'Keep the entire message within 1,000 bytes.'
+}
 
 // Shared by the simulator and outbox. The configured reward is deliberately
 // not an argument here. A code is valid for just one prompt in one thread.

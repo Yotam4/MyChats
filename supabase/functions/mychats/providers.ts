@@ -1,4 +1,4 @@
-import { parseJson, payload, type Channel, type QuickReply } from './engine.ts'
+import { parseJson, payload, type Channel, type MessageAction } from './engine.ts'
 export const origin = 'https://mychats-psi.vercel.app'
 // This deployment serves one workspace. Never take the allowed handle from the OAuth request.
 export const instagramHandle = 'ela.maayan'
@@ -530,13 +530,15 @@ export async function send(
   recipient: string,
   comment: string | null,
   body: string,
-  quickReply?: QuickReply,
+  action?: MessageAction,
 ) {
+  if (action && 'type' in action && token.unified?.account !== account)
+    throw new Problem('Website buttons require the verified Unified Login account.')
   const tt = channel === 'tiktok'
   const result = await call(
     graphFor(channel, token, account) + (tt ? 'business/message/send/' : account + '/messages'),
     post(
-      payload(channel, account, recipient, comment, body, quickReply),
+      payload(channel, account, recipient, comment, body, action),
       tt ? { 'Access-Token': token.access } : bearer(token.access),
     ),
   )

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { start } from './fixture.mjs'
-import { parseEvents } from '../supabase/functions/mychats/engine.ts'
+import { parseEvents, payload } from '../supabase/functions/mychats/engine.ts'
 
 const channel = 'instagram'
 const account = '11'
@@ -15,6 +15,15 @@ const message = (person, text, payload, mid = randomUUID(), timestamp = Date.now
 const envelope = (entry) => ({ object: channel, entry: [{ id: account, time: Date.now(), ...entry }] })
 const button = (out) => out.message.quick_replies[0]
 const typed = (out) => out.message.text.split('\n').at(-1)
+const destination = 'https://example.test/trails/map?place=lake&lang=he#route'
+const link = { reply: 'הנה המפה שהבטחנו', unlock_url: destination, unlock_title: 'לפתיחת המפה' }
+const website = { type: 'web_url', url: destination, title: link.unlock_title }
+
+test('Website buttons cannot be used for private comment replies or other channels', () => {
+  assert.throws(() => payload(channel, account, '22', 'comment', link.reply, website))
+  for (const other of ['facebook', 'tiktok'])
+    assert.throws(() => payload(other, account, '22', null, link.reply, website))
+})
 
 test('Instagram messages preserve the quick reply envelope and ignore generic postbacks', () => {
   const m = message('22', 'title', 'opaque')
@@ -59,6 +68,8 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       }
       if (url === 'https://graph.facebook.com/v27.0/11/messages' && init.method === 'POST') {
         sent.push(JSON.parse(init.body))
+        if (failSend === 'reject') return Response.json({ error: { code: 100 } }, { status: 400 })
+        if (failSend === 'missing') return Response.json({})
         if (failSend) throw Error('Synthetic timeout')
         return Response.json({ message_id: randomUUID() })
       }
@@ -71,7 +82,7 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
     assert.equal(result.status, 200, action)
     return result.json()
   }
-  const make = async (media, follow_gate = 'he') => {
+  const make = async (media, follow_gate = 'he', options = {}) => {
     const rule = {
       name: 'Campaign ' + media,
       channel,
@@ -83,6 +94,7 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       mode: 'exact',
       reply: 'PRIVATE ' + media + ' https://example.test/' + media,
       follow_gate,
+      ...options,
     }
     await api('save', { rule })
     return (await api('workspace')).rules.find((r) => r.media === media)
@@ -113,8 +125,8 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
     await work()
     assert.deepEqual([reads, sent.length], before)
   }
-  const startCampaign = async (media, lang = 'he') => {
-    await enable(await make(media, lang))
+  const startCampaign = async (media, lang = 'he', options = {}) => {
+    await enable(await make(media, lang, options))
     const n = sent.length
     const out = await open(media)
     assert.equal(sent.length, n + 1)
@@ -263,6 +275,167 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
         (e) => e.status === 'unknown' && e.reply?.startsWith('PRIVATE 24'),
       ),
     )
+    failSend = false
+  })
+  await t.test(
+    'Validate the final link and require separate approval for a website button',
+    async () => {
+      const draft = await make('40', 'he', link)
+      assert.equal(draft.unlock_url, destination)
+      assert.equal(draft.unlock_title, link.unlock_title)
+      assert.equal(draft.enabled, false)
+      assert.equal((await api('workspace')).followWebsiteButton, false)
+      assert.equal((await request('toggle', { ...draft, enabled: true })).status, 400)
+      for (const invalid of [
+        { follow_gate: 'off' },
+        { channel: 'facebook', trigger: 'dm', media: '' },
+        { unlock_url: null },
+        { unlock_url: 'http://example.test' },
+        { unlock_url: 'javascript:void(0)' },
+        { unlock_url: 'https://user:password@example.test' },
+        { unlock_url: 'https://example.test/with spaces' },
+        { unlock_url: 'https://example.test/' + 'a'.repeat(2048) },
+        { unlock_title: '  ' },
+        { unlock_title: 'a'.repeat(21) },
+        { unlock_title: 'one\ntwo' },
+        { reply: 'a'.repeat(641) },
+        { reply: 'א'.repeat(490), unlock_title: null },
+      ]) {
+        assert.equal(
+          (await request('save', { rule: { ...draft, ...invalid } })).status,
+          400,
+          JSON.stringify(invalid),
+        )
+      }
+      // Saving the off mode removes both fields. No template or profile GET is allowed.
+      await api('save', { rule: { ...draft, follow_gate: 'off', unlock_url: null, unlock_title: null } })
+      const cleared = (await api('workspace')).rules.find((r) => r.id === draft.id)
+      assert.equal(cleared.unlock_url, null)
+      assert.equal(cleared.unlock_title, null)
+      const before = reads
+      await enable(cleared)
+      assert.deepEqual((await open('40')).message, { text: link.reply })
+      assert.equal(reads, before)
+    },
+  )
+  await t.test('Plain URL is a deliberate single text delivery without button approval', async () => {
+    const options = { reply: 'Open the map', unlock_url: destination }
+    const out = await startCampaign('41', 'en', options)
+    lookup = () => Response.json({ is_user_follow_business: true })
+    const yes = message('22', typed(out))
+    const count = sent.length
+    await reply(yes, yes, tap(out))
+    assert.equal(sent.length, count + 1)
+    assert.deepEqual(sent.at(-1), {
+      recipient: { id: '22' },
+      message: { text: options.reply + '\n' + destination },
+    })
+    await expectQuiet(() => reply(yes, tap(out)))
+  })
+  env.MYCHATS_FOLLOW_WEBSITE_BUTTON = 'true'
+  await t.test('Only a fresh true after consent yields one scoped web_url template', async () => {
+    const n = sent.length
+    const initialReads = reads
+    const invitation = await startCampaign('42', 'he', link)
+    const noLeak = () => {
+      const serialized = JSON.stringify(sent.slice(n))
+      for (const field of [destination, link.reply, link.unlock_title, 'web_url', 'attachment'])
+        assert.ok(!serialized.includes(field))
+    }
+    await expectQuiet(async () => {
+      await reply(message('22', destination), message('22', link.unlock_title), tap(invitation, '23'))
+      await reply({ ...tap(invitation), postback: { payload: button(invitation).payload } })
+      const body = envelope({ messaging: [tap(invitation)] })
+      const denied = await request('hooks/instagram', body, {
+        'x-hub-signature-256': 'sha256=' + '0'.repeat(64),
+      })
+      assert.equal(denied.status, 403)
+    })
+    noLeak()
+    lookup = () => Response.json({ is_user_follow_business: false })
+    await reply(message('22', typed(invitation)))
+    const follow = sent.at(-1)
+    assert.match(follow.message.text, /instagram.com\/ela.maayan/)
+    assert.equal(button(follow).title, 'עקבתי, בדקו שוב')
+    noLeak()
+    await expectQuiet(() =>
+      reply(message('22', 'https://www.instagram.com/ela.maayan/'), tap(invitation)),
+    )
+    lookup = () => Response.json({ error: { code: 100 } }, { status: 403 })
+    await reply(tap(follow))
+    const unknown = sent.at(-1)
+    assert.match(unknown.message.text, /לא הצלחנו לאמת/)
+    noLeak()
+    lookup = () => Response.json({ is_user_follow_business: true })
+    const check = tap(unknown)
+    await reply(check, check, tap(unknown))
+    assert.equal(reads, initialReads + 3)
+    assert.equal(sent.length, n + 4)
+    assert.deepEqual(sent.at(-1), {
+      recipient: { id: '22' },
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'button',
+            text: link.reply,
+            buttons: [website],
+          },
+        },
+      },
+    })
+    await expectQuiet(async () => {
+      await reply(check, tap(invitation), tap(follow), tap(unknown), message('22', destination))
+      await open('42')
+    })
+    const [snapshot] =
+      await sql`select unlock_button,gate_button from mychats.events where gate_stage='unlock' and unlock_button is not null`
+    assert.deepEqual(snapshot.unlock_button, website)
+    assert.equal(snapshot.gate_button, false)
+    const events = (await api('workspace')).events.filter((e) => e.unlock_button)
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0].unlock_button, website)
+  })
+  await t.test('Lost approval and unconfirmed invitations withhold the destination', async () => {
+    const held = await startCampaign('43', 'en', link)
+    const n = sent.length
+    lookup = () => {
+      delete env.MYCHATS_FOLLOW_WEBSITE_BUTTON
+      return Response.json({ is_user_follow_business: true })
+    }
+    await reply(tap(held))
+    assert.equal(sent.length, n)
+    env.MYCHATS_FOLLOW_WEBSITE_BUTTON = 'true'
+    failSend = 'reject'
+    const rejected = await startCampaign('44', 'en', link)
+    failSend = false
+    await expectQuiet(() => reply(tap(rejected), message('22', typed(rejected))))
+    assert.equal(JSON.stringify(sent.slice(n)).includes(destination), false)
+  })
+  await t.test('Provider rejection and ambiguous template sends never fall back or retry', async () => {
+    lookup = () => Response.json({ is_user_follow_business: true })
+    for (const [media, failure, status] of [
+      ['45', 'reject', 'failed'],
+      ['46', 'timeout', 'unknown'],
+      ['47', 'missing', 'unknown'],
+    ]) {
+      const opener = await startCampaign(media, 'en', link)
+      const optIn = tap(opener)
+      const n = sent.length
+      failSend = failure
+      await reply(optIn)
+      failSend = false
+      assert.equal(sent.length, n + 1)
+      assert.deepEqual(sent.at(-1).message.attachment.payload.buttons, [website])
+      const [attempt] =
+        await sql`select status,reason from mychats.events where external=${optIn.message.mid}`
+      assert.equal(attempt.status, status)
+      if (failure === 'reject') assert.match(attempt.reason, /rejected request \(100\)/)
+      await expectQuiet(async () => {
+        await reply(optIn, tap(opener), message('22', typed(opener)))
+        await open(media)
+      })
+    }
   })
   assert.equal(unexpected, 0)
 })

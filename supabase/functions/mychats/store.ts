@@ -1,6 +1,6 @@
 import postgres from 'postgres'
-import { gateResponse, promptFor } from './unlock.ts'
-import type { QuickReply, GateLanguage } from './engine.ts'
+import { finalIssue, finalText, gateResponse, promptFor } from './unlock.ts'
+import type { MessageAction, WebsiteButton, GateLanguage } from './engine.ts'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
 import {
   AccessRevoked,
@@ -229,6 +229,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
     const comment = event.kind === 'comment'
     let language: GateLanguage | undefined
     let reward: string | undefined
+    let website: WebsiteButton | undefined
     let reason: string | null = null
     if (
       !link.token_secret ||
@@ -245,7 +246,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select follow_gate,reply from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
+        await tx`select follow_gate,reply,unlock_url,unlock_title from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
       if (!live) reason = 'Rule paused or edited'
       else if (event.gate_stage || live.follow_gate !== 'off') {
         if (
@@ -259,6 +260,8 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
           !link.expires ||
           link.generation !== event.gate_generation ||
           live.follow_gate === 'off' ||
+          (live.unlock_title != null && Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') !== 'true') ||
+          finalIssue(live as Rule) ||
           (check && link.token_secret !== check.ref) ||
           (comment
             ? event.gate_stage !== 'open' || !event.gate_nonce
@@ -269,7 +272,11 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
           reason = 'Follow check unavailable'
         else {
           language = live.follow_gate
-          if (check?.follows === true) reward = live.reply
+          if (check?.follows === true) {
+            reward = finalText(live as Rule)
+            if (live.unlock_title != null)
+              website = { type: 'web_url', url: live.unlock_url, title: live.unlock_title }
+          }
         }
       }
     }
@@ -283,7 +290,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
       return false
     }
     const token = await readSecret<Tokens>(tx, link.token_secret)
-    let quickReply: QuickReply | undefined
+    let action: MessageAction | undefined
     if (language) {
       if (token.unified?.account !== thread.account || !token.access) {
         await tx`update mychats.events set status='skipped',reason='Follow check unavailable' where id=${event.id}`
@@ -293,22 +300,24 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
         if (check.follows === true) {
           event.gate_stage = 'unlock'
           event.reply = reward
+          action = website
         } else {
           event.gate_stage = check.follows === false ? 'follow' : 'unknown'
           event.gate_nonce = crypto.randomUUID()
           const prompt = promptFor(language, event.gate_stage, event.gate_nonce)
           event.reply = prompt.text
-          quickReply = prompt.button
+          action = prompt.button
         }
-        await tx`update mychats.events set gate_stage=${event.gate_stage},gate_nonce=${event.gate_nonce},gate_button=${!!quickReply},
+        await tx`update mychats.events set gate_stage=${event.gate_stage},gate_nonce=${event.gate_nonce},gate_button=${!!action && 'payload' in action},
+          unlock_button=${website ? tx.json(website) : null},
           reply=${event.reply} where id=${event.id}`
       } else if (comment && Deno.env.get('MYCHATS_FOLLOW_OPENING_BUTTON') === 'true') {
-        quickReply = promptFor(language, 'open', event.gate_nonce).button
+        action = promptFor(language, 'open', event.gate_nonce).button
       }
     }
     if (!check)
-      await tx`update mychats.events set status='sending',claimed=now(),gate_button=${!!quickReply} where id=${event.id}`
-    return { event, thread, token, ref: link.token_secret, quickReply }
+      await tx`update mychats.events set status='sending',claimed=now(),gate_button=${!!action} where id=${event.id}`
+    return { event, thread, token, ref: link.token_secret, action }
   })
 }
 export async function drain() {
@@ -332,7 +341,7 @@ export async function drain() {
         thread.destination,
         event.kind === 'comment' ? event.external : null,
         event.reply,
-        task.quickReply,
+        task.action,
       )
       await sql`update mychats.events set status='accepted',provider_id=${receipt},finished=now() where id=${event.id}`
     } catch (e) {
