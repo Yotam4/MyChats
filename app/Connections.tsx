@@ -4,7 +4,7 @@ import {
   api,
   date,
   Dialog,
-  endpoint,
+  hookUrl,
   Icon,
   names,
   Status,
@@ -118,7 +118,7 @@ function Setup({ item, run, close }: { item: Link; run: Task; close: () => void 
           Open developer dashboard <ArrowUpRight size={15} />
         </a>
         <CopyField title="OAuth redirect URL" value={callback} />
-        <CopyField title="Webhook callback URL" value={endpoint + '/hooks/' + c} />
+        <CopyField title="Webhook callback URL" value={hookUrl(c)} />
         {!tt && <CopyField masked title="Verification token · copy before saving" value={verify} />}
         {ig && item.configured && (
           <small>This is a new token. It replaces the previous one only after you save this form.</small>
@@ -321,7 +321,7 @@ export default function Connections({
                     In Meta, open <b>Configure webhooks</b> under Unified Login. Use the token you copied
                     when saving, verify this URL and select <b>comments</b> and <b>messages</b>.
                   </p>
-                  <CopyField title="Webhook callback URL" value={endpoint + '/hooks/instagram'} />
+                  <CopyField title="Webhook callback URL" value={hookUrl('instagram')} />
                   <button className="primary" onClick={() => void run(async () => {})}>
                     Check verification
                   </button>

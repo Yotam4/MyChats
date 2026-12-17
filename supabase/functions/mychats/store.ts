@@ -168,8 +168,10 @@ export async function startFlow(db: DB, thread: string, rule: string) {
 }
 // How many taps on "I followed" get an answer. A new comment starts over.
 export const GATE_TAPS = 5
-// Instagram needs a moment to show a new follow: check a few seconds after the tap.
+// A tap is checked at once, so a follower gets the link right away. Instagram can take a
+// moment to show a new follow: "not yet" after "I followed" is checked again this much later.
 export const GATE_WAIT = 5000
+export const RECHECK = 'Checking the follow again'
 type Reply = { step: 'final'; message: Message } | { step: 'gate'; due: Date } | { reason: string }
 // Lock this person's steps in an automation, so taps that arrive together are answered in turn.
 async function lockFlow(db: DB, thread: string, rule: string) {
@@ -215,7 +217,7 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
   // A tap while the last one is still being checked is not counted.
   if (checking) return { reason: 'Already checking' }
   await set('gating', flow.taps + 1)
-  return { step: 'gate', due: new Date(Date.now() + GATE_WAIT) }
+  return { step: 'gate', due: new Date() }
 }
 // Taps that are answered by design with nothing.
 export const QUIET_TAPS = new Set([
@@ -407,12 +409,23 @@ export async function finishBatches() {
 }
 // After a tap, a follow check is due in a few seconds: wait for it instead of the next
 // one-minute wake-up, so the person gets an answer right away.
+// Send what is due, then stay a little while a follow check is due soon or still being made
+// by another worker: its second look comes 5 s later, and the next cron run is a minute away.
 export async function drainSoon() {
-  await drain()
-  const [due] = await sql`select min(next_attempt) as at from mychats.events
-    where status='queued' and step='gate' and next_attempt <= now() + interval '10 seconds'`
-  if (!due?.at) return
-  await new Promise((done) => setTimeout(done, Math.min(Math.max(+due.at - Date.now(), 0), 6000)))
+  const until = Date.now() + 15000
+  do {
+    await drain()
+    // A check another worker is making now may come back as a second look in 5 s. One stuck
+    // for over 30 s belongs to a stopped worker (the sweep will mark it): don't wait on it.
+    const [due] = await sql`select min(case when status='sending' then now() + interval '1 second'
+        else next_attempt end) as at from mychats.events
+      where step='gate' and (status='sending' and claimed > now() - interval '30 seconds'
+        or status='queued' and next_attempt <= now() + interval '10 seconds')`
+    if (!due?.at) return
+    await new Promise((done) =>
+      setTimeout(done, Math.min(Math.max(+due.at - Date.now(), 0), 6000, until - Date.now())),
+    )
+  } while (Date.now() < until)
   await drain()
 }
 export async function drain() {
@@ -425,7 +438,8 @@ export async function drain() {
 // A follow check that is due: the link for a follower, otherwise the follow message again.
 // Instagram's answers that mean we may not read follow status (spec §6): the owner is warned.
 const FOLLOW_BLOCKED = new Set(['3', '10', '200', '230', 'no_follow_status'])
-type Gated = { step: 'final' | 'follow' | 'again'; message: Message } | { skip: string }
+type Gated =
+  { step: 'final' | 'follow' | 'again'; message: Message } | { skip: string } | { recheck: true }
 async function gateMessage(
   event: Record<string, any>,
   thread: Record<string, any>,
@@ -461,6 +475,8 @@ async function gateMessage(
   }
   if (following) return link
   const again = (flow?.taps ?? 0) > 0
+  // They said they followed: give Instagram a moment before saying "not yet".
+  if (again && event.reason !== RECHECK && !event.attempts) return { recheck: true }
   return {
     step: again ? ('again' as const) : ('follow' as const),
     message: {
@@ -563,6 +579,11 @@ async function send20() {
         )
       // A follow check picks its message now; it is recorded once Instagram took it.
       const gated = event.step === 'gate' ? await gateMessage(event, thread, token) : null
+      if (gated && 'recheck' in gated) {
+        await sql`update mychats.events set status='queued',reason=${RECHECK},
+          next_attempt=now()+${GATE_WAIT}::int*interval '1 millisecond' where id=${event.id}`
+        continue
+      }
       if (gated && 'skip' in gated) {
         await sql`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
           review_note=${'Tap: ' + gated.skip},finished=now() where id=${event.id}`

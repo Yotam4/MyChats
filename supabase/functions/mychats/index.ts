@@ -43,7 +43,54 @@ import { BOT, click } from './links.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
-const hook = (channel: Channel) => base + '/functions/v1/mychats/hooks/' + channel
+// Supabase runs the function in the region nearest the caller, but every query goes to the
+// database's region: from Paris or Virginia (where Meta's webhooks land) to Mumbai, each of a
+// reply's ~20 queries crosses continents, ~4 s in all. So requests run next to the database.
+const DB_REGION = Deno.env.get('MYCHATS_DB_REGION') ?? 'ap-south-1'
+const PINNED = 'forceFunctionRegion'
+const hook = (channel: Channel) =>
+  base + '/functions/v1/mychats/hooks/' + channel + '?' + PINNED + '=' + DB_REGION
+// Hand a request from another region to the database's region, once. Returns its answer,
+// null to answer here (no handover, or one that failed for a webhook or link tap, which are safe
+// to run twice), or 'unavailable' for an app action that may already have run there.
+const HOP = 'x-mychats-hop'
+const OURS = 'x-mychats'
+async function nearDatabase(req: Request, url: URL, route: string[]) {
+  const here = Deno.env.get('SB_REGION')
+  if (!here || here === DB_REGION || url.searchParams.has(PINNED) || req.headers.has(HOP)) return null
+  // The URL parser has already resolved any dot segments, so this path stays inside mychats.
+  const at = route.indexOf('mychats')
+  if (at < 0) return null
+  // A webhook or link tap is safe to answer here if the handover fails (events are deduped);
+  // an app action may already have run there, so it waits longer and is never run twice.
+  const safe = route.at(-2) === 'hooks' || req.method === 'GET' || req.method === 'HEAD'
+  try {
+    const to = new URL(base + '/functions/v1/' + route.slice(at).join('/'))
+    url.searchParams.forEach((v, k) => to.searchParams.append(k, v))
+    to.searchParams.set(PINNED, DB_REGION)
+    const body =
+      req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.clone().arrayBuffer()
+    const forward = new Headers(req.headers)
+    for (const h of ['host', 'accept-encoding', 'connection', 'keep-alive', 'transfer-encoding'])
+      forward.delete(h)
+    forward.set(HOP, '1')
+    const res = await fetch(to, {
+      method: req.method,
+      headers: forward,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(safe ? 8000 : 30000),
+    })
+    // A gateway error (region busy or down) is not our answer: treat it as no answer.
+    if (res.status >= 500 && !res.headers.has(OURS)) throw Error('Gateway ' + res.status)
+    const back = new Headers(res.headers)
+    back.delete('content-encoding')
+    back.delete('content-length')
+    return new Response(res.body, { status: res.status, headers: back })
+  } catch {
+    return safe ? null : ('unavailable' as const)
+  }
+}
 const uuid = z.string().uuid()
 const platform = z.enum(channels)
 const text = z
@@ -703,7 +750,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
           throw new Problem('Disconnect the previous account before changing it.')
         const ref = await saveSecret(tx, grant.tokens, current.token_secret)
         await tx`update mychats.channels set token_secret=${ref},account=${grant.account},label=${grant.label},expires=${grant.expires},issue=null,fields=${FIELDS[channel]},buttons_rejected=null,follow_issue=null,generation=gen_random_uuid() where channel=${channel}`
-        await tx`update mychats.runtime set endpoint=${base + '/functions/v1/mychats/recover'}`
+        await tx`update mychats.runtime set endpoint=${base + '/functions/v1/mychats/recover?' + PINNED + '=' + DB_REGION}`
       })
     } else throw new Problem('Unknown action.', 404)
   }
@@ -743,7 +790,19 @@ async function webhook(req: Request, url: URL, channel: Channel) {
   }
   return new Response('OK')
 }
+// Every answer we give is marked, so a handover can tell it from a gateway's error page.
 Deno.serve(async (req) => {
+  const res = await handle(req)
+  try {
+    res.headers.set(OURS, '1')
+    return res
+  } catch {
+    const headers = new Headers(res.headers)
+    headers.set(OURS, '1')
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+  }
+})
+async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url),
     route = url.pathname.split('/').filter(Boolean),
     action = route.at(-1)!
@@ -754,6 +813,17 @@ Deno.serve(async (req) => {
     'Cache-Control': 'no-store',
   }
   if (req.method === 'OPTIONS') return new Response(null, { headers })
+  if (Number(req.headers.get('content-length')) > 1048576)
+    return Response.json({ error: 'Too large.' }, { status: 413, headers })
+  const moved = await nearDatabase(req, url, route)
+  if (moved === 'unavailable')
+    return Response.json(
+      {
+        error: 'MyChats didn’t answer in time. This may have gone through: refresh before trying again.',
+      },
+      { status: 503, headers },
+    )
+  if (moved) return moved
   try {
     // A tracked link button: count the click, then go to the owner's link. The destination
     // only ever comes from our table, so this cannot send anyone elsewhere.
@@ -804,4 +874,4 @@ Deno.serve(async (req) => {
     if (err.status === 500) console.error('Request failed', e instanceof Error ? e.name : 'Unknown')
     return Response.json({ error: err.message }, { status: err.status, headers })
   }
-})
+}

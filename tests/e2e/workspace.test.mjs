@@ -204,7 +204,7 @@ test('Private workspace in Chromium', async (t) => {
     assert.deepEqual(seen.exchanges.at(-1), ['approved', origin])
     assert.deepEqual(seen.registered.at(-1), [
       'DIRECT_MESSAGE',
-      'https://test.invalid/functions/v1/mychats/hooks/tiktok',
+      'https://test.invalid/functions/v1/mychats/hooks/tiktok?forceFunctionRegion=ap-south-1',
     ])
     assert.ok(!(await (await request('workspace')).text()).includes(secret))
   })
