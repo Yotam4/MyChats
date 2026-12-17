@@ -8,7 +8,7 @@ import {
   inbound,
   names,
   Status,
-  stepNames,
+  stepLine,
   type Workspace,
   type Task,
 } from './shared'
@@ -44,8 +44,8 @@ export function Activity({ ws }: { ws: Workspace }) {
                       {thread?.label || 'Contact'} · {inbound(e)}
                     </b>
                     <small>
-                      {e.reason ||
-                        [e.step && stepNames[e.step], ws.rules.find((r) => r.id === e.rule_id)?.name]
+                      {(e.kind === 'followup' ? stepLine(e) : e.reason) ||
+                        [stepLine(e), ws.rules.find((r) => r.id === e.rule_id)?.name]
                           .filter(Boolean)
                           .join(' · ') ||
                         'Manual response'}
@@ -207,7 +207,12 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                     </div>
                   )}
                   <small>
-                    {[e.step && stepNames[e.step], e.status, e.reason].filter(Boolean).join(' · ')}
+                    {(e.kind === 'followup' && e.status === 'skipped'
+                      ? [stepLine(e)]
+                      : [stepLine(e), e.status, e.reason]
+                    )
+                      .filter(Boolean)
+                      .join(' · ')}
                   </small>
                 </div>
               ))}

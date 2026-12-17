@@ -361,7 +361,8 @@ async function workspace(email: string, summary: boolean, since?: Date) {
     const [delta] = await sql`
       with changed as materialized (
         select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-          e.created,e.media,e.outcome,e.review_note,e.step,e.message
+          e.created,e.media,e.outcome,e.review_note,e.step,e.message,
+          exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
         from mychats.events e join mychats.threads t on t.id=e.thread
         join mychats.channels c using(channel,account)
         where e.changed > ${since} and not (e.batch is not null and e.status in ('held','skipped'))
@@ -391,7 +392,8 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   const [activity] = await sql`
     with recent as materialized (
       select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-        e.created,e.media,e.outcome,e.review_note,e.step,e.message
+        e.created,e.media,e.outcome,e.review_note,e.step,e.message,
+          exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
       -- Catch-up rows waiting for confirm, or skipped by it, live on the catch-up screen.

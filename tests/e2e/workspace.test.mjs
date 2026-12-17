@@ -431,6 +431,30 @@ test('Private workspace in Chromium', async (t) => {
     assert.ok(await btn('Save rule').isDisabled())
     await visible('Write every message before saving.')
     await field('Follow message').fill('Follow @ela.maayan, then tap')
+    // Follow-ups: off until switched on, with the Hebrew defaults ready.
+    const remind = page.getByRole('switch', { name: 'Remind them if they don’t follow' })
+    const nudge = page.getByRole('switch', { name: 'Nudge them if they don’t open the link' })
+    assert.equal(await remind.getAttribute('aria-checked'), 'false')
+    await remind.click()
+    await page.getByLabel('Remind them if they don’t follow: wait').selectOption('180')
+    assert.equal(
+      await field('Remind them if they don’t follow: text').inputValue(),
+      'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור',
+    )
+    await visible('Sent with your “I followed” button.')
+    await nudge.click()
+    await field('Nudge them if they don’t open the link: text').fill('')
+    assert.ok(await btn('Save rule').isDisabled())
+    await field('Nudge them if they don’t open the link: text').fill('The guide is waiting 👇')
+    // Without the opening message nobody taps, so a nudge can't be sent.
+    await page.getByLabel(/^Channel/).selectOption('facebook')
+    await page.getByRole('switch', { name: 'Opening message' }).click()
+    assert.ok(await nudge.isDisabled())
+    await visible('Turn on the opening message: their tap is what lets us message them again.')
+    await page.getByRole('switch', { name: 'Opening message' }).click()
+    assert.equal(await nudge.getAttribute('aria-checked'), 'true', 'the nudge comes back')
+    await page.getByLabel(/^Channel/).selectOption('instagram')
+    await click('Choose Hidden spring')
     // Only Instagram shows who follows you: on Facebook the follow step steps aside, and
     // comes back with Instagram.
     await page.getByLabel(/^Channel/).selectOption('facebook')
@@ -461,6 +485,28 @@ test('Private workspace in Chromium', async (t) => {
     await btn('follows').click()
     await card('I followed').click()
     await page.locator('.msgCard a', { hasText: 'Guide' }).waitFor()
+    // Skip ahead: the reminder goes to someone who still doesn't follow; once they follow,
+    // the link goes instead. A click skips the nudge.
+    await click('Start over')
+    await btn('doesn’t follow').click()
+    await card('Send me the guide').click()
+    await click('Skip ahead 3 h → reminder')
+    await visible('3 h later')
+    await page.locator('.msgCard', { hasText: 'רק מזכירים' }).waitFor()
+    await visible('No follow-up waiting')
+    await btn('follows').click()
+    await card('I followed').click()
+    await click('Skip ahead 1 h → nudge')
+    await page.locator('.msgCard', { hasText: 'The guide is waiting' }).waitFor()
+    await click('Start over')
+    await card('Send me the guide').click()
+    // Open the link without leaving for it: the preview counts the click.
+    const link = page.locator('.msgCard a', { hasText: 'Guide' })
+    await link.evaluate((a) => a.addEventListener('click', (e) => e.preventDefault(), { once: true }))
+    await link.click()
+    await visible('Clicked')
+    await click('Skip ahead 1 h → nudge')
+    await visible('Nudge skipped: they clicked the link')
     if (process.env.SCREENSHOTS) {
       // Let the last bubble finish its entrance.
       await page.waitForTimeout(300)
@@ -485,8 +531,12 @@ test('Private workspace in Chromium', async (t) => {
         text: 'Follow @ela.maayan, then tap',
         button: 'I followed',
         again: 'Not yet! Follow and tap again',
+        remind: { text: 'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור', after: 180 },
       },
-      final: { links: [{ label: 'Guide', url: 'https://example.com/guide' }] },
+      final: {
+        links: [{ label: 'Guide', url: 'https://example.com/guide' }],
+        nudge: { text: 'The guide is waiting 👇', after: 60 },
+      },
     })
     // Live: the comment gets the opening; taps go through the follow check.
     await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
@@ -537,11 +587,19 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(more.length, 0)
     assert.equal(guide.title, 'Guide')
     assert.match(guide.url, /\/functions\/v1\/mychats\/l\/[0-9A-Za-z]{8}$/)
+    // The nudge waits an hour; they open the link through the redirect.
+    const [queued] = await sql`select step,extract(epoch from next_attempt-now())::int as wait
+      from mychats.events where kind='followup' and rule_id=${rule.id} and status='queued'`
+    assert.equal(queued.step, 'nudge')
+    assert.ok(queued.wait > 3500 && queued.wait <= 3600)
+    const code = guide.url.split('/l/')[1]
+    const opened = await handler(new Request('https://test.invalid/mychats/l/' + code))
+    assert.equal(opened.status, 302)
     // Activity and the Inbox show the person's path.
     await click('Refresh')
     await click('Activity')
     await visible('noa.hikes · Tapped “I followed”')
-    await visible('Link sent · Spring guide')
+    await visible('Link sent · Clicked · Spring guide')
     await visible('Follow message · Spring guide')
     await click('Inbox')
     await page.locator('.contacts button').filter({ hasText: 'noa.hikes' }).first().click()

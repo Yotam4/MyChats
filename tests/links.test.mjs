@@ -96,6 +96,10 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   )
 
   // 3. A click: 302 to the real link, counted once in first_click.
+  const changed = async () =>
+    +(await sql`select changed from mychats.events where id=${event.id}`)[0].changed
+  const unclicked = await changed()
+  await new Promise((r) => setTimeout(r, 20))
   let res = await open(sent[1])
   assert.equal(res.status, 302)
   assert.equal(res.headers.get('location'), links[1].url)
@@ -105,8 +109,17 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   assert.equal(first.clicks, 1)
   assert.ok(first.first_click)
   results.push({ case: 'click', status: res.status, clicks: 1 })
+  // The first click touches its event, so Activity's next refresh shows "Clicked".
+  const touched = await changed()
+  assert.ok(touched > unclicked, 'the first click touches the event')
+  // Activity reads it: the full workspace and the refresh since before the click.
+  const full = await api('workspace', {})
+  assert.equal(full.events.find((e) => e.id === event.id).clicked, true)
+  const delta = await api('workspace', { since: new Date(unclicked).toISOString() })
+  assert.equal(delta.events.find((e) => e.id === event.id)?.clicked, true)
   await new Promise((r) => setTimeout(r, 20))
   await open(sent[1])
+  assert.equal(await changed(), touched, 'later clicks leave the event alone')
   const second = await row(sent[1])
   assert.equal(second.clicks, 2)
   assert.equal(+second.first_click, +first.first_click, 'first_click stays the first')

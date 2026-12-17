@@ -1302,6 +1302,102 @@ button.text {
   padding-inline-start: 14px;
   border-inline-start: 2px solid var(--line);
 }
+/* A follow-up hangs under the message it follows, like a waiting step. */
+.follow {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed #c9cbe0;
+  border-radius: 12px;
+  background: #fbfbfe;
+}
+.follow[data-on='true'] {
+  border-style: solid;
+  border-color: #d8d4fb;
+  background: #f7f6ff;
+}
+.follow .wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--sub);
+}
+.follow .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 999px;
+  padding: 0 4px 0 12px;
+  min-height: 44px;
+  color: var(--accent);
+}
+.follow .pill select {
+  width: auto;
+  border: none;
+  background: transparent;
+  padding: 8px 6px;
+  min-height: 0;
+  font-weight: 600;
+  color: inherit;
+}
+.follow .pill select:focus {
+  outline: none;
+}
+.follow .pill:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.follow .count {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.follow .why {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sub);
+}
+.chat .later {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+  margin: 10px 0 4px;
+}
+.chat .later::before,
+.chat .later::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #d8d4fb;
+}
+.msgCard a .clicked {
+  font-size: 11px;
+  color: #1f8a5b;
+  font-weight: 600;
+}
+button.skip {
+  min-height: 44px;
+  border: 1px solid #d8d4fb;
+  background: #f7f6ff;
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+button.skip:disabled {
+  color: var(--sub);
+  background: white;
+  border-color: var(--line);
+  cursor: default;
+}
 .links {
   display: grid;
   gap: 8px;

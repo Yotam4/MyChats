@@ -57,8 +57,14 @@ export async function track(db: DB, event: string, m: Message, base: string): Pr
 export async function click(db: DB, code: string, count: boolean): Promise<string | null> {
   if (!CODE.test(code)) return null
   const [row] = count
-    ? await db`update mychats.links set clicks=clicks+1,first_click=coalesce(first_click,now())
-        where code=${code} returning url`
+    ? // The first click touches its event, so Activity's next refresh shows "Clicked".
+      await db`with l as (
+          update mychats.links set clicks=clicks+1,first_click=coalesce(first_click,now())
+          where code=${code} returning url,event,first_click=now() as first
+        ), touched as (
+          update mychats.events set changed=now() where id=(select event from l where first)
+        )
+        select url from l`
     : await db`select url from mychats.links where code=${code}`
   return (row && asHref(row.url)) || null
 }
