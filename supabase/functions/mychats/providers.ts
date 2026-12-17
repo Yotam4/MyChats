@@ -658,6 +658,16 @@ export async function lastMessageTo(account: string, token: Tokens, person: stri
   return last
 }
 // A public reply under a comment.
+// Whether the person follows this Instagram account. Instagram answers only once the
+// person wrote to us or tapped a button (their consent); otherwise it refuses (Rejected).
+export async function follows(account: string, token: Tokens, person: string) {
+  const data = await call(
+    query(graphFor('instagram', token, account) + person, { fields: 'is_user_follow_business' }),
+    { headers: bearer(token.access) },
+  )
+  if (typeof data.is_user_follow_business !== 'boolean') throw new Rejected('no_follow_status')
+  return data.is_user_follow_business as boolean
+}
 export async function publicReply(account: string, token: Tokens, comment: string, text: string) {
   const result = await call(
     graphFor('instagram', token, account) + comment + '/replies',

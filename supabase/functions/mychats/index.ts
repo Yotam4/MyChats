@@ -20,6 +20,7 @@ import {
   discover,
   manual,
   drain,
+  drainSoon,
   recover,
   replyWindow,
 } from './store.ts'
@@ -665,7 +666,7 @@ async function webhook(req: Request, url: URL, channel: Channel) {
   if (events.length) {
     await ingest(events)
     await sql`update mychats.channels set received_at=now(),signed_at=now() where channel=${channel} and generation=${row.generation}`
-    EdgeRuntime.waitUntil(drain())
+    EdgeRuntime.waitUntil(drainSoon())
   }
   return new Response('OK')
 }
