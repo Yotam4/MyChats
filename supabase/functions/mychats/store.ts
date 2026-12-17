@@ -471,10 +471,12 @@ async function send20() {
         }
       const asText = async (m: Message) => {
         // Tracked links are longer: past Meta's 1000 bytes, the text carries the owner's own.
-        const text = bytes(plainText(m)) > 1000 ? plainText(message) : plainText(m)
-        const id = await deliver({ text })
+        const owner = m !== message && bytes(plainText(m)) > 1000
+        const id = await deliver({ text: plainText(owner ? message : m) })
         // The inbox keeps the owner's own links, not the tracked ones that went out.
         await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
+        // Untracked after all: no codes, so nothing waits on a click that cannot be counted.
+        if (owner) await sql`delete from mychats.links where event=${event.id}`
         return id
       }
       const attempt = async (m: Message) => {
@@ -499,9 +501,10 @@ async function send20() {
         try {
           receipt = await attempt(sent)
         } catch (e) {
-          // Meta refused our tracked link: nothing went out. Send the owner's own links, untracked.
+          // Meta refused the message with our tracked links: nothing went out. Try once more with
+          // the owner's own links, untracked (it may have refused for another reason too).
           if (!(e instanceof Rejected) || sent === message) throw e
-          console.warn("Tracked link refused, sending the owner's link", e.code)
+          console.warn("Refused with tracked links; trying the owner's links", e.code)
           await sql`delete from mychats.links where event=${event.id}`
           receipt = await attempt(message)
         }
@@ -520,15 +523,18 @@ async function send20() {
       // A follow check sent again later chooses its message again.
       // Send this again later, in one statement. A follow check chooses its message again,
       // unless the steps started over meanwhile: then it is no longer wanted.
-      const later = (db: DB, until: Date, reason: string, attempt: number) =>
-        event.step === 'gate'
+      // A follow check's codes go too: its next run may not send the link.
+      const later = async (db: DB, until: Date, reason: string, attempt: number) => {
+        if (event.step === 'gate') await db`delete from mychats.links where event=${event.id}`
+        return await (event.step === 'gate'
           ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
               attempts=e.attempts+${attempt}::int,
               status=case when f.started > e.created then 'skipped' else 'queued' end,
               reason=case when f.started > e.created then 'Steps started over' else ${reason}::text end
               from mychats.flows f where e.id=${event.id} and f.thread=e.thread and f.rule_id=e.rule_id`
           : db`update mychats.events set status='queued',attempts=attempts+${attempt}::int,
-              next_attempt=${until},reason=${reason} where id=${event.id}`
+              next_attempt=${until},reason=${reason} where id=${event.id}`)
+      }
       if (e instanceof Throttled) {
         // Meta refused the call: pause the whole channel, then send this reply again.
         await sql.begin(async (tx) => {

@@ -224,6 +224,7 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
 
   // 10. Meta refuses our tracked link: the message goes again with the owner's own link.
   refuse = (b) => JSON.stringify(b).includes('/l/')
+  const before = sends.length
   await comment('305')
   await drain()
   refuse = null
@@ -238,6 +239,9 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
     0,
     'no codes for an untracked message',
   )
+  assert.equal(sends.length, before + 1, 'one message went out')
+  const [flag] = await sql`select buttons_rejected from mychats.channels where channel='instagram'`
+  assert.equal(flag.buttons_rejected, null, 'link buttons were not what Instagram refused')
   results.push({ case: 'tracked link refused', status: 'accepted', clicks: 'owner link' })
 
   // 11. Text fallback near Meta's 1000 bytes: tracked links would pass it, so the owner's go.
@@ -250,6 +254,14 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   const text = sends.at(-1).message.text
   assert.ok(new TextEncoder().encode(text).length <= 1000, 'within 1000 bytes')
   assert.match(text, /L1: https:\/\/x\.co\/1/)
+  const [long] =
+    await sql`select e.id,e.reply from mychats.events e join mychats.threads t on t.id=e.thread where t.person='306'`
+  assert.equal(long.reply, text, 'the inbox shows what went out')
+  assert.equal(
+    (await sql`select count(*)::int as n from mychats.links where event=${long.id}`)[0].n,
+    0,
+    'untracked: no codes',
+  )
   results.push({ case: 'text fallback, long', status: 'sent', clicks: 'owner links' })
 
   // 12. Bots, but not ordinary phones whose name ends in "bot".
@@ -257,7 +269,21 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   assert.ok(BOT.test('WhatsApp/2.23.20.0 A'))
   assert.ok(BOT.test('TelegramBot (like TwitterBot)'))
   assert.ok(!BOT.test('Mozilla/5.0 (Linux; Android 12; Cubot X30) AppleWebKit/537.36 Instagram 300.0'))
-  assert.ok(!BOT.test('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Instagram 312.0'))
+  assert.ok(BOT.test('Mozilla/5.0 (compatible; Applebot/0.1; +http://www.apple.com/go/applebot)'))
+  for (const ua of [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Instagram 312.0',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/470.0.0.40.97;FBBV/621012474;FBDV/iPhone14,5;FBMD/iPhone;FBSN/iOS;FBSV/17.5;FBSS/3;FBCR/;FBID/phone;FBLC/he_IL;FBOP/5]',
+    'Mozilla/5.0 (Linux; Android 14; SM-S918B Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.6367.82 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/464.0.0.53.105;]',
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A.240505.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.6367.179 Mobile Safari/537.36 Instagram 331.0.0.37.90 Android (34/14; 420dpi; 1080x2400; Google/google; Pixel 8; shiba; shiba; he_IL; 601420812)',
+  ])
+    assert.ok(!BOT.test(ua), ua)
+
+  // 13. The database is down: a plain-text page, not the app's JSON error.
+  await sql`alter table mychats.links rename to links_off`
+  res = await open(heb)
+  await sql`alter table mychats.links_off rename to links`
+  assert.equal(res.status, 503)
+  assert.match(res.headers.get('content-type'), /^text\/plain/)
 
   console.table(results)
 })

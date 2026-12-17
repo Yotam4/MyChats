@@ -5,7 +5,7 @@ export const CODE = /^[0-9A-Za-z]{8}$/
 // Link-preview crawlers and scanners (Meta's, and those that fire when a link is forwarded):
 // they get the redirect, but are not counted as a click.
 export const BOT =
-  /facebookexternalhit|facebot|meta-externalagent|whatsapp|telegrambot|slackbot|discordbot|twitterbot|linkedinbot|skypeuripreview|googlebot|bingbot|\bbot\b|crawler|spider|preview/i
+  /facebookexternalhit|facebot|meta-externalagent|whatsapp|telegrambot|slackbot|discordbot|twitterbot|linkedinbot|skypeuripreview|googlebot|bingbot|\bbot\b|bot\/|\+https?:\/\/|crawler|spider|preview/i
 const ABC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 export function newCode() {
   let out = ''
@@ -53,12 +53,12 @@ export async function track(db: DB, event: string, m: Message, base: string): Pr
   }
 }
 // Where a code leads. Counts the click unless `count` is false (a bot or a HEAD request).
-// Stored links are already in browser form (asHref); one that is not leads nowhere.
+// One statement: the click is counted and the link returned, in browser form (asHref).
 export async function click(db: DB, code: string, count: boolean): Promise<string | null> {
   if (!CODE.test(code)) return null
-  const [row] = await db`select url from mychats.links where code=${code}`
-  const to = row && asHref(row.url)
-  if (to && count)
-    await db`update mychats.links set clicks=clicks+1,first_click=coalesce(first_click,now()) where code=${code}`
-  return to || null
+  const [row] = count
+    ? await db`update mychats.links set clicks=clicks+1,first_click=coalesce(first_click,now())
+        where code=${code} returning url`
+    : await db`select url from mychats.links where code=${code}`
+  return (row && asHref(row.url)) || null
 }
