@@ -1,0 +1,527 @@
+[
+{
+"rule": "guide",
+"text": "מדריך",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך!!",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך 🙏",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך🙏🙏",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "המדריך בבקשה",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "אשמח למדריך",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "אפשר את המדריך?",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "ולמדריך",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "שהמדריך יגיע אליי",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "במדריך הזה",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "כמדריך",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מַדְרִיךְ",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "MADRICH",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "guide",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "GUIDE please",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "the guide!",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "guides",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "guidebook",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "מדריכים",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "מדריכה",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "תמדריך",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "אמדריך",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "מדריךים",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "מה זה?",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "🙏",
+"expect": false
+},
+{
+"rule": "guide",
+"text": "send me the guide 😍",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "Guide plz",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך!!! ❤️❤️",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "רוצה מדריך למעיינות",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "@ela.maayan מדריך",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך.",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "\"מדריך\"",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "(מדריך)",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "מדריך,תודה",
+"expect": true
+},
+{
+"rule": "guide",
+"text": "ממדריך",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "מדריכים",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "המדריכים",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "מדריכה",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "guides",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "guidebook",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "מדריך",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "למדריכים שלכם",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "דריך",
+"expect": false
+},
+{
+"rule": "guideEndings",
+"text": "תמדריכים",
+"expect": false
+},
+{
+"rule": "spring",
+"text": "מעיין",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "מעיינות",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "המעיינות בצפון",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "למעיינות",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "ממעיין",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "מעין",
+"expect": false
+},
+{
+"rule": "spring",
+"text": "עין",
+"expect": false
+},
+{
+"rule": "spring",
+"text": "מעיינות!!",
+"expect": true
+},
+{
+"rule": "spring",
+"text": "מקום יפה",
+"expect": false
+},
+{
+"rule": "link",
+"text": "לינק",
+"expect": true
+},
+{
+"rule": "link",
+"text": "הלינק",
+"expect": true
+},
+{
+"rule": "link",
+"text": "הלינק בבקשה 🙏",
+"expect": true
+},
+{
+"rule": "link",
+"text": "קישור",
+"expect": true
+},
+{
+"rule": "link",
+"text": "שלחו לי את הקישור",
+"expect": true
+},
+{
+"rule": "link",
+"text": "לקישור",
+"expect": true
+},
+{
+"rule": "link",
+"text": "link",
+"expect": true
+},
+{
+"rule": "link",
+"text": "LINK!!!",
+"expect": true
+},
+{
+"rule": "link",
+"text": "link please",
+"expect": true
+},
+{
+"rule": "link",
+"text": "links",
+"expect": false
+},
+{
+"rule": "link",
+"text": "linkedin",
+"expect": false
+},
+{
+"rule": "link",
+"text": "מה המחיר? לינק",
+"expect": false
+},
+{
+"rule": "link",
+"text": "price link",
+"expect": false
+},
+{
+"rule": "link",
+"text": "what is the price",
+"expect": false
+},
+{
+"rule": "link",
+"text": "לינק 🔗",
+"expect": true
+},
+{
+"rule": "link",
+"text": "https://example.com",
+"expect": false
+},
+{
+"rule": "link",
+"text": "לינקים",
+"expect": false
+},
+{
+"rule": "link",
+"text": "וקישור",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "🔥",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "🔥🔥🔥",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "wow🔥",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "🔥 מדהים",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "מדהים",
+"expect": false
+},
+{
+"rule": "fire",
+"text": "❤️",
+"expect": false
+},
+{
+"rule": "fire",
+"text": "🔥❤️",
+"expect": true
+},
+{
+"rule": "fire",
+"text": "🙌",
+"expect": false
+},
+{
+"rule": "thumb",
+"text": "👍",
+"expect": true
+},
+{
+"rule": "thumb",
+"text": "👍🏽",
+"expect": true
+},
+{
+"rule": "thumb",
+"text": "👍🏿👍🏿",
+"expect": true
+},
+{
+"rule": "thumb",
+"text": "👎",
+"expect": false
+},
+{
+"rule": "thumb",
+"text": "ok 👍🏻",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כן",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כן!",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כֵּן",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כן בטח",
+"expect": false
+},
+{
+"rule": "exact",
+"text": "אכן",
+"expect": false
+},
+{
+"rule": "exact",
+"text": "בכן",
+"expect": false
+},
+{
+"rule": "exact",
+"text": "yes",
+"expect": false
+},
+{
+"rule": "any",
+"text": "יפה",
+"expect": true
+},
+{
+"rule": "any",
+"text": "😍",
+"expect": true
+},
+{
+"rule": "any",
+"text": "wow",
+"expect": true
+},
+{
+"rule": "any",
+"text": "ספאם",
+"expect": false
+},
+{
+"rule": "any",
+"text": "this is spam",
+"expect": false
+},
+{
+"rule": "any",
+"text": "ספאמר",
+"expect": true
+},
+{
+"rule": "any",
+"text": "",
+"expect": false
+},
+{
+"rule": "any",
+"text": "   ",
+"expect": false
+},
+{
+"rule": "any",
+"text": "🔥",
+"expect": true
+},
+{
+"rule": "any",
+"text": "?",
+"expect": false
+},
+{
+"rule": "family",
+"text": "👨‍👩‍👧",
+"expect": true
+},
+{
+"rule": "family",
+"text": "👨",
+"expect": true
+},
+{
+"rule": "family",
+"text": "👩",
+"expect": false
+}
+]
