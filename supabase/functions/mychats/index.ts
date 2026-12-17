@@ -320,7 +320,7 @@ const DELTA_LIMIT = 500
 // Open catch-ups and those that ended in the last week, with a tally of their replies.
 async function batches() {
   return await sql`
-    select b.id,b.media,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,b.issue,b.public_enabled,
+    select b.id,b.media,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,b.unreadable,b.issue,b.public_enabled,
       b.public_texts,b.custom_reply,b.rule_id,b.since,b.created,b.finished,
       coalesce((select json_object_agg(k, n) from (
         select e.status || ':' || e.action as k, count(*)::int as n from mychats.events e

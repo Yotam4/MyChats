@@ -14,6 +14,8 @@ create table mychats.batches (
   checked int not null default 0,
   -- 'unavailable' when Instagram would not show DM history: only MyChats and public replies count.
   dm_check text not null default 'ok' check (dm_check in ('ok','unavailable')),
+  -- People whose DM history could not be read (they count as not answered).
+  unreadable int not null default 0,
   issue text,
   -- A worker holds the batch while it steps, so two never read the same page.
   lease timestamptz,
@@ -67,8 +69,10 @@ begin
       select net.http_post(url:=r.endpoint,headers:=jsonb_build_object('x-worker-secret',s.decrypted_secret),body:='{}'::jsonb)
       from mychats.runtime r join vault.decrypted_secrets s on s.id=r.worker_secret
       where r.endpoint is not null and (
-        exists(select 1 from mychats.events where status='queued' and (next_attempt is null or next_attempt<=now()))
-        or exists(select 1 from mychats.batches where status in ('scanning','checking'))
+        exists(select 1 from mychats.events e where e.status='queued'
+          and (e.next_attempt is null or e.next_attempt<=now())
+          and (e.batch is null or exists(select 1 from mychats.batches b where b.id=e.batch and b.status='sending')))
+        or exists(select 1 from mychats.batches where status in ('scanning','checking','sending'))
         or (extract(minute from now()) = 0 and exists(select 1 from mychats.channels
           where expires < now()+interval '8 hours' and token_secret is not null)));
     $job$);

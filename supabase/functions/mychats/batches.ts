@@ -4,6 +4,7 @@ import { day, matches, type Rule } from './engine.ts'
 import {
   AccessRevoked,
   Problem,
+  Rejected,
   Throttled,
   Transient,
   commentPage,
@@ -11,7 +12,7 @@ import {
   media as recentMedia,
   type Tokens,
 } from './providers.ts'
-import { markRevoked, readSecret, sql, type DB } from './store.ts'
+import { finishBatches, markRevoked, readSecret, sql, type DB } from './store.ts'
 
 // Meta allows a private reply within 7 days of a comment. Leave time for the queue to reach it.
 export const PRIVATE_AGE = 7 * day - 3 * 3600000
@@ -72,18 +73,25 @@ export async function startBatch(post: string, actor: string) {
   }
 }
 
+// Graph codes that mean the app may not read conversations at all.
+const PERMISSION = new Set(['3', '10', '200', '230'])
 const retryable = (error: unknown) =>
   error instanceof Throttled || error instanceof Transient || !(error instanceof Problem)
 // One worker at a time per batch, for at most one step.
 async function lease(id: string) {
   const [batch] = await sql`update mychats.batches set lease=now()+interval '70 seconds'
-    where id=${id} and status in ('scanning','checking') and (lease is null or lease<now()) returning *`
+    where id=${id} and status in ('scanning','checking') and (lease is null or lease<now()) returning *, lease::text as lease_key`
   return batch
 }
 async function fail(id: string, issue: string) {
-  await sql`update mychats.batches set status='failed',issue=${issue},finished=now(),lease=null where id=${id}`
-  await sql`update mychats.events set status='skipped',reason='Catch-up stopped',outcome='resolved',
-    review_note='Catch-up: stopped' where batch=${id} and status='held'`
+  await sql.begin(async (tx) => {
+    // Only a batch still reading can fail: never undo a cancel.
+    const [failed] = await tx`update mychats.batches set status='failed',issue=${issue},finished=now()
+      where id=${id} and status in ('scanning','checking') returning id`
+    if (failed)
+      await tx`update mychats.events set status='skipped',reason='Catch-up stopped',outcome='resolved',
+        review_note='Catch-up: stopped' where batch=${id} and status='held'`
+  })
 }
 
 export async function step(id: string, deadline = Date.now() + STEP_MS) {
@@ -110,7 +118,8 @@ export async function step(id: string, deadline = Date.now() + STEP_MS) {
       await fail(id, (error as Problem).message)
     }
   } finally {
-    await sql`update mychats.batches set lease=null where id=${id}`
+    // Release only our own lease.
+    await sql`update mychats.batches set lease=null where id=${id} and lease::text=${batch.lease_key}`
   }
 }
 
@@ -139,7 +148,10 @@ async function scan(
         },
       ]
     })
-    await sql.begin(async (tx) => {
+    const stopped = await sql.begin(async (tx) => {
+      // The owner may have cancelled while this page was read: lock the batch and check.
+      const [current] = await tx`select status from mychats.batches where id=${batch.id} for update`
+      if (current?.status !== 'scanning') return true
       // One thread per person. Comments seen before (e.g. skipped while sending was down)
       // join this catch-up; anything already answered or in flight stays as it is.
       await tx`
@@ -159,7 +171,7 @@ async function scan(
         on conflict(thread,kind,external) do update
           set status='held',batch=${batch.id},answered=excluded.answered,reason=null,reply=null,
             action='private',outcome='open',review_note=null
-          where e.status='skipped' and (e.batch is null or e.batch not in
+          where e.status in ('skipped','held') and (e.batch is null or e.batch not in
             (select id from mychats.batches where status = any(${OPEN})))`
       await tx`update mychats.batches set scanned=scanned+${page.items.length},cursor=${page.after ?? null}
         where id=${batch.id}`
@@ -168,8 +180,9 @@ async function scan(
             select count(distinct thread) from mychats.events
             where batch=${batch.id} and status='held' and answered is null)
           where id=${batch.id}`
+      return false
     })
-    if (!page.after) return
+    if (stopped || !page.after) return
     after = page.after
   }
 }
@@ -190,13 +203,18 @@ async function check(
     let last: number | null = null
     if (batch.dm_check === 'ok') {
       try {
-        last = await lastMessageTo(account, tokens, person.person)
+        last = await lastMessageTo(account, tokens, person.person, +new Date(person.first))
       } catch (error) {
         if (retryable(error) || error instanceof AccessRevoked) throw error
-        // Instagram would not show this history (e.g. permission): the rest relies on
-        // MyChats and public replies only, and the review says so.
-        await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
-        batch.dm_check = 'unavailable'
+        if (error instanceof Rejected && PERMISSION.has(error.code)) {
+          // Instagram will not show DM history at all: the rest relies on MyChats and
+          // public replies only, and the review says so.
+          await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
+          batch.dm_check = 'unavailable'
+        } else {
+          // This one person's history could not be read (e.g. a deleted account).
+          await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
+        }
       }
     }
     await sql`update mychats.events set answered=case when ${last}::float8 is not null
@@ -214,9 +232,7 @@ export async function advance() {
   const open = await sql`select id from mychats.batches where status in ('scanning','checking')
     and (lease is null or lease<now()) order by created`
   for (const { id } of open) await step(id)
-  // A batch is done once nothing of it is waiting or in flight.
-  await sql`update mychats.batches b set status='done',finished=now() where status='sending'
-    and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))`
+  await finishBatches()
 }
 
 async function rows(db: DB, id: string) {
@@ -320,6 +336,8 @@ export async function confirm(id: string, options: Options, actor: string) {
         custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
         public_texts=${options.public_texts} where id=${id}`
       const queued = plan.filter((p) => p.status === 'queued')
+      if (!queued.length)
+        await tx`update mychats.batches set status='done',finished=now() where id=${id}`
       return {
         private: queued.filter((p) => p.action === 'private').length,
         public: queued.filter((p) => p.action === 'public').length,

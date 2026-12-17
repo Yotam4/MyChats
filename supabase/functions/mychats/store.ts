@@ -73,10 +73,13 @@ export async function ingest(events: Inbound[]) {
      on conflict(channel,account,person) do update set label=case when excluded.label=excluded.person then t.label else excluded.label end returning *`
       const [prev] =
         await tx`select id,status from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
-      if (prev?.status === 'held')
-        // Still waiting in a catch-up nobody confirmed: answer it live instead.
-        await tx`delete from mychats.events where id=${prev.id}`
-      else if (prev) continue
+      if (prev?.status === 'held' && Date.now() - ev.time <= lateAfter) {
+        // Still waiting in a catch-up nobody confirmed, and recent enough to answer live:
+        // answer it live. A late duplicate of an old comment stays with the catch-up.
+        const [taken] =
+          await tx`delete from mychats.events where id=${prev.id} and status='held' returning id`
+        if (!taken) continue
+      } else if (prev) continue
       const dm = ev.kind === 'dm'
       const cmd = dm ? command(ev.body) : undefined
       const late = dm && thread.last_dm && ev.time < +thread.last_dm
@@ -198,7 +201,19 @@ async function claim(lateAfter: number) {
     return { event, thread, token, ref: link.token_secret }
   })
 }
+// A catch-up is done once nothing of it is waiting or in flight.
+export async function finishBatches() {
+  await sql`update mychats.batches b set status='done',finished=now() where status='sending'
+    and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))`
+}
 export async function drain() {
+  try {
+    await send20()
+  } finally {
+    await finishBatches()
+  }
+}
+async function send20() {
   const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
     const task = await claim(lateAfter)

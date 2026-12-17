@@ -45,6 +45,12 @@ export class Transient extends Problem {
     super('Provider temporarily unavailable. Retrying automatically.', 503)
   }
 }
+// Meta refused the request for a reason other than limits or outages; `code` is Graph's.
+export class Rejected extends Problem {
+  constructor(public code: string) {
+    super('Provider rejected request (' + code + '). Check permissions and account settings.', 422)
+  }
+}
 const THROTTLE_CODES = new Set([4, 17, 32, 613])
 // Minutes until access returns, from Meta's usage headers, in milliseconds.
 function regainAccess(res: Response) {
@@ -242,10 +248,7 @@ async function call(
       throw new Transient()
     // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
     if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
-    throw new Problem(
-      'Provider rejected request (' + code + '). Check permissions and account settings.',
-      422,
-    )
+    throw new Rejected(code)
   }
   if (stage === 'account_subscription' && data.success !== true) loginFailure(stage, status)
   return data
@@ -594,7 +597,7 @@ export type CommentItem = {
 export async function commentPage(account: string, token: Tokens, post: string, after?: string) {
   const page = await call(
     query(graphFor('instagram', token, account) + post + '/comments', {
-      fields: 'id,from,text,timestamp,replies{from}',
+      fields: 'id,from,text,timestamp,replies.limit(100){from}',
       limit: '100',
       ...(after ? { after } : {}),
     }),
@@ -606,23 +609,46 @@ export async function commentPage(account: string, token: Tokens, post: string, 
 }
 // Meta writes "+0000"; make it a time Date.parse reads everywhere.
 const graphTime = (s: unknown) => Date.parse(String(s ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'))
-// When the account last messaged this person (from any tool: MyChats, ManyChat, by hand), or null.
-export async function lastMessageTo(account: string, token: Tokens, person: string) {
+// When the account last messaged this person after `since` (from any tool: MyChats, ManyChat,
+// by hand), or null. Newest first: pages back until a reply from the account or a message
+// older than `since`, at most 6 pages.
+export async function lastMessageTo(account: string, token: Tokens, person: string, since: number) {
+  const api = graphFor('instagram', token, account)
   const page = await call(
-    query(graphFor('instagram', token, account) + account + '/conversations', {
+    query(api + account + '/conversations', {
       platform: 'instagram',
       user_id: person,
-      fields: 'messages.limit(20){from,created_time}',
+      fields: 'id,messages.limit(100){from,created_time}',
     }),
     { headers: bearer(token.access) },
   )
   let last: number | null = null
-  for (const conversation of Array.isArray(page.data) ? page.data : [])
-    for (const message of conversation?.messages?.data ?? []) {
-      const at = graphTime(message?.created_time)
-      if (String(message?.from?.id) === account && Number.isFinite(at) && (last === null || at > last))
-        last = at
+  for (const conversation of Array.isArray(page.data) ? page.data : []) {
+    let messages = conversation?.messages
+    for (let pages = 0; messages && pages < 6; pages++) {
+      let older = false
+      for (const message of messages.data ?? []) {
+        const at = graphTime(message?.created_time)
+        if (!Number.isFinite(at)) continue
+        if (at < since) older = true
+        else if (String(message?.from?.id) === account) {
+          if (last === null || at > last) last = at
+          older = true
+          break
+        }
+      }
+      const after = messages.paging?.next && messages.paging?.cursors?.after
+      if (older || !after || !conversation.id) break
+      messages = await call(
+        query(api + conversation.id + '/messages', {
+          fields: 'from,created_time',
+          limit: '100',
+          after: String(after),
+        }),
+        { headers: bearer(token.access) },
+      )
     }
+  }
   return last
 }
 // A public reply under a comment.

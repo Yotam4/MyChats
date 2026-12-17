@@ -50,6 +50,7 @@ export type Batch = {
   people: number
   checked: number
   dm_check: 'ok' | 'unavailable'
+  unreadable: number
   issue: string | null
   public_enabled: boolean
   public_texts: string[]

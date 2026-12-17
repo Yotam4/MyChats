@@ -190,7 +190,7 @@ function BatchView({
             sent from ManyChat or by hand.
           </p>
         </div>
-        <label className="meter">
+        <div className="meter">
           <span className="line spread">
             Comments read
             <small>
@@ -203,8 +203,8 @@ function BatchView({
             value={batch.status === 'scanning' ? batch.scanned : 1}
             max={batch.status === 'scanning' ? batch.total : 1}
           />
-        </label>
-        <label className="meter">
+        </div>
+        <div className="meter">
           <span className="line spread">
             DM history checked
             <small>
@@ -214,11 +214,11 @@ function BatchView({
             </small>
           </span>
           <Bar label="DM history checked" value={batch.checked} max={batch.people} />
-        </label>
+        </div>
         <small>
-          Meta allows about 2 history checks a second
+          MyChats checks about 100 people a minute
           {batch.status === 'checking' && batch.people
-            ? ', so this takes around ' + duration((batch.people - batch.checked) / 2 / 3600) + ' more'
+            ? ', so this takes around ' + duration((batch.people - batch.checked) / 100 / 60) + ' more'
             : ''}
           . You can leave this page.
         </small>
@@ -357,6 +357,11 @@ function Review({
         <p className="note">
           Still checking DM history: {n(batch.people - batch.checked)} people count as not answered until
           then. You can send once the check finishes.
+        </p>
+      )}
+      {batch.unreadable > 0 && batch.dm_check === 'ok' && (
+        <p className="note">
+          {n(batch.unreadable)} people’s DM history couldn’t be read. They count as not answered.
         </p>
       )}
       {batch.dm_check === 'unavailable' && (
@@ -570,7 +575,7 @@ function Sending({
           {batch.status === 'sending'
             ? 'About ' + duration(hours) + ' left'
             : batch.status === 'paused'
-              ? 'Nothing sends while paused'
+              ? 'Nothing sends while paused. Private replies expire 7 days after the comment.'
               : ''}
         </small>
       </div>
@@ -605,7 +610,7 @@ function Sending({
             onClick={() =>
               batch.status === 'paused'
                 ? control('batch-resume', 'Sending again.')
-                : control('batch-pause', 'Paused. Nothing more is sent.')
+                : control('batch-pause', 'Paused.')
             }
           >
             {batch.status === 'paused' ? 'Resume' : 'Pause'}
