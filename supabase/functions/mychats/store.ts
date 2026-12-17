@@ -5,6 +5,7 @@ import {
   Problem,
   Throttled,
   Transient,
+  publicReply,
   send,
   renew,
   type Tokens,
@@ -71,8 +72,11 @@ export async function ingest(events: Inbound[]) {
      values(${ev.channel},${ev.account},${ev.person},${ev.label},${ev.destination})
      on conflict(channel,account,person) do update set label=case when excluded.label=excluded.person then t.label else excluded.label end returning *`
       const [prev] =
-        await tx`select id from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
-      if (prev) continue
+        await tx`select id,status from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
+      if (prev?.status === 'held')
+        // Still waiting in a catch-up nobody confirmed: answer it live instead.
+        await tx`delete from mychats.events where id=${prev.id}`
+      else if (prev) continue
       const dm = ev.kind === 'dm'
       const cmd = dm ? command(ev.body) : undefined
       const late = dm && thread.last_dm && ev.time < +thread.last_dm
@@ -100,7 +104,7 @@ export async function ingest(events: Inbound[]) {
                     : null
       if (!reason && !dm) {
         const [already] =
-          await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and status in ('queued','sending','accepted','unknown') limit 1`
+          await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and action='private' and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
       }
       await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,reason)
@@ -120,6 +124,10 @@ export async function manual(threadId: string, reply: string, requestId: string)
 }
 export const LIVE_BUDGET = 740
 export const CATCH_UP_BUDGET = 700
+// Public replies under old comments: few enough an hour not to look like spam.
+export const PUBLIC_BUDGET = 60
+// Meta's limit for a private reply to a comment.
+const PRIVATE_REPLY_LIMIT = 7 * day - 60000
 const BACKOFF = [1, 5, 15].map((m) => m * 60000)
 const MAX_ATTEMPTS = 3
 async function claim(lateAfter: number) {
@@ -128,7 +136,9 @@ async function claim(lateAfter: number) {
     // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
     const [event] = await tx`
       with used as (
-        select t.channel, count(*)::int as n from mychats.events s
+        select t.channel, count(*) filter (where s.action='private')::int as n,
+          count(*) filter (where s.action='public')::int as p
+        from mychats.events s
         join mychats.threads t on t.id=s.thread
         where s.claimed > now() - interval '1 hour' and s.status in ('accepted','sending','unknown')
         group by t.channel
@@ -137,11 +147,15 @@ async function claim(lateAfter: number) {
       join mychats.threads t on t.id=e.thread
       join mychats.channels c on c.channel=t.channel
       left join used u on u.channel=t.channel
+      left join mychats.batches b on b.id=e.batch
       where e.status='queued'
+        and (e.batch is null or b.status='sending')
         and (e.next_attempt is null or e.next_attempt <= now())
         and (c.throttled_until is null or c.throttled_until <= now())
-        and coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end
-      order by e.lane, e.created, e.id
+        and case when e.action = 'public' then coalesce(u.p, 0) < ${PUBLIC_BUDGET}::int
+          else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
+      -- Live first, then private before public ('private' < 'public'), oldest comment first.
+      order by e.lane, e.action, e.occurred, e.id
       for update of e skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
@@ -158,11 +172,14 @@ async function claim(lateAfter: number) {
       reason = 'Reconnect channel'
     else if (thread.stopped || (automatic && thread.paused)) reason = 'Contact paused'
     else if (
-      Date.now() - +event.occurred > lateAfter ||
+      // Catch-up was confirmed by the owner: only Meta's own limit applies, none for public replies.
+      (event.batch
+        ? event.action === 'private' && Date.now() - +event.occurred > PRIVATE_REPLY_LIMIT
+        : Date.now() - +event.occurred > lateAfter) ||
       (!comment && !windowOpen(thread.channel, +thread.last_dm))
     )
       reason = 'Reply expired'
-    if (automatic && !reason) {
+    if (automatic && !event.batch && !reason) {
       const [live] =
         await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
       if (!live) reason = 'Automation turned off'
@@ -189,14 +206,17 @@ export async function drain() {
     if (!task) continue
     const { event, thread, token } = task
     try {
-      const receipt = await send(
-        thread.channel,
-        token,
-        thread.account,
-        thread.destination,
-        event.kind === 'comment' ? event.external : null,
-        event.reply,
-      )
+      const receipt =
+        event.action === 'public'
+          ? await publicReply(thread.account, token, event.external, event.reply)
+          : await send(
+              thread.channel,
+              token,
+              thread.account,
+              thread.destination,
+              event.kind === 'comment' ? event.external : null,
+              event.reply,
+            )
       await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {

@@ -14,7 +14,7 @@ import {
   type Thread,
 } from './shared'
 import { day, normalize, windowOpen } from '../supabase/functions/mychats/engine'
-type Post = { id: string; caption: string; date: string }
+import CatchUp, { type Post } from './CatchUp'
 type Scan = { scanned: number; added: number; skipped: number; known: number; more: boolean }
 
 function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
@@ -81,74 +81,74 @@ export default function Recovery({
         ),
     )
     .sort((a, b) => Date.parse(b.occurred) - Date.parse(a.occurred))
+  const loadPosts = () =>
+    void run(async () => {
+      const { items } = await api<{ items: Post[] }>('media')
+      setPosts(items)
+      if (!items.length) throw Error('No recent posts are visible to this account.')
+    })
   return (
     <div className="stack">
-      <section className="panel connect">
-        <h3>Instagram comment history</h3>
-        <p>
-          Scan up to 100 comments from one recent post. Import identifiable requests between one hour and
-          30 days old for review. This never sends messages or extends a reply window.
-        </p>
-        {!connected ? (
-          <small>Connect Instagram first to access post history.</small>
-        ) : (
-          <div className="line wrap">
-            <button
-              onClick={() =>
-                void run(async () => {
-                  const { items } = await api<{ items: Post[] }>('media')
-                  setPosts(items)
-                  if (!items.length) throw Error('No recent posts are visible to this account.')
-                })
-              }
-            >
-              Load posts
-            </button>
-            {posts.length > 0 && (
-              <>
-                <select
-                  className="grow"
-                  aria-label="Post or Reel"
-                  value={post}
-                  onChange={(e) => {
-                    select(e.target.value)
-                    setScan(undefined)
-                  }}
-                >
-                  <option value="">All captured interactions</option>
-                  {posts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.date?.slice(0, 10)} · {p.caption || p.id}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="primary"
-                  disabled={!post}
-                  onClick={() =>
-                    void run(async () => {
-                      setScan(undefined)
-                      const result = await api<Scan>('discover', { media: post })
-                      setScan(result)
-                      show('review')
-                      find('')
-                    })
-                  }
-                >
-                  <ScanSearch size={17} /> Scan comments
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        {scan && (
+      {connected && ws.batches && <CatchUp ws={ws} run={run} posts={posts} loadPosts={loadPosts} />}
+      {/* The server before catch-up: keep the read-only import. */}
+      {!ws.batches && (
+        <section className="panel connect">
+          <h3>Instagram comment history</h3>
           <p>
-            {scan.scanned} scanned · {scan.added} imported · {scan.known} already recorded ·{' '}
-            {scan.skipped} outside scope or unavailable.{' '}
-            {scan.more ? 'Additional pages exist. Only the first page was scanned.' : ''}
+            Scan up to 100 comments from one recent post. Import identifiable requests between one hour
+            and 30 days old for review. This never sends messages or extends a reply window.
           </p>
-        )}
-      </section>
+          {!connected ? (
+            <small>Connect Instagram first to access post history.</small>
+          ) : (
+            <div className="line wrap">
+              <button onClick={loadPosts}>Load posts</button>
+              {posts.length > 0 && (
+                <>
+                  <select
+                    className="grow"
+                    aria-label="Post or Reel"
+                    value={post}
+                    onChange={(e) => {
+                      select(e.target.value)
+                      setScan(undefined)
+                    }}
+                  >
+                    <option value="">All captured interactions</option>
+                    {posts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.date?.slice(0, 10)} · {p.caption || p.id}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="primary"
+                    disabled={!post}
+                    onClick={() =>
+                      void run(async () => {
+                        setScan(undefined)
+                        const result = await api<Scan>('discover', { media: post })
+                        setScan(result)
+                        show('review')
+                        find('')
+                      })
+                    }
+                  >
+                    <ScanSearch size={17} /> Scan comments
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {scan && (
+            <p>
+              {scan.scanned} scanned · {scan.added} imported · {scan.known} already recorded ·{' '}
+              {scan.skipped} outside scope or unavailable.{' '}
+              {scan.more ? 'Additional pages exist. Only the first page was scanned.' : ''}
+            </p>
+          )}
+        </section>
+      )}
       <div className="line wrap">
         <input
           className="grow"

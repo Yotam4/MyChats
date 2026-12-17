@@ -1,0 +1,349 @@
+// Catch-up: read every comment on a post, find who already got a reply, then answer the rest
+// on the owner's confirm. Scanning and checking run in short steps the one-minute cron resumes.
+import { day, matches, type Rule } from './engine.ts'
+import {
+  AccessRevoked,
+  Problem,
+  Throttled,
+  Transient,
+  commentPage,
+  lastMessageTo,
+  media as recentMedia,
+  type Tokens,
+} from './providers.ts'
+import { markRevoked, readSecret, sql, type DB } from './store.ts'
+
+// Meta allows a private reply within 7 days of a comment. Leave time for the queue to reach it.
+export const PRIVATE_AGE = 7 * day - 3 * 3600000
+const STEP_MS = 45000
+const CHECKS_PER_STEP = 100
+const SAMPLE = 50
+export const OPEN = ['scanning', 'checking', 'ready', 'sending', 'paused']
+
+export type Options = {
+  rule_id: string | null
+  custom_reply: string | null
+  since: string | null
+  public_enabled: boolean
+  public_texts: string[]
+}
+export type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
+type Row = {
+  id: string
+  thread: string
+  label: string
+  body: string
+  occurred: Date
+  answered: string | null
+  mychats: boolean
+  stopped: boolean
+  paused: boolean
+}
+type Decision = { row: Row; group: Group; note: string }
+
+async function instagram(db: DB) {
+  const [link] =
+    await db`select account,token_secret from mychats.channels where channel='instagram' and token_secret is not null and issue is null and (expires is null or expires>now())`
+  if (!link) throw new Problem('Connect Instagram to read posts and comments.')
+  return link as { account: string; token_secret: string }
+}
+
+export async function startBatch(post: string, actor: string) {
+  const link = await instagram(sql)
+  const tokens = await readSecret<Tokens>(sql, link.token_secret)
+  let total = 0
+  try {
+    const owned = await recentMedia(link.account, tokens)
+    const item = owned.find((item: { id: string }) => item.id === post)
+    if (!item) throw new Problem('Choose a recent post from this account.')
+    total = item.comments
+  } catch (error) {
+    await markRevoked(link.token_secret, error)
+    throw error
+  }
+  try {
+    const [batch] =
+      await sql`insert into mychats.batches(media,created_by,total) values(${post},${actor},${total}) returning id`
+    return batch.id as string
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505')
+      throw new Problem('A catch-up for this post is already open.', 409)
+    throw error
+  }
+}
+
+const retryable = (error: unknown) =>
+  error instanceof Throttled || error instanceof Transient || !(error instanceof Problem)
+// One worker at a time per batch, for at most one step.
+async function lease(id: string) {
+  const [batch] = await sql`update mychats.batches set lease=now()+interval '70 seconds'
+    where id=${id} and status in ('scanning','checking') and (lease is null or lease<now()) returning *`
+  return batch
+}
+async function fail(id: string, issue: string) {
+  await sql`update mychats.batches set status='failed',issue=${issue},finished=now(),lease=null where id=${id}`
+  await sql`update mychats.events set status='skipped',reason='Catch-up stopped',outcome='resolved',
+    review_note='Catch-up: stopped' where batch=${id} and status='held'`
+}
+
+export async function step(id: string, deadline = Date.now() + STEP_MS) {
+  const batch = await lease(id)
+  if (!batch) return
+  const current = batch as unknown as {
+    id: string
+    media: string
+    cursor: string | null
+    status: string
+    dm_check: string
+  }
+  try {
+    const link = await instagram(sql).catch(() => null)
+    if (!link) return await fail(id, 'Instagram is not connected.')
+    const tokens = await readSecret<Tokens>(sql, link.token_secret)
+    try {
+      if (current.status === 'scanning') await scan(current, link.account, tokens, deadline)
+      else await check(current, link.account, tokens, deadline)
+    } catch (error) {
+      await markRevoked(link.token_secret, error)
+      // Rate limits and outages: the next minute picks it up again.
+      if (retryable(error)) return
+      await fail(id, (error as Problem).message)
+    }
+  } finally {
+    await sql`update mychats.batches set lease=null where id=${id}`
+  }
+}
+
+async function scan(
+  batch: { id: string; media: string; cursor: string | null },
+  account: string,
+  tokens: Tokens,
+  deadline: number,
+) {
+  let after = batch.cursor ?? undefined
+  while (Date.now() < deadline) {
+    const page = await commentPage(account, tokens, batch.media, after)
+    const rows = page.items.flatMap((item) => {
+      const person = item.from?.id && String(item.from.id)
+      const occurred = Date.parse(String(item.timestamp ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'))
+      if (!person || person === account || !item.id || !Number.isFinite(occurred)) return []
+      const publicly = (item.replies?.data ?? []).some((r) => String(r.from?.id) === account)
+      return [
+        {
+          person,
+          label: item.from?.username || person,
+          external: String(item.id),
+          body: String(item.text ?? '').slice(0, 10000),
+          occurred: new Date(occurred).toISOString(),
+          answered: publicly ? 'public' : null,
+        },
+      ]
+    })
+    await sql.begin(async (tx) => {
+      // One thread per person. Comments seen before (e.g. skipped while sending was down)
+      // join this catch-up; anything already answered or in flight stays as it is.
+      await tx`
+        with input as (
+          select * from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
+            as x(person text,label text,external text,body text,occurred timestamptz,answered text)
+        ), people as (
+          insert into mychats.threads as t(channel,account,person,label,destination,updated)
+          select distinct on(person) 'instagram',${account},person,label,person,occurred
+            from input order by person,occurred desc,external
+          on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated)
+          returning id,person
+        )
+        insert into mychats.events as e(thread,external,kind,media,body,occurred,status,batch,answered)
+          select p.id,i.external,'comment',${batch.media},i.body,i.occurred,'held',${batch.id},i.answered
+          from input i join people p using(person)
+        on conflict(thread,kind,external) do update
+          set status='held',batch=${batch.id},answered=excluded.answered,reason=null,reply=null,
+            action='private',outcome='open',review_note=null
+          where e.status='skipped' and (e.batch is null or e.batch not in
+            (select id from mychats.batches where status = any(${OPEN})))`
+      await tx`update mychats.batches set scanned=scanned+${page.items.length},cursor=${page.after ?? null}
+        where id=${batch.id}`
+      if (!page.after)
+        await tx`update mychats.batches set status='checking',people=(
+            select count(distinct thread) from mychats.events
+            where batch=${batch.id} and status='held' and answered is null)
+          where id=${batch.id}`
+    })
+    if (!page.after) return
+    after = page.after
+  }
+}
+
+async function check(
+  batch: { id: string; dm_check: string },
+  account: string,
+  tokens: Tokens,
+  deadline: number,
+) {
+  // Newest commenters first, so a preview taken early is already useful.
+  const people = await sql`
+    select t.id,t.person,min(e.occurred) as first from mychats.events e join mychats.threads t on t.id=e.thread
+    where e.batch=${batch.id} and e.status='held' and e.answered is null
+    group by t.id,t.person order by max(e.occurred) desc limit ${CHECKS_PER_STEP}`
+  for (const person of people) {
+    if (Date.now() >= deadline) return
+    let last: number | null = null
+    if (batch.dm_check === 'ok') {
+      try {
+        last = await lastMessageTo(account, tokens, person.person)
+      } catch (error) {
+        if (retryable(error) || error instanceof AccessRevoked) throw error
+        // Instagram would not show this history (e.g. permission): the rest relies on
+        // MyChats and public replies only, and the review says so.
+        await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
+        batch.dm_check = 'unavailable'
+      }
+    }
+    await sql`update mychats.events set answered=case when ${last}::float8 is not null
+        and extract(epoch from occurred)*1000 < ${last}::float8 then 'dm' else 'none' end
+      where batch=${batch.id} and thread=${person.id} and status='held' and answered is null`
+    await sql`update mychats.batches set checked=checked+1 where id=${batch.id}`
+  }
+  if (people.length < CHECKS_PER_STEP)
+    await sql`update mychats.batches set status='ready' where id=${batch.id} and status='checking'
+      and not exists(select 1 from mychats.events where batch=${batch.id} and status='held' and answered is null)`
+}
+
+// Steps every batch that is still reading. Called by the one-minute worker.
+export async function advance() {
+  const open = await sql`select id from mychats.batches where status in ('scanning','checking')
+    and (lease is null or lease<now()) order by created`
+  for (const { id } of open) await step(id)
+  // A batch is done once nothing of it is waiting or in flight.
+  await sql`update mychats.batches b set status='done',finished=now() where status='sending'
+    and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))`
+}
+
+async function rows(db: DB, id: string) {
+  return (await db`
+    select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
+      exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
+        and o.status in ('queued','sending','accepted','unknown')
+        and ((o.kind='comment' and o.media=e.media and o.action='private')
+          or (o.kind<>'comment' and o.created>e.occurred))) as mychats
+    from mychats.events e join mychats.threads t on t.id=e.thread
+    where e.batch=${id} and e.status='held'
+    order by e.occurred desc, e.id`) as unknown as Row[]
+}
+async function ruleFor(db: DB, options: Options) {
+  if (options.custom_reply) return null
+  const [rule] = await db`select * from mychats.rules where id=${options.rule_id}`
+  if (!rule) throw new Problem('Choose an automation or write a reply.')
+  return rule as unknown as Rule & { id: string; revision: string }
+}
+// The same decision for preview and confirm. One reply per person: their newest comment.
+function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now()): Decision[] {
+  const since = options.since ? Date.parse(options.since) : null
+  const taken = new Set<string>()
+  return all.map((row) => {
+    const at = +new Date(row.occurred)
+    const group = ((): [Group, string] => {
+      if (since !== null && at < since) return ['before', 'Before the start time']
+      if (row.mychats) return ['answered', 'Already got a reply from MyChats']
+      if (row.answered === 'dm') return ['answered', 'Already got a DM from you']
+      if (row.answered === 'public') return ['publicly', 'Already answered under the comment']
+      if (row.stopped) return ['out', 'Opted out']
+      if (row.paused) return ['out', 'With a person']
+      if (rule && !matches(rule, row.body)) return ['nomatch', 'No matching words']
+      if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
+      taken.add(row.thread)
+      if (now - at > PRIVATE_AGE)
+        return options.public_enabled
+          ? ['public', 'Public reply']
+          : ['public', 'Older than 7 days, public reply is off']
+      return ['send', 'Private reply']
+    })()
+    return { row, group: group[0], note: group[1] }
+  })
+}
+
+export async function preview(id: string, options: Options) {
+  const [batch] = await sql`select * from mychats.batches where id=${id}`
+  if (!batch) throw new Problem('Catch-up not found. Refresh the workspace.', 404)
+  const rule = await ruleFor(sql, options)
+  const decisions = decide(await rows(sql, id), rule, options)
+  const groups: Record<string, { count: number; sample: unknown[] }> = {}
+  for (const d of decisions) {
+    const g = (groups[d.group] ??= { count: 0, sample: [] })
+    g.count++
+    if (g.sample.length < SAMPLE)
+      g.sample.push({
+        label: d.row.label,
+        body: d.row.body.slice(0, 200),
+        occurred: d.row.occurred,
+        note: d.note,
+      })
+  }
+  return { status: batch.status, groups }
+}
+
+export async function confirm(id: string, options: Options, actor: string) {
+  if (options.public_enabled && !options.public_texts.length)
+    throw new Problem('Write the public reply, or turn it off.')
+  try {
+    return await sql.begin(async (tx) => {
+      const [batch] = await tx`select * from mychats.batches where id=${id} for update`
+      if (!batch || batch.status !== 'ready')
+        throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
+      const rule = await ruleFor(tx, options)
+      const reply = options.custom_reply ?? rule!.reply
+      let turn = 0
+      const plan = decide(await rows(tx, id), rule, options).map(({ row, group, note }) => {
+        if (group === 'send')
+          return { id: row.id, status: 'queued', action: 'private', reply, reason: null }
+        if (group === 'public' && options.public_enabled)
+          return {
+            id: row.id,
+            status: 'queued',
+            action: 'public',
+            reply: options.public_texts[turn++ % options.public_texts.length],
+            reason: null,
+          }
+        return { id: row.id, status: 'skipped', action: 'private', reply: null, reason: note }
+      })
+      await tx`
+        update mychats.events e set status=p.status,action=p.action,reply=p.reply,reason=p.reason,
+          lane=1,attempts=0,next_attempt=null,rule_id=${rule?.id ?? null},revision=${rule?.revision ?? null},
+          outcome=case when p.status='skipped' then 'resolved' else 'open' end,
+          review_note=case when p.status='skipped' then 'Catch-up: ' || p.reason end,
+          reviewer=case when p.status='skipped' then ${actor}::uuid end,
+          reviewed_at=case when p.status='skipped' then now() end
+        from jsonb_to_recordset(${JSON.stringify(plan)}::text::jsonb)
+          as p(id uuid,status text,action text,reply text,reason text)
+        where e.id=p.id and e.batch=${id} and e.status='held'`
+      await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
+        custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
+        public_texts=${options.public_texts} where id=${id}`
+      const queued = plan.filter((p) => p.status === 'queued')
+      return {
+        private: queued.filter((p) => p.action === 'private').length,
+        public: queued.filter((p) => p.action === 'public').length,
+        skipped: plan.length - queued.length,
+      }
+    })
+  } catch (error) {
+    // A live reply to the same person landed while confirming.
+    if ((error as { code?: string }).code === '23505')
+      throw new Problem('New replies arrived while confirming. Try again.', 409)
+    throw error
+  }
+}
+
+export async function control(id: string, to: 'pause' | 'resume' | 'cancel') {
+  const from = to === 'pause' ? ['sending'] : to === 'resume' ? ['paused'] : OPEN
+  const status = to === 'pause' ? 'paused' : to === 'resume' ? 'sending' : 'cancelled'
+  return await sql.begin(async (tx) => {
+    const [batch] = await tx`update mychats.batches set status=${status},
+      finished=case when ${status}::text='cancelled' then now() end
+      where id=${id} and status = any(${from}::text[]) returning id`
+    if (!batch) throw new Problem('Nothing changed. Refresh and try again.', 409)
+    if (status === 'cancelled')
+      await tx`update mychats.events set status='skipped',reason='Catch-up cancelled',outcome='resolved',
+        review_note='Catch-up: cancelled' where batch=${id} and status in ('held','queued')`
+  })
+}

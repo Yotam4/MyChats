@@ -534,7 +534,7 @@ export async function media(account: string, token: Tokens) {
   const { data } = await call(
     graphFor('instagram', token, account) +
       account +
-      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url&limit=50',
+      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url,comments_count&limit=50',
     { headers: bearer(token.access) },
   )
   return data.map((item: Record<string, string>) => ({
@@ -543,6 +543,7 @@ export async function media(account: string, token: Tokens) {
     date: item.timestamp,
     url: item.permalink,
     thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
+    comments: Number(item.comments_count) || 0,
   }))
 }
 export async function send(
@@ -580,4 +581,56 @@ export async function comments(account: string, token: Tokens, post: string) {
   )
   if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')
   return { items: page.data.slice(0, 100), more: !!page.paging?.next }
+}
+
+// Catch-up reads one page of top-level comments, with who replied under each one.
+export type CommentItem = {
+  id: string
+  from?: { id?: string; username?: string }
+  text?: string
+  timestamp?: string
+  replies?: { data?: { from?: { id?: string } }[] }
+}
+export async function commentPage(account: string, token: Tokens, post: string, after?: string) {
+  const page = await call(
+    query(graphFor('instagram', token, account) + post + '/comments', {
+      fields: 'id,from,text,timestamp,replies{from}',
+      limit: '100',
+      ...(after ? { after } : {}),
+    }),
+    { headers: bearer(token.access) },
+  )
+  if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')
+  const next = page.paging?.next ? page.paging?.cursors?.after : undefined
+  return { items: page.data as CommentItem[], after: next ? String(next) : undefined }
+}
+// Meta writes "+0000"; make it a time Date.parse reads everywhere.
+const graphTime = (s: unknown) => Date.parse(String(s ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'))
+// When the account last messaged this person (from any tool: MyChats, ManyChat, by hand), or null.
+export async function lastMessageTo(account: string, token: Tokens, person: string) {
+  const page = await call(
+    query(graphFor('instagram', token, account) + account + '/conversations', {
+      platform: 'instagram',
+      user_id: person,
+      fields: 'messages.limit(20){from,created_time}',
+    }),
+    { headers: bearer(token.access) },
+  )
+  let last: number | null = null
+  for (const conversation of Array.isArray(page.data) ? page.data : [])
+    for (const message of conversation?.messages?.data ?? []) {
+      const at = graphTime(message?.created_time)
+      if (String(message?.from?.id) === account && Number.isFinite(at) && (last === null || at > last))
+        last = at
+    }
+  return last
+}
+// A public reply under a comment.
+export async function publicReply(account: string, token: Tokens, comment: string, text: string) {
+  const result = await call(
+    graphFor('instagram', token, account) + comment + '/replies',
+    post({ message: text }, bearer(token.access)),
+  )
+  if (!result.id) throw Error('No receipt')
+  return String(result.id)
 }
