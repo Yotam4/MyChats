@@ -34,8 +34,17 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
     // Person 2001: unknown user (code 100). 2002: replied on page 2 of a long chat. 2003: 2 days old.
     31: [2001, 2002, 2003].map((p, i) => ({ id: 'b' + i, p, at: now - (p === 2003 ? 2 * DAY : HOUR) })),
     32: [{ id: 'z1', p: 3001, at: now - HOUR }],
+    // 4001's history always times out; 4002 is fine.
+    33: [4001, 4002].map((p, i) => ({ id: 'd' + i, p, at: now - HOUR - i * 60000 })),
+    // 5001 was answered publicly under their older comment; their newer one must not get a DM.
+    34: [
+      { id: 'e-new', p: 5001, at: now - HOUR },
+      { id: 'e-old', p: 5001, at: now - 3 * HOUR, publicly: true },
+      { id: 'e-other', p: 5002, at: now - 2 * HOUR },
+    ],
   }
   let onPage = () => {}
+  let throttleSends = false
   const sends = []
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = new URL(String(input))
@@ -54,6 +63,7 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
           from: { id: person(c.p), username: 'u' + c.p },
           text: 'link',
           timestamp: graphTime(c.at),
+          ...(c.publicly ? { replies: { data: [{ from: { id: '11' } }] } } : {}),
         })),
         paging: from + 100 < list.length ? { cursors: { after: String(from + 100) }, next: 'x' } : {},
       })
@@ -62,6 +72,7 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
       const p = Number(url.searchParams.get('user_id')) - 100000
       if (p === 2001)
         return Response.json({ error: { code: 100, message: 'Unknown user' } }, { status: 400 })
+      if (p === 4001) return new Response('<html>503</html>', { status: 503 })
       if (p !== 2002) return Response.json({ data: [] })
       // 100 newer messages from the person; the account's reply is on the next page.
       const chatter = Array.from({ length: 100 }, (_, k) => ({
@@ -82,6 +93,8 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
       return Response.json({ data: [{ from: { id: '11' }, created_time: graphTime(now - 10 * 60000) }] })
     }
     if (path === '11/messages') {
+      if (throttleSends)
+        return Response.json({ error: { code: 613, message: 'rate limit' } }, { status: 400 })
       sends.push(JSON.parse(init.body).recipient.comment_id)
       return Response.json({ message_id: 'm' + sends.length })
     }
@@ -178,4 +191,33 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
     'utf8',
   )
   assert.match(cron, /b\.status='sending'\)\)\)/)
+
+  // 6. One person whose history always times out is retried, then counted as unreadable.
+  const fourth = (await api('batch-start', { media: '33' })).id
+  await settle()
+  for (let k = 0; k < 10 && (await batchOf(fourth)).status !== 'ready'; k++) await step(fourth)
+  const stalled = await batchOf(fourth)
+  assert.equal(stalled.status, 'ready', 'the check never stalls on one person')
+  assert.equal(stalled.unreadable, 1)
+  await api('batch-cancel', { id: fourth })
+
+  // 7. Answered publicly under one comment: no DM for their other comment on the post.
+  const fifth = (await api('batch-start', { media: '34' })).id
+  await settle()
+  while ((await batchOf(fifth)).status !== 'ready') await step(fifth)
+  const { groups } = await api('batch-preview', { id: fifth, options })
+  assert.equal(groups.send.count, 1)
+  assert.equal(groups.publicly.count, 2)
+
+  // 8. A send that was throttled when the owner cancelled does not stay queued.
+  throttleSends = true
+  await api('batch-confirm', { id: fifth, options })
+  await settle()
+  await api('batch-cancel', { id: fifth })
+  // The throttled send lands back in the queue after the cancel.
+  await sql`update mychats.events set status='queued' where batch=${fifth} and external='e-other'`
+  await drain()
+  const [stuck] =
+    await sql`select count(*)::int as n from mychats.events where batch=${fifth} and status='queued'`
+  assert.equal(stuck.n, 0)
 })

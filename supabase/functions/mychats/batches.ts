@@ -74,12 +74,13 @@ export async function startBatch(post: string, actor: string) {
 }
 
 // Graph codes that mean the app may not read conversations at all.
+const LOOKUP_TRIES = 3
 const PERMISSION = new Set(['3', '10', '200', '230'])
 const retryable = (error: unknown) =>
   error instanceof Throttled || error instanceof Transient || !(error instanceof Problem)
 // One worker at a time per batch, for at most one step.
 async function lease(id: string) {
-  const [batch] = await sql`update mychats.batches set lease=now()+interval '70 seconds'
+  const [batch] = await sql`update mychats.batches set lease=now()+interval '150 seconds'
     where id=${id} and status in ('scanning','checking') and (lease is null or lease<now()) returning *, lease::text as lease_key`
   return batch
 }
@@ -205,8 +206,17 @@ async function check(
       try {
         last = await lastMessageTo(account, tokens, person.person, +new Date(person.first))
       } catch (error) {
-        if (retryable(error) || error instanceof AccessRevoked) throw error
-        if (error instanceof Rejected && PERMISSION.has(error.code)) {
+        // A rate limit or revoked access stops the whole step.
+        if (error instanceof Throttled || error instanceof AccessRevoked) throw error
+        if (retryable(error)) {
+          // A timeout or outage for this one person: try again next minute, up to 3 times,
+          // then count them as unreadable so one person never stalls the check.
+          const [row] = await sql`update mychats.events set attempts=attempts+1
+            where batch=${batch.id} and thread=${person.id} and status='held' and answered is null
+            returning attempts`
+          if (row && row.attempts < LOOKUP_TRIES) continue
+          await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
+        } else if (error instanceof Rejected && PERMISSION.has(error.code)) {
           // Instagram will not show DM history at all: the rest relies on MyChats and
           // public replies only, and the review says so.
           await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
@@ -240,7 +250,7 @@ async function rows(db: DB, id: string) {
     select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
         and o.status in ('queued','sending','accepted','unknown')
-        and ((o.kind='comment' and o.media=e.media and o.action='private')
+        and ((o.kind='comment' and o.media=e.media)
           or (o.kind<>'comment' and o.created>e.occurred))) as mychats
     from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${id} and e.status='held'
@@ -256,6 +266,7 @@ async function ruleFor(db: DB, options: Options) {
 function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now()): Decision[] {
   const since = options.since ? Date.parse(options.since) : null
   const taken = new Set<string>()
+  const publicly = new Set(all.filter((r) => r.answered === 'public').map((r) => r.thread))
   return all.map((row) => {
     const at = +new Date(row.occurred)
     const group = ((): [Group, string] => {
@@ -263,6 +274,8 @@ function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now(
       if (row.mychats) return ['answered', 'Already got a reply from MyChats']
       if (row.answered === 'dm') return ['answered', 'Already got a DM from you']
       if (row.answered === 'public') return ['publicly', 'Already answered under the comment']
+      // Answered publicly under another of their comments: answered on this post.
+      if (publicly.has(row.thread)) return ['publicly', 'Already answered under another comment']
       if (row.stopped) return ['out', 'Opted out']
       if (row.paused) return ['out', 'With a person']
       if (rule && !matches(rule, row.body)) return ['nomatch', 'No matching words']

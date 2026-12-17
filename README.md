@@ -21,7 +21,7 @@ See the [before and after editor](docs/editor-comparison.png). The [ManyChat tri
 3. Open **Automations → New automation**. Select the account, trigger and media. Add keywords, exclusions and a private reply. Check matches on the right and save.
 4. Review the exact scope and choose **Go live** only when ready to send real replies. Editing a live automation saves a draft: the live version keeps replying until you **Publish changes**. Turning an automation off cancels its queued replies. Use **Recovery** to review missed requests, and **Catch up on a post** to answer comments missed during an outage: MyChats reads every comment, skips anyone who already got a reply (from MyChats, ManyChat, by hand or publicly), shows who would get what, and sends only when you confirm. Comments older than 7 days can get a public reply inviting a DM. Check **Activity** for provider acceptance and **Inbox** for human takeover. An accepted API call is not proof of delivery.
 
-This is a first release. Instagram comment-to-DM and three DM adapters are implemented. Real delivery depends on account grants and a live test for each provider. No drag-and-drop flow graph, public reply action, AI writer, follower campaign, bulk sends or Page comment automation is included.
+This is a first release. Instagram comment-to-DM and three DM adapters are implemented. Real delivery depends on account grants and a live test for each provider. No drag-and-drop flow graph, AI writer, follower campaign or Page comment automation is included. Public replies and bulk sends exist only in catch-up, after you confirm.
 
 ## Development
 

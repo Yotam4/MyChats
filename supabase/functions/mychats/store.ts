@@ -203,6 +203,11 @@ async function claim(lateAfter: number) {
 }
 // A catch-up is done once nothing of it is waiting or in flight.
 export async function finishBatches() {
+  // A send that was retrying when its catch-up ended (e.g. cancelled) must not stay queued.
+  await sql`update mychats.events e set status='skipped',reason='Catch-up cancelled',outcome='resolved',
+    review_note='Catch-up: cancelled'
+    from mychats.batches b where b.id=e.batch and e.status='queued'
+    and b.status in ('cancelled','done','failed')`
   await sql`update mychats.batches b set status='done',finished=now() where status='sending'
     and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))`
 }
