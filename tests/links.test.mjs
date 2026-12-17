@@ -143,11 +143,11 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
     }
     assert.equal(res.status, 404, code)
     assert.equal(res.headers.get('location'), null)
-    assert.match(res.headers.get('content-type'), /^text\/html/)
+    assert.match(res.headers.get('content-type'), /^text\/plain/)
     assert.match(await res.text(), /This link isn’t available/)
   }
   res = await handler(new Request('https://test.invalid/mychats/l/' + sent[0], { method: 'POST' }))
-  assert.notEqual(res.status, 302, 'only GET and HEAD redirect')
+  assert.equal(res.status, 403, 'only GET and HEAD redirect')
   results.push({ case: 'unknown / malformed / POST', status: 404, clicks: 0 })
 
   // 6. A retried send reuses its codes: one row per button.
@@ -158,23 +158,37 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   )
   assert.equal((await sql`select count(*)::int as n from mychats.links where event=${event.id}`)[0].n, 3)
 
-  // 7. A code that is already taken: that button keeps its own link.
+  // 7. An edited link on a retry keeps its code and takes the new link.
+  const edited = {
+    ...event.message,
+    buttons: event.message.buttons.map((b, i) => (i ? b : { ...b, url: 'https://example.com/new' })),
+  }
+  const retried = await track(sql, event.id, edited, 'https://test.invalid/functions/v1/mychats')
+  assert.equal(retried.buttons[0].url.slice(-8), sent[0])
+  assert.equal((await row(sent[0])).url, 'https://example.com/new')
+  await sql`update mychats.links set url=${links[0].url} where code=${sent[0]}`
+
+  // A code that is already taken (1 in 200 trillion): the message goes out untracked.
   const real = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
   let calls = 0
   t.mock.method(globalThis.crypto, 'getRandomValues', (a) => (calls++ === 0 ? a.fill(0) : real(a)))
-  // The next code drawn is 00000000; an earlier button already has it.
   await sql`update mychats.links set code='00000000' where event=${event.id} and idx=2`
   await comment('302')
   await drain()
-  const collided = sends.at(-1).message.attachment.payload.buttons
-  assert.equal(collided[0].url, links[0].url, 'a taken code leaves the button untracked')
-  assert.match(collided[1].url, /\/l\/[0-9A-Za-z]{8}$/)
+  assert.deepEqual(
+    sends.at(-1).message.attachment.payload.buttons.map((b) => b.url),
+    links.map((l) => l.url),
+  )
   t.mock.restoreAll()
+  let refuse = null
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
-    sends.push(JSON.parse(init.body))
+    const body = JSON.parse(init.body)
+    if (refuse?.(body))
+      return Response.json({ error: { code: 100, message: 'Invalid parameter' } }, { status: 400 })
+    sends.push(body)
     return Response.json({ message_id: 'm' + sends.length })
   })
-  results.push({ case: 'code taken', status: 'sent', clicks: '1st button direct' })
+  results.push({ case: 'code taken', status: 'sent', clicks: 'direct links' })
 
   // 8. Tracking fails: the link still goes out, untracked.
   await sql`alter table mychats.links rename to links_off`
@@ -189,6 +203,61 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
     await sql`select e.status from mychats.events e join mychats.threads t on t.id=e.thread where t.person='303'`
   assert.equal(ok.status, 'accepted')
   results.push({ case: 'tracking down', status: 'accepted', clicks: 'direct links' })
+
+  // 9. A Hebrew link: stored the way a browser sends it, so the redirect header can carry it.
+  await sql`update mychats.rules set steps=${sql.json({ open: null, gate: null, final: { links: [{ label: 'מסלול', url: 'https://example.com/מסלול?x=אבג#ב' }] } })}
+    where id=${saved.id}`
+  await comment('304')
+  await drain()
+  const heb = sends.at(-1).message.attachment.payload.buttons[0].url.slice(-8)
+  res = await open(heb)
+  assert.equal(res.status, 302)
+  assert.equal(res.headers.get('location'), new URL('https://example.com/מסלול?x=אבג#ב').href)
+  assert.match(res.headers.get('location'), /^https:\/\/example\.com\/%D7%9E/)
+  assert.equal((await row(heb)).clicks, 1)
+  results.push({ case: 'Hebrew link', status: 302, clicks: 1 })
+  // A row stored raw (not by track) still redirects: the header gets the browser form.
+  await sql`update mychats.links set url='https://example.com/מסלול' where code=${heb}`
+  res = await open(heb)
+  assert.equal(res.status, 302)
+  assert.equal(res.headers.get('location'), 'https://example.com/%D7%9E%D7%A1%D7%9C%D7%95%D7%9C')
+
+  // 10. Meta refuses our tracked link: the message goes again with the owner's own link.
+  refuse = (b) => JSON.stringify(b).includes('/l/')
+  await comment('305')
+  await drain()
+  refuse = null
+  const fallback = sends.at(-1)
+  assert.equal(fallback.recipient.comment_id, 'c' + n)
+  assert.equal(fallback.message.attachment.payload.buttons[0].url, 'https://example.com/מסלול?x=אבג#ב')
+  const [refused] =
+    await sql`select e.id,e.status from mychats.events e join mychats.threads t on t.id=e.thread where t.person='305'`
+  assert.equal(refused.status, 'accepted')
+  assert.equal(
+    (await sql`select count(*)::int as n from mychats.links where event=${refused.id}`)[0].n,
+    0,
+    'no codes for an untracked message',
+  )
+  results.push({ case: 'tracked link refused', status: 'accepted', clicks: 'owner link' })
+
+  // 11. Text fallback near Meta's 1000 bytes: tracked links would pass it, so the owner's go.
+  const short = [1, 2, 3].map((i) => ({ label: 'L' + i, url: 'https://x.co/' + i }))
+  await sql`update mychats.rules set reply=${'א'.repeat(440)},steps=${sql.json({ open: null, gate: null, final: { links: short } })}
+    where id=${saved.id}`
+  await sql`update mychats.channels set buttons_rejected=now() where channel='instagram'`
+  await comment('306')
+  await drain()
+  const text = sends.at(-1).message.text
+  assert.ok(new TextEncoder().encode(text).length <= 1000, 'within 1000 bytes')
+  assert.match(text, /L1: https:\/\/x\.co\/1/)
+  results.push({ case: 'text fallback, long', status: 'sent', clicks: 'owner links' })
+
+  // 12. Bots, but not ordinary phones whose name ends in "bot".
+  const { BOT } = await import('../supabase/functions/mychats/links.ts')
+  assert.ok(BOT.test('WhatsApp/2.23.20.0 A'))
+  assert.ok(BOT.test('TelegramBot (like TwitterBot)'))
+  assert.ok(!BOT.test('Mozilla/5.0 (Linux; Android 12; Cubot X30) AppleWebKit/537.36 Instagram 300.0'))
+  assert.ok(!BOT.test('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Instagram 312.0'))
 
   console.table(results)
 })

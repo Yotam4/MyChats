@@ -722,20 +722,28 @@ Deno.serve(async (req) => {
     // A tracked link button: count the click, then go to the owner's link. The destination
     // only ever comes from our table, so this cannot send anyone elsewhere.
     if (route.at(-2) === 'l' && (req.method === 'GET' || req.method === 'HEAD')) {
-      const count = req.method === 'GET' && !BOT.test(req.headers.get('user-agent') ?? '')
-      const to = await click(sql, action, count)
+      // A person tapped a link: plain text, never the app's JSON errors.
+      const page = (status: number, text: string) =>
+        new Response(text, {
+          status,
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        })
+      let to: string | null
+      try {
+        to = await click(
+          sql,
+          action,
+          req.method === 'GET' && !BOT.test(req.headers.get('user-agent') ?? ''),
+        )
+      } catch {
+        return page(503, 'This link is busy right now. Try again in a minute.')
+      }
       return to
         ? new Response(null, {
             status: 302,
             headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
           })
-        : new Response(
-            '<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link not available</title><p style="font:16px system-ui;margin:40px">This link isn’t available.</p>',
-            {
-              status: 404,
-              headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
-            },
-          )
+        : page(404, 'This link isn’t available.')
     }
     if (Number(req.headers.get('content-length')) > 1048576) throw new Problem('Too large.', 413)
     if (route.at(-2) === 'hooks') return await webhook(req, url, platform.parse(action))

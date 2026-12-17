@@ -426,6 +426,7 @@ async function gateMessage(
 // Instagram refused buttons in a private reply in the last week: send text, then try again.
 // Link buttons point here: <function>/l/<code>.
 const FUNCTION_URL = Deno.env.get('SUPABASE_URL') + '/functions/v1/mychats'
+const bytes = (s: string) => new TextEncoder().encode(s).length
 const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
 async function send20() {
   const lateAfter = await replyWindow(sql)
@@ -469,27 +470,40 @@ async function send20() {
           console.error('Link tracking failed', e instanceof Error ? e.name : 'Unknown')
         }
       const asText = async (m: Message) => {
-        const id = await deliver({ text: plainText(m) })
+        // Tracked links are longer: past Meta's 1000 bytes, the text carries the owner's own.
+        const text = bytes(plainText(m)) > 1000 ? plainText(message) : plainText(m)
+        const id = await deliver({ text })
         // The inbox keeps the owner's own links, not the tracked ones that went out.
         await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
         return id
       }
+      const attempt = async (m: Message) => {
+        if (privateReply && m.buttons && recently(link.buttons_rejected)) return await asText(m)
+        try {
+          return await deliver(m)
+        } catch (e) {
+          // Instagram may not take buttons in a private reply. Nothing went out: send text.
+          if (!(e instanceof Rejected) || !privateReply || !m.buttons) throw e
+          const id = await asText(m)
+          // Only a tap button tells us about buttons in private replies: a refused link
+          // (one bad URL) falls back for this message alone.
+          if (m.buttons.every((b) => !('url' in b)))
+            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          return id
+        }
+      }
       let receipt: string
       if (event.action === 'public')
         receipt = await publicReply(thread.account, token, event.external, event.reply)
-      else if (privateReply && sent.buttons && recently(link.buttons_rejected))
-        receipt = await asText(sent)
       else
         try {
-          receipt = await deliver(sent)
+          receipt = await attempt(sent)
         } catch (e) {
-          // Instagram may not take buttons in a private reply. Nothing went out: send text.
-          if (!(e instanceof Rejected) || !privateReply || !sent.buttons) throw e
-          receipt = await asText(sent)
-          // Only a tap button tells us about buttons in private replies: a refused link
-          // (one bad URL) falls back for this message alone.
-          if (sent.buttons.every((b) => !('url' in b)))
-            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          // Meta refused our tracked link: nothing went out. Send the owner's own links, untracked.
+          if (!(e instanceof Rejected) || sent === message) throw e
+          console.warn("Tracked link refused, sending the owner's link", e.code)
+          await sql`delete from mychats.links where event=${event.id}`
+          receipt = await attempt(message)
         }
       if (gated) {
         await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
