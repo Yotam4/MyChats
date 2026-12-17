@@ -156,7 +156,7 @@ test('Private workspace in Chromium', async (t) => {
       assert.equal(JSON.stringify(ws).includes('synthetic-system-user'), false)
       assert.equal(seen.sends.length, 0)
       assert.deepEqual(seen.exchanges, [['approved', origin]])
-      assert.deepEqual(seen.registered, ['messages,comments'])
+      assert.deepEqual(seen.registered, ['messages,comments,messaging_postbacks'])
       const replay = await request('callback', {
         state: url.searchParams.get('state'),
         channel: 'instagram',
@@ -376,7 +376,7 @@ test('Private workspace in Chromium', async (t) => {
     await setup('Facebook', '333')
     await consent('Facebook')
     await visible('Trail Test Page')
-    assert.equal(seen.registered.at(-1), 'messages')
+    assert.equal(seen.registered.at(-1), 'messages,messaging_postbacks')
     await click('Automations')
     await create('Page map', 'facebook', 'Here is the link')
     await event('facebook', {

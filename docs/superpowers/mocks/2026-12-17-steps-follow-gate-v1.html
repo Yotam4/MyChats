@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats follow gate mock</title>
+<meta name="claude:search" content="An interactive mock of an automation editor for Instagram comment-to-DM replies: an opening message with a button, an optional ask-to-follow step with an I followed button, and a final message with link buttons. A live chat preview on the side lets you tap the buttons to walk through the conversation. A small switcher in the corner shows other states such as TikTok, warnings and a person's activity path.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bg:#f8f9fc;--warn:#b7791f;--bad:#c53030}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#15173570;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+h2,h3,p{margin:0}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea,select{width:100%;font-size:16px}
+textarea{resize:vertical}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+button{cursor:pointer;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.text{border:none;background:none;color:var(--accent);padding:6px 0;min-height:32px;justify-self:start}
+label{display:grid;gap:6px;font-weight:550}
+small{color:var(--sub);font-size:12.5px;font-weight:400}
+small.over{color:var(--bad)}
+.dialog{background:#fff;max-width:1100px;margin:24px auto;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0003}
+.dialog>header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--line)}
+.dialog>header h2{font-size:20px}
+.builder{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.form{padding:24px 30px;display:grid;gap:22px;align-content:start}
+.preview{background:#f5f5fb;border-left:1px solid var(--line);padding:28px}
+.step{display:grid;gap:14px;border-top:1px solid var(--line);padding-top:20px}
+.step h3{font-size:16px}
+.collapsed{color:var(--sub);font-size:13px}
+.eyebrow{font-size:13px;color:var(--sub);font-weight:500;margin-bottom:-6px}
+.part{display:grid;gap:12px}
+.part>.row{display:flex;align-items:center;gap:12px}
+.part>.row>div{flex:1}
+.part>.row strong{font-size:15px}
+.part>.row small{display:block}
+.switch{border:none;width:38px;height:22px;min-height:22px;flex-shrink:0;background:#c5c8d6;padding:3px;border-radius:32px;justify-content:flex-start}
+.switch i{background:#fff;width:16px;height:16px;border-radius:50%}
+.switch[aria-checked=true]{background:var(--accent);justify-content:flex-end}
+.switch:disabled{opacity:.55;cursor:not-allowed}
+.btnfield{display:flex;gap:8px;align-items:center}
+.btnfield input{flex:1}
+.links{display:grid;gap:8px}
+.link{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr) 40px;gap:8px;align-items:start}
+.link button{padding:0;min-height:44px;border:none;background:none;color:var(--sub)}
+.inset{display:grid;gap:12px;padding-inline-start:14px;border-inline-start:2px solid var(--line)}
+.note{color:var(--sub);font-size:13px}
+.issue{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;padding:2px 0}
+.issue svg{flex:none;margin-top:2px}
+.issue b{font-weight:600}
+.issue a{color:var(--accent);font-weight:550}
+/* preview */
+.sim{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;max-width:380px;margin:0 auto}
+.sim header{display:flex;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.sim header .av{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#2f8f6b,#1f5f8b)}
+.sim header small{display:block}
+.chat{padding:14px;display:flex;flex-direction:column;gap:6px;min-height:340px}
+.meta{font-size:11.5px;color:var(--sub);text-align:center;margin:6px 0 2px}
+.bubble{border:1px solid var(--line);padding:10px 13px;border-radius:15px;max-width:86%;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;width:fit-content}
+.bubble.me{margin-left:auto;background:var(--accent);color:#fff;border:none}
+.bubble.comment{background:#f1f1f6;border:none}
+.card{border:1px solid var(--line);border-radius:15px;max-width:86%;overflow:hidden;width:fit-content;min-width:200px}
+.card p{padding:10px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.card button{display:flex;width:100%;border:none;border-top:1px solid var(--line);border-radius:0;color:var(--accent);background:#fff;min-height:42px}
+.card button:disabled{color:var(--sub);cursor:default}
+.quiet{font-size:12px;color:var(--sub);text-align:center;margin-top:6px}
+.simbar{display:flex;justify-content:space-between;align-items:center;margin:12px auto 0;max-width:380px}
+.who{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--sub)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:none;border-radius:0;min-height:34px;padding:4px 10px;font-size:13px;background:#fff}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+footer{display:flex;align-items:center;gap:10px;justify-content:flex-end;padding:14px 24px;border-top:1px solid var(--line);flex-wrap:wrap}
+footer span{margin-right:auto;color:var(--sub);font-size:13px}
+/* activity */
+.act{padding:24px 30px;display:grid;gap:18px}
+.path{list-style:none;margin:0;padding:0;display:grid}
+.path li{display:grid;grid-template-columns:18px 1fr auto;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
+.path li:last-child{border:none}
+.dot{width:10px;height:10px;border-radius:50%;border:2px solid var(--accent);margin-top:4px;background:#fff}
+.path li.us .dot{background:var(--accent)}
+.path time{color:var(--sub);font-size:12.5px}
+.path q{display:block;color:var(--sub);font-size:13px;quotes:none}
+/* mode switcher: outside the design */
+#modes{position:fixed;right:12px;bottom:12px;z-index:9;font-size:13px}
+#modes>button{background:#24223d;color:#fff;border:none;border-radius:20px;min-height:36px;padding:6px 14px}
+#panel{position:absolute;right:0;bottom:44px;width:min(320px,calc(100vw - 24px));background:#24223d;color:#fff;border-radius:12px;padding:12px;display:grid;gap:10px;max-height:75vh;overflow:auto}
+#panel[hidden]{display:none}
+#panel p{color:#c9c8e0;font-size:12px}
+#panel .opts{display:flex;flex-wrap:wrap;gap:6px}
+#panel .opts button{background:#3a3860;color:#fff;border:none;min-height:34px;padding:4px 10px;font-size:12.5px}
+#panel .opts button[aria-pressed=true]{background:#fff;color:#24223d}
+#panel h4{margin:0;font-size:12px;color:#fff;font-weight:600}
+@media(max-width:860px){
+ body{background:#fff}
+ .dialog{margin:0;border-radius:0;box-shadow:none}
+ .builder{grid-template-columns:minmax(0,1fr)}
+ .form,.act{padding:20px 18px}
+ .preview{border-left:none;border-top:1px solid var(--line);padding:20px 14px}
+ .dialog>header{padding:14px 18px}
+ footer{padding:12px 18px 70px}
+ .link{grid-template-columns:minmax(0,1fr) 40px}
+ .link input:nth-child(2){grid-column:1;grid-row:2}
+ .link button{grid-row:1/3;grid-column:2}
+}
+@media(prefers-reduced-motion:no-preference){.bubble,.card{animation:in .18s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<div class="dialog" id="app"></div>
+<div id="modes"><button id="mbtn" aria-expanded="false">Mock states</button><div id="panel" hidden></div></div>
+<script>
+{
+const S={mode:'editor',channel:'instagram',issue:'none',migrated:false,follows:false,
+ open:true,gate:true,
+ openText:'היי! שמחים שהתעניינת 🙂\nלחצו למטה ואשלח לכם את המדריך',openBtn:'שלחו לי את המדריך',
+ followText:'כמעט שם! המדריך מיועד לעוקבים שלנו 💧\nעקבו אחרי @ela.maayan ולחצו כאן',followBtn:'עקבתי ✓',
+ againText:'עוד לא רואים את המעקב 🙈\nעקבו אחרי @ela.maayan ונסו שוב',
+ finalText:'הנה המדריך למעיינות הנסתרים בגליל 🌿',
+ links:[{label:'למדריך',url:'https://elamaayan.com/guide'}]};
+let chat=[],taps=0;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const warnIco='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#b7791f" stroke-width="2"><path d="M12 3 2 21h20L12 3z"/><path d="M12 10v5M12 18h.01"/></svg>';
+const tiktok=()=>S.channel==='tiktok';
+const gateOn=()=>!tiktok()&&S.gate;
+const openOn=()=>!tiktok()&&(S.open||S.gate);
+const len=s=>[...s].length;
+function counter(id,v,max){const n=len(v);return `<small id="${id}" class="${n>max?'over':''}">${n} / ${max}</small>`}
+function sw(id,on,dis,label){return `<button type="button" class="switch" role="switch" id="${id}" aria-checked="${on}" aria-label="${label}" ${dis?'disabled':''}><i></i></button>`}
+
+function issues(where){
+ const I={
+  reconnect:['top','<b>Button taps need one more permission.</b> Reconnect Instagram once so we can hear taps. <a href="#" data-toast="Opens Channels → Reconnect">Reconnect</a>'],
+  buttons:['open','<b>Instagram didn\'t accept buttons in this reply.</b> We sent the opening message with “Reply LINK to get it” instead, so it still works.'],
+  follow:['gate','<b>We can\'t read who follows you right now</b> (Instagram permission). Until it\'s fixed, everyone gets the follow message. <a href="#" data-toast="Opens Channels → Reconnect">Reconnect</a>']};
+ const x=I[S.issue];return x&&x[0]===where?`<p class="issue" role="status">${warnIco}<span>${x[1]}</span></p>`:'';
+}
+
+function form(){
+ if(S.migrated){S.open=false;S.gate=false}
+ const tt=tiktok();
+ return `<div class="form">
+ <label>Automation name<input id="name" value="Spring guide Reel → DM link"></label>
+ ${issues('top')}
+ <section class="step"><h3>Choose a trigger</h3><p class="collapsed">${tt?'TikTok · Sends a DM':'Instagram · Comments on “Hidden spring in the Galilee”'}</p></section>
+ <section class="step"><h3>${tt?'Which messages':'Which comments'}</h3><p class="collapsed">Keywords: link, לינק, guide, מדריך</p></section>
+ <section class="step"><h3>They will get</h3>
+ ${tt?`<p class="note">TikTok has no buttons and no follow check, so this automation sends one message. Link buttons are added to the text.</p>`:`
+  <div class="part">
+   <div class="row"><div><strong>An opening message</strong><small>${S.gate?'Needed for the follow check: their tap lets us see if they follow.':'A first message with a button. The link comes after they tap.'}</small></div>${sw('openSw',openOn(),S.gate,'Opening message')}</div>
+   ${issues('open')}
+   ${openOn()?`<div class="inset">
+    <label>Message<textarea id="openText" rows="3" dir="auto">${esc(S.openText)}</textarea>${counter('openTextC',S.openText,640)}</label>
+    <label>Button<input id="openBtn" dir="auto" value="${esc(S.openBtn)}">${counter('openBtnC',S.openBtn,20)}</label>
+   </div>`:''}
+  </div>
+  <div class="part">
+   <div class="row"><div><strong>Ask them to follow first</strong><small>They get the link only after they follow you.</small></div>${sw('gateSw',S.gate,false,'Ask to follow first')}</div>
+   ${issues('gate')}
+   ${S.gate?`<div class="inset">
+    <label>Follow message<textarea id="followText" rows="3" dir="auto">${esc(S.followText)}</textarea>${counter('followTextC',S.followText,640)}</label>
+    <label>Button<input id="followBtn" dir="auto" value="${esc(S.followBtn)}">${counter('followBtnC',S.followBtn,20)}</label>
+    <label>If they tap but don't follow yet<textarea id="againText" rows="2" dir="auto">${esc(S.againText)}</textarea>${counter('againTextC',S.againText,640)}</label>
+    <p class="note">Each tap checks again. After 5 taps we stop answering; a new comment starts over.</p>
+   </div>`:''}
+  </div>`}
+ </section>
+ <section class="step"><h3>${tt||!openOn()?'Then they get':'And then they get'}</h3>
+  <label>Message with the link<textarea id="finalText" rows="3" dir="auto">${esc(S.finalText)}</textarea>${counter('finalTextC',S.finalText,640)}</label>
+  <div class="links">${S.links.map((l,i)=>`<div class="link">
+   <input aria-label="Button ${i+1} label" id="ll${i}" dir="auto" placeholder="Button label" value="${esc(l.label)}">
+   <input aria-label="Button ${i+1} link" id="lu${i}" type="url" placeholder="https://" value="${esc(l.url)}">
+   <button type="button" aria-label="Remove button ${i+1}" data-rm="${i}">✕</button></div>`).join('')}
+  ${S.links.length<3?`<button type="button" class="text" id="addLink">+ Add a link button</button>`:'<small>Up to 3 buttons.</small>'}
+  </div>
+ </section>
+ </div>`;
+}
+
+function preview(){return `<aside class="preview"><div class="sim">
+ <header><span class="av"></span><div><strong>ela.maayan</strong><small>Live preview · tap the buttons</small></div></header>
+ <div class="chat" id="chat"></div></div>
+ <div class="simbar">${gateOn()?`<div class="who">This person
+  <span class="seg"><button type="button" data-f="0" aria-pressed="${!S.follows}">doesn't follow</button><button type="button" data-f="1" aria-pressed="${S.follows}">follows</button></span></div>`:'<span></span>'}
+  <button type="button" class="text" id="restart">Start over</button></div></aside>`}
+
+function btnLabel(s){return esc(s||'Button')}
+function startChat(){chat=[{t:'meta',v:tiktok()?'DM':'Comment on your Reel'},{t:tiktok()?'dm':'comment',v:'מדריך'}];taps=0;
+ if(openOn()){
+  if(S.issue==='buttons')chat.push({t:'bot',v:S.openText+'\n\nReply LINK to get it'});
+  else chat.push({t:'bot',v:S.openText,btn:S.openBtn,act:'open'});
+ } else chat.push(finalMsg());
+ drawChat()}
+function finalMsg(){
+ if(tiktok())return {t:'bot',v:S.finalText+S.links.map(l=>'\n'+(l.label?l.label+': ':'')+l.url).join('')};
+ return {t:'bot',v:S.finalText,links:S.links}}
+function tap(act){
+ const last=chat[chat.length-1];last.used=true;
+ if(act==='open'){chat.push({t:'me',v:S.openBtn});
+  chat.push(gateOn()?{t:'bot',v:S.followText,btn:S.followBtn,act:'followed'}:finalMsg());}
+ else if(act==='followed'){taps++;chat.push({t:'me',v:S.followBtn});
+  if(taps>5){chat.push({t:'quiet',v:'No reply: stopped after 5 taps. A new comment starts over.'});}
+  else if(S.follows&&S.issue!=='follow')chat.push(finalMsg());
+  else chat.push({t:'bot',v:S.againText,btn:S.followBtn,act:'followed',note:taps===5?'5th tap: the next tap gets no reply':''});}
+ drawChat()}
+function drawChat(){const c=$('chat');if(!c)return;
+ c.innerHTML=chat.map((m,i)=>{
+  if(m.t==='meta')return `<p class="meta">${esc(m.v)}</p>`;
+  if(m.t==='quiet')return `<p class="quiet">${esc(m.v)}</p>`;
+  if(m.t==='comment')return `<div class="bubble comment" dir="auto">${esc(m.v)}</div><p class="meta">Private reply</p>`;
+  if(m.t==='dm')return `<div class="bubble comment" dir="auto">${esc(m.v)}</div>`;
+  if(m.t==='me')return `<div class="bubble me" dir="auto">${esc(m.v)}</div>`;
+  if(m.btn||m.links)return `<div class="card"><p dir="auto">${esc(m.v)}</p>${m.btn?`<button type="button" data-act="${m.act}" ${m.used?'disabled':''} dir="auto">${btnLabel(m.btn)}</button>`:''}${(m.links||[]).map(l=>`<button type="button" data-url="${esc(l.url)}" dir="auto">${btnLabel(l.label)} ↗</button>`).join('')}</div>${m.note?`<p class="quiet">${esc(m.note)}</p>`:''}`;
+  return `<div class="bubble" dir="auto">${esc(m.v)}</div>`}).join('');
+}
+
+function activity(){
+ const P=[['them','Commented “מדריך”','14:02'],['us','Opening message sent','14:02'],['them','Tapped “שלחו לי את המדריך”','14:03'],['us','Follow message sent','14:03'],['them','Tapped “עקבתי ✓”, not following yet','14:03'],['us','Follow message sent again','14:03'],['them','Tapped “עקבתי ✓”, following','14:05'],['us','Link sent','14:05']];
+ return `<div class="act"><div><h3>@noa.hikes</h3><small>Spring guide Reel → DM link · today</small></div>
+ <ol class="path">${P.map(([w,t,h])=>`<li class="${w}"><span class="dot"></span><span>${t}</span><time>${h}</time></li>`).join('')}</ol>
+ <p class="note">Filled dots are messages we sent. 2 of 5 taps used.</p></div>`}
+
+function render(){
+ const ed=S.mode==='editor';
+ $('app').innerHTML=`<header><h2>${ed?'Edit automation':'Activity · one person'}</h2><button type="button" class="text" data-toast="Closes the editor" aria-label="Close">✕</button></header>
+ ${ed?`<div class="builder">${form()}${preview()}</div>
+ <footer><span>Live. Edits wait as a draft until you publish.</span><button type="button" data-toast="Saved as a draft">Save draft</button><button type="button" class="primary" data-toast="Published">Publish changes</button></footer>`:activity()}`;
+ if(ed)startChat();
+ drawPanel();
+}
+
+function drawPanel(){
+ const G=[['View','mode',[['editor','Editor'],['activity','Activity path']]],
+  ['Channel','channel',[['instagram','Instagram'],['tiktok','TikTok']]],
+  ['Warning shown','issue',[['none','None'],['reconnect','Needs Reconnect'],['buttons','Buttons rejected'],['follow','Follow check blocked']]],
+  ['Existing automation','migrated',[[false,'New'],[true,'Opened after the update']]]];
+ $('panel').innerHTML=`<p>States for review. Nothing here is part of the design.</p>`+G.map(([h,k,o])=>`<div><h4>${h}</h4><div class="opts">${o.map(([v,l])=>`<button type="button" data-k="${k}" data-v="${v}" aria-pressed="${String(S[k])===String(v)}">${l}</button>`).join('')}</div></div>`).join('')+
+ `<p>“Opened after the update”: an automation from before keeps working as one message; both switches start off.</p>`;
+}
+
+let tt;function toast(t){let e=$('toast');if(!e){e=document.createElement('div');e.id='toast';e.setAttribute('role','status');e.style.cssText='position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#24223d;color:#fff;padding:10px 14px;border-radius:10px;z-index:10;font-size:13px';document.body.append(e)}e.textContent=t;e.hidden=false;clearTimeout(tt);tt=setTimeout(()=>e.hidden=true,1800)}
+
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button,a');if(!b)return;
+ if(b.dataset.toast){e.preventDefault();toast(b.dataset.toast);return}
+ if(b.id==='mbtn'){const p=$('panel');p.hidden=!p.hidden;b.setAttribute('aria-expanded',!p.hidden);return}
+ if(b.dataset.k){const k=b.dataset.k,v=b.dataset.v;S[k]=v==='true'?true:v==='false'?false:v;if(k==='migrated'&&!S.migrated){S.open=true;S.gate=true}render();return}
+ if(b.id==='openSw'){S.open=!S.open;S.migrated=false;render();return}
+ if(b.id==='gateSw'){S.gate=!S.gate;if(S.gate)S.open=true;S.migrated=false;render();return}
+ if(b.id==='addLink'){S.links.push({label:'',url:''});render();return}
+ if(b.dataset.rm){S.links.splice(+b.dataset.rm,1);render();return}
+ if(b.dataset.f){S.follows=b.dataset.f==='1';render();return}
+ if(b.id==='restart'){startChat();return}
+ if(b.dataset.act){tap(b.dataset.act);return}
+ if(b.dataset.url!==undefined){toast('Opens '+(b.dataset.url||'the link'));return}
+});
+document.addEventListener('input',e=>{
+ const id=e.target.id,v=e.target.value;
+ if(id in S&&typeof S[id]==='string'){S[id]=v;const c=$(id+'C');if(c){const max=/Btn$/.test(id)?20:640,n=len(v);c.textContent=n+' / '+max;c.className=n>max?'over':''}startChat();return}
+ const m=id.match(/^l([lu])(\d)$/);if(m){S.links[+m[2]][m[1]==='l'?'label':'url']=v;startChat()}
+});
+render();
+}
+</script>
+</body>
+</html>

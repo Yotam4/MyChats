@@ -1,5 +1,15 @@
 import { z } from 'zod'
-import { channels, normalize, verify, parseJson, parseEvents, type Channel } from './engine.ts'
+import {
+  channels,
+  normalize,
+  verify,
+  parseJson,
+  parseEvents,
+  openingOf,
+  finalOf,
+  type Channel,
+  type Rule,
+} from './engine.ts'
 import {
   origin,
   authorize,
@@ -9,6 +19,7 @@ import {
   Problem,
   type Config,
   type Tokens,
+  FIELDS,
 } from './providers.ts'
 import {
   sql,
@@ -21,6 +32,7 @@ import {
   drain,
   recover,
   replyWindow,
+  plainText,
 } from './store.ts'
 import { advance, confirm, control, preview, startBatch, step } from './batches.ts'
 
@@ -44,6 +56,31 @@ const words = z
       .refine((s) => !!normalize(s), 'Enter a word or phrase'),
   )
   .max(50)
+// Meta's button template: titles up to 20 characters, text up to 640.
+const title = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((v) => [...v].length <= 20, 'Up to 20 characters')
+const message = text.refine((v) => [...v].length <= 640, 'Up to 640 characters')
+const steps = z.object({
+  open: z.object({ text: message, button: title }).nullable(),
+  gate: z.object({ text: message, button: title, again: message }).nullable(),
+  final: z.object({
+    links: z
+      .array(
+        z.object({
+          label: title,
+          url: z
+            .string()
+            .trim()
+            .max(2000)
+            .regex(/^https:\/\/[^\s]+$/, 'Use a full https:// link'),
+        }),
+      )
+      .max(3),
+  }),
+})
 const ruleSchema = z
   .object({
     id: uuid.optional(),
@@ -58,6 +95,7 @@ const ruleSchema = z
     endings: z.boolean().default(false),
     reply: text,
     priority: z.number().int().min(0).max(100),
+    steps: steps.nullable().default(null),
   })
   .refine((r) => r.mode === 'any' || r.keywords.length > 0, {
     message: 'Add a keyword or choose any comment',
@@ -83,12 +121,52 @@ function parseRule(value: unknown) {
   const r = ruleSchema.parse(value)
   if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
     throw new Problem('Invalid trigger for this channel.')
+  const s = fieldsOf(r).steps
+  if (s) {
+    if (s.gate) throw new Problem('The follow check is not available yet.')
+    if (s.gate && !s.open) throw new Problem('Asking to follow needs the opening message.')
+    if (s.gate && r.channel !== 'instagram')
+      throw new Problem('Only Instagram can check who follows you.')
+    if (r.channel === 'tiktok' && s.open) throw new Problem('TikTok has no buttons. Send one message.')
+    if ([...r.reply].length > 640) throw new Problem('Keep the link message to 640 characters.')
+    // Without buttons (TikTok, or Instagram refusing them) the links go into the text.
+    const rule = { ...r, id: '00000000-0000-4000-8000-000000000000', steps: s } as Rule
+    const open = openingOf(rule)
+    for (const m of [finalOf(rule), ...(open ? [open] : [])])
+      if (new TextEncoder().encode(plainText(m)).length > 1000)
+        throw new Problem(
+          'Shorten the message or its links: with the links in the text it passes 1,000 bytes.',
+        )
+  }
   return r
 }
 // The editable fields of an automation, live or draft.
 function fieldsOf(r: RuleInput) {
   const { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply } = r
-  return { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply }
+  // Plain steps (no buttons, no links) are the one-message automation: store null.
+  const s = r.steps
+  const steps = s && (s.open || s.gate || s.final.links.length) ? s : null
+  return { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply, steps }
+}
+// Buttons only work once Meta sends us the taps (the messaging_postbacks webhook).
+async function canTap(db: typeof sql, channel: Channel, steps: unknown) {
+  if (channel === 'tiktok' || !(steps as Rule['steps'])?.open) return
+  const [c] = await db`select fields from mychats.channels where channel=${channel}`
+  if (
+    !String(c?.fields ?? '')
+      .split(',')
+      .includes('messaging_postbacks')
+  )
+    throw new Problem(
+      'Reconnect ' +
+        (channel === 'instagram' ? 'Instagram' : 'Facebook') +
+        ' in Channels first, so button taps reach MyChats.',
+    )
+}
+// Rule columns as postgres.js writes them: steps as jsonb.
+function columns(db: typeof sql, r: RuleInput) {
+  const f = fieldsOf(r)
+  return { ...f, steps: f.steps ? db.json(f.steps) : null }
 }
 // The connected account a live automation may send from, or null.
 async function liveAccount(db: typeof sql, channel: Channel): Promise<string | null> {
@@ -246,7 +324,8 @@ async function workspace(email: string, summary: boolean, since?: Date) {
     select
       (select json_agg(c order by c.channel) from (
         select channel,app_secret is not null as configured,token_secret is not null as connected,
-          label,account,expires,verified_at,received_at,issue,instagram_login,signed_at from mychats.channels
+          label,account,expires,verified_at,received_at,issue,instagram_login,signed_at,
+          fields,buttons_rejected,follow_issue from mychats.channels
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.*, (select count(*)::int from mychats.events e
@@ -267,7 +346,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
     const [delta] = await sql`
       with changed as materialized (
         select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-          e.created,e.media,e.outcome,e.review_note
+          e.created,e.media,e.outcome,e.review_note,e.step,e.message
         from mychats.events e join mychats.threads t on t.id=e.thread
         join mychats.channels c using(channel,account)
         where e.changed > ${since} and not (e.batch is not null and e.status in ('held','skipped'))
@@ -297,7 +376,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   const [activity] = await sql`
     with recent as materialized (
       select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-        e.created,e.media,e.outcome,e.review_note
+        e.created,e.media,e.outcome,e.review_note,e.step,e.message
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
       -- Catch-up rows waiting for confirm, or skipped by it, live on the catch-up screen.
@@ -410,7 +489,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return await sql.begin(async (tx) => {
       const [channel] =
         await tx`select account from mychats.channels where channel=${r.channel} for share`
-      const record = { ...fieldsOf(r), account: channel.account }
+      const record = { ...columns(tx, r), account: channel.account }
       if (!r.id) {
         const [row] =
           await tx`insert into mychats.rules ${tx({ ...record, enabled: false })} returning id,revision`
@@ -446,20 +525,22 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       const account = await liveAccount(tx, d.channel)
       if (row.enabled && (!account || (row.account && row.account !== account)))
         throw new Problem('Check the connection and save this rule for the current account first.')
+      if (row.enabled) await canTap(tx, d.channel, fieldsOf(d).steps)
       // `updated` marks when the automation went live; publishing keeps it, so a
       // comment made just before the publish still matches the new version.
-      await tx`update mychats.rules set ${tx({ ...fieldsOf(d), account: account ?? row.account })},draft=null,revision=gen_random_uuid() where id=${id}`
+      await tx`update mychats.rules set ${tx({ ...columns(tx, d), account: account ?? row.account })},draft=null,revision=gen_random_uuid() where id=${id}`
     })
   } else if (action === 'toggle') {
     const active = z.boolean().parse(b.enabled)
     const id = uuid.parse(b.id)
     await sql.begin(async (tx) => {
       const [rule] =
-        await tx`select channel,account from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
+        await tx`select channel,account,steps from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
       if (!rule) throw new Problem('Rule changed. Refresh and try again.')
       const account = active ? await liveAccount(tx, rule.channel) : null
       if (active && (!account || (rule.account && rule.account !== account)))
         throw new Problem('Check the connection and save this rule for the current account first.')
+      if (active) await canTap(tx, rule.channel, rule.steps)
       await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
       if (!active)
         await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
@@ -584,7 +665,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         if (!current || (current.account && current.account !== grant.account))
           throw new Problem('Disconnect the previous account before changing it.')
         const ref = await saveSecret(tx, grant.tokens, current.token_secret)
-        await tx`update mychats.channels set token_secret=${ref},account=${grant.account},label=${grant.label},expires=${grant.expires},issue=null,generation=gen_random_uuid() where channel=${channel}`
+        await tx`update mychats.channels set token_secret=${ref},account=${grant.account},label=${grant.label},expires=${grant.expires},issue=null,fields=${FIELDS[channel]},buttons_rejected=null,follow_issue=null,generation=gen_random_uuid() where channel=${channel}`
         await tx`update mychats.runtime set endpoint=${base + '/functions/v1/mychats/recover'}`
       })
     } else throw new Problem('Unknown action.', 404)

@@ -1,9 +1,15 @@
-import { parseJson, payload, type Channel } from './engine.ts'
+import { parseJson, payload, type Channel, type Message } from './engine.ts'
 export const origin = 'https://mychats-psi.vercel.app'
 // This deployment serves one workspace. Never take the allowed handle from the OAuth request.
 export const instagramHandle = 'ela.maayan'
 export const callback = origin + '/'
 export const graph = 'v27.0'
+// Webhook fields each channel subscribes to. Button taps arrive on messaging_postbacks.
+export const FIELDS: Record<'instagram' | 'facebook' | 'tiktok', string> = {
+  instagram: 'messages,comments,messaging_postbacks',
+  facebook: 'messages,messaging_postbacks',
+  tiktok: 'DIRECT_MESSAGE',
+}
 export type Config = {
   appId: string
   configId?: string
@@ -409,7 +415,7 @@ async function unifiedGrant(c: Config, configId: string, code: string, previous?
     throw new Problem('Invalid grant expiry. Reconnect in Meta.')
   const expires = new Date(Date.now() + Math.min(seconds || maxAge, maxAge) * 1000)
   const tokens: Tokens = { access: grant.access_token, unified: { businessId, configId, account } }
-  await subscribe(api, account, tokens.access, 'messages,comments', 'account_subscription')
+  await subscribe(api, account, tokens.access, FIELDS.instagram, 'account_subscription')
   return { tokens, expires, account, label }
 }
 async function subscribe(
@@ -502,7 +508,7 @@ export async function exchange(
   if (!/^\d+$/.test(account) || !access) throw new Problem('Missing account or permissions.')
   if (previous && previous !== account)
     throw new Problem('Disconnect the previous account before changing it.')
-  await subscribe(api, account, access, channel === 'instagram' ? 'messages,comments' : 'messages')
+  await subscribe(api, account, access, FIELDS[channel])
   return { account, label, ...tokenInfo(access, ttl) }
 }
 export async function renew(channel: Channel, c: Config, token: Tokens) {
@@ -555,7 +561,7 @@ export async function send(
   account: string,
   recipient: string,
   comment: string | null,
-  body: string,
+  body: string | Message,
 ) {
   const tt = channel === 'tiktok'
   const result = await call(

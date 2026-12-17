@@ -10,6 +10,10 @@ import {
   parseEvents,
   parseJson,
   payload,
+  openingOf,
+  finalOf,
+  parseTap,
+  sameWords,
   verify,
   windowOpen,
   type Rule,
@@ -210,7 +214,7 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
       }
       if (u.pathname.endsWith('/600/subscribed_apps')) {
         assert.equal(init?.method, 'POST')
-        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments')
+        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments,messaging_postbacks')
         subscribed++
         return Response.json({ success: true })
       }
@@ -600,4 +604,115 @@ test('Review round 2: bare מ needs a long keyword, long comments stay fast', ()
   const started = performance.now()
   choose(rules, { ...event, body: long + ' שלום '.repeat(1000) })
   assert.ok(performance.now() - started < 1500, 'choose took ' + (performance.now() - started))
+})
+
+test('Steps: button template, link buttons, TikTok text and plain replies', () => {
+  const opening = {
+    text: 'Tap below',
+    buttons: [{ title: 'Send me the link', payload: 'mc:open:R' }],
+  }
+  assert.deepEqual(payload('instagram', '11', '7', 'c1', opening), {
+    recipient: { comment_id: 'c1' },
+    message: {
+      attachment: {
+        type: 'template',
+        payload: {
+          template_type: 'button',
+          text: 'Tap below',
+          buttons: [{ type: 'postback', title: 'Send me the link', payload: 'mc:open:R' }],
+        },
+      },
+    },
+  })
+  const final = {
+    text: 'Here it is',
+    buttons: [
+      { title: 'Guide', url: 'https://example.com/g' },
+      { title: 'Map', url: 'https://example.com/m' },
+    ],
+  }
+  const fb = payload('facebook', 'p', '7', null, final) as any
+  assert.equal(fb.messaging_type, 'RESPONSE')
+  assert.deepEqual(fb.message.attachment.payload.buttons, [
+    { type: 'web_url', title: 'Guide', url: 'https://example.com/g' },
+    { type: 'web_url', title: 'Map', url: 'https://example.com/m' },
+  ])
+  // No buttons: the same text message as before steps existed.
+  assert.deepEqual(payload('instagram', '11', '7', null, { text: 'Hi' }), {
+    recipient: { id: '7' },
+    message: { text: 'Hi' },
+  })
+  assert.deepEqual(payload('instagram', '11', '7', null, 'Hi'), {
+    recipient: { id: '7' },
+    message: { text: 'Hi' },
+  })
+  const tt = payload('tiktok', 'b', 'conv', null, final) as any
+  assert.equal(tt.text.body, 'Here it is\nGuide: https://example.com/g\nMap: https://example.com/m')
+})
+
+test('Steps: opening and final messages come from the automation', () => {
+  const r: Rule = {
+    ...rule,
+    id: 'R1',
+    reply: 'Here it is',
+    steps: {
+      open: { text: 'Tap below', button: 'Send me the link' },
+      gate: null,
+      final: { links: [{ label: 'Guide', url: 'https://example.com/g' }] },
+    },
+  }
+  assert.deepEqual(openingOf(r), {
+    text: 'Tap below',
+    buttons: [{ title: 'Send me the link', payload: 'mc:open:R1' }],
+  })
+  assert.deepEqual(finalOf(r), {
+    text: 'Here it is',
+    buttons: [{ title: 'Guide', url: 'https://example.com/g' }],
+  })
+  assert.equal(openingOf({ ...r, steps: null }), null)
+  assert.deepEqual(finalOf({ ...r, steps: null }), { text: 'Here it is' })
+  assert.deepEqual(parseTap('mc:open:' + '0'.repeat(8) + '-0000-4000-8000-' + '0'.repeat(12)), {
+    step: 'open',
+    rule: '00000000-0000-4000-8000-000000000000',
+  })
+  assert.equal(parseTap('mc:open:not-a-uuid'), null)
+  assert.equal(parseTap('GET_STARTED'), null)
+  assert.ok(sameWords('עקבתי ✓', 'עקבתי'))
+  assert.ok(sameWords('Send me the LINK!', 'send me the link'))
+  assert.ok(!sameWords('send me', 'send me the link'))
+  assert.ok(!sameWords('', ''))
+})
+
+test('Steps: postback taps arrive as tap events, never as keywords', () => {
+  const tap = {
+    object: 'instagram',
+    entry: [
+      {
+        id: '11',
+        time: 1,
+        messaging: [
+          {
+            sender: { id: '7' },
+            recipient: { id: '11' },
+            timestamp: now,
+            postback: { mid: 'pb1', title: 'Send me the link', payload: 'mc:open:R' },
+          },
+          {
+            sender: { id: '8' },
+            recipient: { id: '99' },
+            timestamp: now,
+            postback: { mid: 'pb2', title: 'x', payload: 'mc:open:R' },
+          },
+        ],
+      },
+    ],
+  }
+  const events = parseEvents('instagram', tap)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].kind, 'tap')
+  assert.equal(events[0].external, 'pb1')
+  assert.equal(events[0].body, 'Send me the link')
+  assert.equal(events[0].payload, 'mc:open:R')
+  assert.equal(events[0].person, '7')
+  assert.equal(choose([{ ...rule, trigger: 'dm', mode: 'any' }], events[0]), undefined)
 })
