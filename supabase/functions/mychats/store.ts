@@ -1,4 +1,5 @@
 import postgres from 'postgres'
+import { track } from './links.ts'
 import {
   choose,
   command,
@@ -423,6 +424,9 @@ async function gateMessage(
   }
 }
 // Instagram refused buttons in a private reply in the last week: send text, then try again.
+// Link buttons point here: <function>/l/<code>.
+const FUNCTION_URL = Deno.env.get('SUPABASE_URL') + '/functions/v1/mychats'
+const bytes = (s: string) => new TextEncoder().encode(s).length
 const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
 async function send20() {
   const lateAfter = await replyWindow(sql)
@@ -456,28 +460,53 @@ async function send20() {
         await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
           message=${sql.json(gated.message)} where id=${event.id}`
       }
+      // Link buttons go through our redirect so a click can be counted. If that fails, the
+      // link still goes out untracked: sending it matters more than counting it.
+      let sent = message
+      if (event.action !== 'public')
+        try {
+          sent = await track(sql, event.id, message, FUNCTION_URL)
+        } catch (e) {
+          console.error('Link tracking failed', e instanceof Error ? e.name : 'Unknown')
+        }
       const asText = async (m: Message) => {
-        const text = plainText(m)
-        const id = await deliver({ text })
-        await sql`update mychats.events set reply=${text},message=null where id=${event.id}`
+        // Tracked links are longer: past Meta's 1000 bytes, the text carries the owner's own.
+        const owner = m !== message && bytes(plainText(m)) > 1000
+        const id = await deliver({ text: plainText(owner ? message : m) })
+        // The inbox keeps the owner's own links, not the tracked ones that went out.
+        await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
+        // Untracked after all: no codes, so nothing waits on a click that cannot be counted.
+        if (owner) await sql`delete from mychats.links where event=${event.id}`
         return id
+      }
+      const attempt = async (m: Message) => {
+        if (privateReply && m.buttons && recently(link.buttons_rejected)) return await asText(m)
+        try {
+          return await deliver(m)
+        } catch (e) {
+          // Instagram may not take buttons in a private reply. Nothing went out: send text.
+          if (!(e instanceof Rejected) || !privateReply || !m.buttons) throw e
+          const id = await asText(m)
+          // Only a tap button tells us about buttons in private replies: a refused link
+          // (one bad URL) falls back for this message alone.
+          if (m.buttons.every((b) => !('url' in b)))
+            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          return id
+        }
       }
       let receipt: string
       if (event.action === 'public')
         receipt = await publicReply(thread.account, token, event.external, event.reply)
-      else if (privateReply && message.buttons && recently(link.buttons_rejected))
-        receipt = await asText(message)
       else
         try {
-          receipt = await deliver(message)
+          receipt = await attempt(sent)
         } catch (e) {
-          // Instagram may not take buttons in a private reply. Nothing went out: send text.
-          if (!(e instanceof Rejected) || !privateReply || !message.buttons) throw e
-          receipt = await asText(message)
-          // Only a tap button tells us about buttons in private replies: a refused link
-          // (one bad URL) falls back for this message alone.
-          if (message.buttons.every((b) => !('url' in b)))
-            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          // Meta refused the message with our tracked links: nothing went out. Try once more with
+          // the owner's own links, untracked (it may have refused for another reason too).
+          if (!(e instanceof Rejected) || sent === message) throw e
+          console.warn("Refused with tracked links; trying the owner's links", e.code)
+          await sql`delete from mychats.links where event=${event.id}`
+          receipt = await attempt(message)
         }
       if (gated) {
         await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
@@ -494,15 +523,18 @@ async function send20() {
       // A follow check sent again later chooses its message again.
       // Send this again later, in one statement. A follow check chooses its message again,
       // unless the steps started over meanwhile: then it is no longer wanted.
-      const later = (db: DB, until: Date, reason: string, attempt: number) =>
-        event.step === 'gate'
+      // A follow check's codes go too: its next run may not send the link.
+      const later = async (db: DB, until: Date, reason: string, attempt: number) => {
+        if (event.step === 'gate') await db`delete from mychats.links where event=${event.id}`
+        return await (event.step === 'gate'
           ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
               attempts=e.attempts+${attempt}::int,
               status=case when f.started > e.created then 'skipped' else 'queued' end,
               reason=case when f.started > e.created then 'Steps started over' else ${reason}::text end
               from mychats.flows f where e.id=${event.id} and f.thread=e.thread and f.rule_id=e.rule_id`
           : db`update mychats.events set status='queued',attempts=attempts+${attempt}::int,
-              next_attempt=${until},reason=${reason} where id=${event.id}`
+              next_attempt=${until},reason=${reason} where id=${event.id}`)
+      }
       if (e instanceof Throttled) {
         // Meta refused the call: pause the whole channel, then send this reply again.
         await sql.begin(async (tx) => {

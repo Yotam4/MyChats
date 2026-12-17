@@ -532,9 +532,11 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(seen.sends.at(-1).message.attachment.payload.text, 'Follow @ela.maayan, then tap')
     seen.following = true
     await tap('pb-2', 'I followed', 'mc:followed:' + rule.id)
-    assert.deepEqual(seen.sends.at(-1).message.attachment.payload.buttons, [
-      { type: 'web_url', title: 'Guide', url: 'https://example.com/guide' },
-    ])
+    // The link button goes through our click redirect.
+    const [guide, ...more] = seen.sends.at(-1).message.attachment.payload.buttons
+    assert.equal(more.length, 0)
+    assert.equal(guide.title, 'Guide')
+    assert.match(guide.url, /\/functions\/v1\/mychats\/l\/[0-9A-Za-z]{8}$/)
     // Activity and the Inbox show the person's path.
     await click('Refresh')
     await click('Activity')

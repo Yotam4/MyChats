@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats follow-ups mock</title>
+<meta name="claude:search" content="An interactive mock of follow-up settings in an Instagram comment-to-DM automation editor: a reminder for people who don't follow yet and a nudge for people who didn't open the link, each with a wait pill and editable text. A live chat preview lets you tap buttons, open the link and skip ahead in time to see which follow-up goes out or is skipped, with the matching Activity log.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bg:#f8f9fc;--bad:#c53030;--ok:#2f7d4f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#15173570;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+h2,h3,p{margin:0}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea{width:100%;font-size:16px}
+textarea{resize:vertical;min-height:64px}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+button{cursor:pointer;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+label{display:grid;gap:6px;font-weight:550}
+small{color:var(--sub);font-size:12.5px;font-weight:400}
+.dialog{background:#fff;max-width:1100px;margin:24px auto;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0003}
+.dialog>header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--line);gap:12px;flex-wrap:wrap}
+.dialog>header h2{font-size:20px}
+.builder{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.form{padding:24px 30px;display:grid;gap:20px;align-content:start}
+.preview{background:#f5f5fb;border-left:1px solid var(--line);padding:28px;display:grid;gap:14px;align-content:start}
+.step{display:grid;gap:14px;border-top:1px solid var(--line);padding-top:18px}
+.step:first-child{border-top:none;padding-top:0}
+.step h3{font-size:16px}
+.summary{color:var(--sub);font-size:13px}
+.row{display:flex;align-items:center;gap:12px}
+.row>div{flex:1}
+.row strong{font-size:15px}
+.row small{display:block}
+.switch{border:none;width:38px;height:22px;min-height:22px;flex-shrink:0;background:#c5c8d6;padding:3px;border-radius:32px;justify-content:flex-start}
+.switch i{background:#fff;width:16px;height:16px;border-radius:50%}
+.switch[aria-checked=true]{background:var(--accent);justify-content:flex-end}
+.switch:disabled{opacity:.5;cursor:not-allowed}
+.links{display:grid;gap:8px}
+.link{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:8px}
+/* follow-up block: hangs under its message like ManyChat's waiting pill */
+.follow{display:grid;gap:12px;margin-top:4px;padding:14px;border:1px dashed #c9cbe0;border-radius:12px;background:#fbfbfe}
+.follow[data-on=true]{border-style:solid;border-color:#d8d4fb;background:#f7f6ff}
+.wait{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px;color:var(--sub)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:0 4px 0 12px;min-height:44px}
+.pill select{border:none;background:transparent;padding:8px 6px;font-weight:600;color:var(--ink);font-size:16px}
+.pill select:focus{outline:none}
+.pill:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+.count{display:flex;justify-content:space-between}
+.why{font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:flex-start}
+/* preview */
+.sim{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;width:100%;max-width:380px;margin:0 auto}
+.sim header{display:flex;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.sim header .av{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#2f8f6b,#1f5f8b)}
+.sim header small{display:block}
+.chat{padding:14px;display:flex;flex-direction:column;gap:6px;min-height:360px}
+.meta{font-size:11.5px;color:var(--sub);text-align:center;margin:8px 0 2px}
+.later{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--accent);font-weight:600;margin:10px 0 4px}
+.later::before,.later::after{content:"";flex:1;height:1px;background:#d8d4fb}
+.bubble{border:1px solid var(--line);padding:10px 13px;border-radius:15px;max-width:86%;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;width:fit-content}
+.bubble.me{margin-left:auto;background:var(--accent);color:#fff;border:none}
+.bubble.comment{background:#f1f1f6;border:none}
+.card{border:1px solid var(--line);border-radius:15px;max-width:86%;overflow:hidden;width:fit-content;min-width:210px}
+.card p{padding:10px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.card button{display:flex;width:100%;border:none;border-top:1px solid var(--line);border-radius:0;color:var(--accent);background:#fff;min-height:44px}
+.card button:disabled{color:var(--sub);cursor:default}
+.card button.clicked::after{content:"Clicked";font-size:11px;color:var(--ok);font-weight:600;margin-left:6px}
+.quiet{font-size:12px;color:var(--sub);text-align:center;margin-top:4px}
+.simbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;max-width:380px;width:100%;margin:0 auto}
+.who{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--sub)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:none;border-radius:0;min-height:36px;padding:4px 11px;font-size:13px;background:#fff}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.skip{background:#fff;border-color:#d8d4fb;color:var(--accent)}
+.skip:disabled{color:var(--sub);border-color:var(--line);cursor:default}
+.log{max-width:380px;width:100%;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.log h3{font-size:13px;color:var(--sub);font-weight:600;margin-bottom:6px}
+.log ol{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:13px}
+.log li{display:flex;gap:8px}
+.log b{font-weight:600;min-width:74px}
+.log .skipped{color:var(--sub)}
+footer{display:flex;align-items:center;gap:10px;justify-content:flex-end;padding:14px 24px;border-top:1px solid var(--line);flex-wrap:wrap}
+footer span{margin-right:auto;color:var(--sub);font-size:13px}
+.states{position:fixed;left:12px;bottom:12px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 6px 20px #0002;display:flex;gap:6px;align-items:center;font-size:12px;flex-wrap:wrap;max-width:calc(100vw - 24px)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(max-width:820px){.builder{grid-template-columns:minmax(0,1fr)}.preview{border-left:none;border-top:1px solid var(--line)}.form{padding:20px}.dialog{margin:0;border-radius:0}}
+@media(max-width:820px){.states{position:static;margin:12px}}
+@media(prefers-reduced-motion:no-preference){.new{animation:in .18s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<div class="dialog" role="dialog" aria-labelledby="t">
+  <header>
+    <h2 id="t">Free trail map · comment “מפה”</h2>
+    <small>Steps editor · follow-ups are new (2b)</small>
+  </header>
+  <div class="builder">
+    <div class="form" id="form"></div>
+    <div class="preview">
+      <div class="simbar">
+        <div class="who">They follow you
+          <span class="seg" role="group" aria-label="They follow you">
+            <button id="fNo" aria-pressed="true">No</button><button id="fYes" aria-pressed="false">Yes</button>
+          </span>
+        </div>
+        <button class="text" id="restart" style="border:none;background:none;color:var(--accent);min-height:36px">Start over</button>
+      </div>
+      <div class="sim">
+        <header><span class="av"></span><div><b>ela.maayan</b><small id="chan">Instagram</small></div></header>
+        <div class="chat" id="chat" aria-live="polite"></div>
+      </div>
+      <div class="simbar"><button class="skip" id="skip"></button></div>
+      <div class="log"><h3>In Activity</h3><ol id="log"></ol></div>
+    </div>
+  </div>
+  <footer><span id="status">Changes not saved</span><button>Save</button><button class="primary">Go live</button></footer>
+</div>
+<div class="states" aria-label="Mock states">Mock state:
+  <span class="seg" role="group" aria-label="Channel"><button data-ch="Instagram" aria-pressed="true">Instagram</button><button data-ch="Facebook" aria-pressed="false">Facebook</button><button data-ch="TikTok" aria-pressed="false">TikTok</button></span>
+</div>
+<p class="sr" id="sr" aria-live="polite"></p>
+<script>
+{
+const DELAYS=[[30,'30 min'],[60,'1 h'],[180,'3 h'],[720,'12 h'],[1380,'23 h']]
+const label=m=>DELAYS.find(d=>d[0]==m)[1]
+const S={
+  ch:'Instagram',
+  open:{on:true,text:'היי! לחצו למטה ואשלח לכם את המפה 🗺️',button:'שלחו לי את המפה'},
+  gate:{on:true,text:'כמעט! עקבו אחרינו ואז לחצו למטה',button:'עקבתי ✅',again:'עוד לא רואים את המעקב. עקבו ונסו שוב'},
+  remind:{on:true,after:60,text:'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור'},
+  final:{text:'הנה המפה של המסלול 👇',links:[{label:'למפה',url:'https://elamaayan.co.il/map'}]},
+  nudge:{on:true,after:60,text:'הקישור עדיין מחכה לך 👇'}
+}
+const $=id=>document.getElementById(id)
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const gateOk=()=>S.ch==='Instagram'&&S.open.on
+const openOk=()=>S.ch!=='TikTok'
+const remindOk=()=>gateOk()&&S.gate.on
+const nudgeOk=()=>openOk()&&S.open.on&&S.final.links.length>0
+const sw=(id,on,dis)=>`<button class="switch" role="switch" id="${id}" aria-checked="${on&&!dis}" ${dis?'disabled':''}><i></i></button>`
+const pill=(id,v,what)=>`<div class="wait"><span>If they don’t ${what}, wait</span><span class="pill">⏱<select id="${id}" aria-label="Wait before the follow-up">${DELAYS.map(([m,l])=>`<option value="${m}" ${m==v?'selected':''}>${l}</option>`).join('')}</select></span><span>then send:</span></div>`
+const bytes=s=>new TextEncoder().encode(s).length
+function followBlock(k,title,what,hint,ok,why){
+  const f=S[k],on=f.on&&ok
+  return `<div class="follow" data-on="${on}">
+    <div class="row"><div><strong>${title}</strong><small>${ok?hint:''}</small></div>${sw(k+'On',f.on,!ok)}</div>
+    ${!ok?`<p class="why">${why}</p>`:''}
+    ${on?`${pill(k+'After',f.after,what)}
+      <label class="sr" for="${k}Text">${title} text</label>
+      <textarea id="${k}Text" dir="auto">${esc(f.text)}</textarea>
+      <div class="count"><small>${k==='remind'?'Sent with your “'+esc(S.gate.button)+'” button.':'Sent with the same link buttons.'}</small><small>${f.text.length} / 640</small></div>`:''}
+  </div>`
+}
+function form(){
+  $('form').innerHTML=`
+  <section class="step"><h3>They will get</h3>
+    <div class="row"><div><strong>First message with a button</strong><small>${openOk()?'The link comes after they tap. Their tap is what lets us message them again.':'Not available on TikTok.'}</small></div>${sw('openOn',S.open.on,!openOk())}</div>
+    ${S.open.on&&openOk()?`<p class="summary" dir="auto">${esc(S.open.text)} · [${esc(S.open.button)}]</p>`:''}
+    <div class="row"><div><strong>Ask them to follow first</strong><small>${gateOk()?'We check before sending the link.':S.ch==='Instagram'?'Needs the first message.':'Instagram only.'}</small></div>${sw('gateOn',S.gate.on,!gateOk())}</div>
+    ${S.gate.on&&gateOk()?`<p class="summary" dir="auto">${esc(S.gate.text)} · [${esc(S.gate.button)}]</p>
+      ${followBlock('remind','Remind them if they don’t follow','follow','Once, within 24 h of their last tap. If they follow by then, they get the link instead.',remindOk(),'')}`:''}
+  </section>
+  <section class="step"><h3>And then they get</h3>
+    <label>Message with the link<textarea id="finalText" dir="auto">${esc(S.final.text)}</textarea></label>
+    <div class="links">${S.final.links.map((l,i)=>`<div class="link"><input aria-label="Button ${i+1} label" value="${esc(l.label)}" dir="auto"><input aria-label="Button ${i+1} link" value="${esc(l.url)}" dir="ltr"></div>`).join('')}</div>
+    ${followBlock('nudge','Nudge them if they don’t open the link','open the link','Once, within 24 h of their last tap. Skipped if they’ve clicked.',nudgeOk(),
+      S.ch==='TikTok'?'Not on TikTok: without a first message nobody taps, so Instagram won’t let us message them again.':'Turn on the first message: their tap is what lets us message them again.')}
+  </section>`
+  bind()
+}
+function bind(){
+  const t=(id,fn)=>$(id)&&$(id).addEventListener('click',()=>{fn();form();restart()})
+  t('openOn',()=>S.open.on=!S.open.on)
+  t('gateOn',()=>S.gate.on=!S.gate.on)
+  t('remindOn',()=>S.remind.on=!S.remind.on)
+  t('nudgeOn',()=>S.nudge.on=!S.nudge.on)
+  for(const k of['remind','nudge']){
+    $(k+'After')?.addEventListener('change',e=>{S[k].after=+e.target.value;render()})
+    $(k+'Text')?.addEventListener('input',e=>{S[k].text=e.target.value;e.target.closest('.follow').querySelector('.count small:last-child').textContent=e.target.value.length+' / 640';render()})
+  }
+  $('finalText')?.addEventListener('input',e=>{S.final.text=e.target.value;render()})
+}
+/* preview: a list of chat items plus pending follow-ups */
+let P,shown=0
+function restart(){shown=0;P={items:[],follows:P?.follows??false,pend:null,used:{remind:false,nudge:false},clicked:false,log:[],linkSent:false};start()}
+const add=(...x)=>P.items.push(...x)
+const log=(step,what,skipped)=>P.log.push({step,what,skipped})
+function start(){
+  add({t:'meta',text:'Commented “מפה” on your reel'})
+  if(S.open.on&&openOk()){add({t:'card',text:S.open.text,btns:[{l:S.open.button,a:'open'}]});log('Opening','sent')}
+  else sendFinal('Private reply')
+  render()
+}
+function sendFinal(step){
+  add({t:'card',text:S.final.text,btns:S.final.links.map(l=>({l:l.label,a:'link'}))});P.linkSent=true;log(step||'Link','sent')
+  P.pend=nudgeOk()&&S.nudge.on&&!P.used.nudge?'nudge':null
+}
+function gateStep(again){
+  if(P.follows){sendFinal();return}
+  add({t:'card',text:again?S.gate.again:S.gate.text,btns:[{l:S.gate.button,a:'followed'}]});log(again?'Not yet':'Follow','sent')
+  P.pend=remindOk()&&S.remind.on&&!P.used.remind?'remind':null
+}
+function tap(a,b,el){
+  if(a==='link'){if(!P.clicked){P.clicked=true;log('Click','opened the link')}b.clicked=true;$('sr').textContent='Opened the link. Counted as a click.';render();return}
+  b.done=true
+  add({t:'me',text:b.l})
+  if(a==='open'){if(S.gate.on&&gateOk())gateStep(false);else sendFinal()}
+  if(a==='followed'){if(P.linkSent)add({t:'quiet',text:'Link already sent'});else gateStep(true)}
+  render()
+}
+function skip(){
+  const k=P.pend;if(!k)return
+  P.pend=null;P.used[k]=true
+  add({t:'later',text:'⏱ '+label(S[k].after)+' later'})
+  if(k==='remind'){
+    if(P.linkSent){add({t:'quiet',text:'Reminder skipped: already got the link'});log('Reminder','skipped: already got the link',true)}
+    else if(P.follows){add({t:'quiet',text:'They follow now, so the link goes instead of the reminder'});log('Reminder','followed meanwhile → link',true);sendFinal()}
+    else{add({t:'card',text:S.remind.text,btns:[{l:S.gate.button,a:'followed'}]});log('Reminder','sent')}
+  }else{
+    if(P.clicked){add({t:'quiet',text:'Nudge skipped: they clicked the link'});log('Nudge','skipped: clicked the link',true)}
+    else{add({t:'card',text:S.nudge.text,btns:S.final.links.map(l=>({l:l.label,a:'link'}))});log('Nudge','sent')}
+  }
+  render()
+}
+function render(){
+  const n=i=>i>=shown?' new':''
+  $('chat').innerHTML=P.items.map((x,i)=>
+    x.t==='meta'?`<p class="meta${n(i)}">${esc(x.text)}</p>`:
+    x.t==='later'?`<p class="later${n(i)}">${esc(x.text)}</p>`:
+    x.t==='quiet'?`<p class="quiet${n(i)}">${esc(x.text)}</p>`:
+    x.t==='me'?`<p class="bubble me${n(i)}" dir="auto">${esc(x.text)}</p>`:
+    `<div class="card${n(i)}"><p dir="auto">${esc(x.text)}</p>${x.btns.map((b,j)=>`<button data-i="${i}" data-j="${j}" class="${b.clicked?'clicked':''}" ${b.done?'disabled':''} dir="auto">${b.a==='link'?'↗ ':''}${esc(b.l)}</button>`).join('')}</div>`).join('')
+  $('chat').querySelectorAll('button').forEach(el=>el.addEventListener('click',()=>{const x=P.items[el.dataset.i],b=x.btns[el.dataset.j];tap(b.a,b,el)}))
+  shown=P.items.length
+  const k=P.pend
+  $('skip').disabled=!k
+  $('skip').textContent=k?`Skip ahead ${label(S[k].after)} → ${k==='remind'?'reminder':'nudge'}`:'No follow-up waiting'
+  $('log').innerHTML=P.log.map(l=>`<li class="${l.skipped?'skipped':''}"><b>${esc(l.step)}</b><span>${esc(l.what)}</span></li>`).join('')
+  $('chan').textContent=S.ch
+}
+$('fNo').onclick=()=>{P.follows=false;$('fNo').ariaPressed='true';$('fYes').ariaPressed='false'}
+$('fYes').onclick=()=>{P.follows=true;$('fYes').ariaPressed='true';$('fNo').ariaPressed='false'}
+$('restart').onclick=()=>restart()
+$('skip').onclick=skip
+document.querySelectorAll('[data-ch]').forEach(b=>b.onclick=()=>{S.ch=b.dataset.ch;document.querySelectorAll('[data-ch]').forEach(x=>x.ariaPressed=String(x===b));form();restart()})
+form();restart()
+}
+</script>
+</body>
+</html>
