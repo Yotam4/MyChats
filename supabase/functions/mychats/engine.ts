@@ -14,6 +14,35 @@ export type Rule = {
   exclusions: string[]
   reply: string
   enabled?: boolean
+  steps?: Steps | null
+}
+// An automation's messages. The final text is `Rule.reply`.
+export type Steps = {
+  open: { text: string; button: string } | null
+  gate: { text: string; button: string; again: string } | null
+  final: { links: { label: string; url: string }[] }
+}
+export type Button = { title: string; payload: string } | { title: string; url: string }
+export type Message = { text: string; buttons?: Button[] }
+export type TapStep = 'open' | 'followed'
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// A postback button says which automation and which button: mc:<step>:<rule id>.
+export const tapPayload = (step: TapStep, rule: string) => 'mc:' + step + ':' + rule
+export function parseTap(value: string | undefined) {
+  const [tag, step, rule] = (value ?? '').split(':')
+  if (tag !== 'mc' || (step !== 'open' && step !== 'followed') || !UUID.test(rule ?? '')) return null
+  return { step: step as TapStep, rule: rule.toLowerCase() }
+}
+export function openingOf(rule: Rule): Message | null {
+  const open = rule.steps?.open
+  if (!open || !rule.id) return null
+  return { text: open.text, buttons: [{ title: open.button, payload: tapPayload('open', rule.id) }] }
+}
+export function finalOf(rule: Rule): Message {
+  const links = rule.steps?.final.links ?? []
+  return links.length
+    ? { text: rule.reply, buttons: links.map((l) => ({ title: l.label, url: l.url })) }
+    : { text: rule.reply }
 }
 export type Inbound = {
   channel: Channel
@@ -21,7 +50,9 @@ export type Inbound = {
   person: string
   destination: string
   label: string
-  kind: 'dm' | 'comment'
+  kind: 'dm' | 'comment' | 'tap'
+  // A tap's button payload.
+  payload?: string
   external: string
   media: string
   body: string
@@ -153,12 +184,18 @@ export function command(text: string) {
   if (['human', 'agent', 'נציג', 'נציג אנושי'].includes(value)) return 'human'
 }
 export const matches = (rule: Rule, body: string) => explain(rule, body).matched
+// A typed reply counts as a button tap when its words are the button's words.
+export function sameWords(typed: string, title: string) {
+  const a = words(typed).join(' ')
+  return !!a && a === words(title).join(' ')
+}
 export function choose(rules: Rule[], event: Inbound) {
   return rules
     .filter(
       (r) =>
         r.enabled &&
         r.channel === event.channel &&
+        event.kind !== 'tap' &&
         r.trigger === event.kind &&
         (!r.media || r.media === event.media) &&
         matches(r, event.body),
@@ -198,6 +235,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
     body: unknown,
     time: number,
     media = '',
+    tap?: string,
   ) {
     if (
       !account ||
@@ -219,7 +257,8 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
       body: typeof body === 'string' ? body.slice(0, 10000) : '',
       time,
       media,
-      kind: media ? 'comment' : 'dm',
+      kind: tap !== undefined ? 'tap' : media ? 'comment' : 'dm',
+      ...(tap !== undefined ? { payload: tap.slice(0, 1000) } : {}),
     })
   }
   for (const p of many(data)) {
@@ -242,6 +281,23 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
     for (const e of many(p.entry)) {
       const account = id(e.id)
       for (const msg of many(e.messaging)) {
+        const pb = msg.postback
+        if (pb && !msg.message) {
+          if (id(msg.recipient?.id) !== account) continue
+          const person = id(msg.sender?.id)
+          add(
+            account,
+            person,
+            person,
+            '',
+            id(pb.mid),
+            pb.title,
+            ms(msg.timestamp),
+            '',
+            String(pb.payload ?? ''),
+          )
+          continue
+        }
         const m = msg.message
         if (
           !m ||
@@ -315,21 +371,41 @@ export function payload(
   account: string,
   recipient: string,
   comment: string | null,
-  body: string,
+  content: string | Message,
 ) {
+  const msg: Message = typeof content === 'string' ? { text: content } : content
+  const buttons = msg.buttons ?? []
   if (channel === 'tiktok') {
     if (comment) throw Error('Unsupported recipient')
+    // No buttons on TikTok: links go into the text.
+    const links = buttons.flatMap((b) => ('url' in b ? ['\n' + b.title + ': ' + b.url] : []))
     return {
       business_id: account,
       recipient_type: 'CONVERSATION',
       recipient,
       message_type: 'TEXT',
-      text: { body },
+      text: { body: msg.text + links.join('') },
     }
   }
+  const message = buttons.length
+    ? {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'button',
+            text: msg.text,
+            buttons: buttons.map((b) =>
+              'url' in b
+                ? { type: 'web_url', title: b.title, url: b.url }
+                : { type: 'postback', title: b.title, payload: b.payload },
+            ),
+          },
+        },
+      }
+    : { text: msg.text }
   return {
     recipient: comment ? { comment_id: comment } : { id: recipient },
-    message: { text: body },
+    message,
     ...(channel === 'facebook' ? { messaging_type: 'RESPONSE' } : {}),
   }
 }
