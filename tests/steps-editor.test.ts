@@ -1,6 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { flowOf, problem, stepsOf, type Flow } from '../app/Steps.tsx'
+import {
+  flowOf,
+  problem,
+  replay,
+  stepsOf,
+  NUDGE_TEXT,
+  REMIND_TEXT,
+  type Act,
+  type Flow,
+} from '../app/Steps.tsx'
 
 const flow: Flow = {
   open: true,
@@ -11,6 +20,8 @@ const flow: Flow = {
   followButton: 'I followed',
   again: 'Not yet',
   links: [{ label: 'Guide', url: 'https://example.com' }],
+  remind: { on: false, after: 60, text: REMIND_TEXT },
+  nudge: { on: false, after: 60, text: NUDGE_TEXT },
 }
 
 test('editor steps: what each channel saves, and what the server would refuse', () => {
@@ -19,7 +30,11 @@ test('editor steps: what each channel saves, and what the server would refuse', 
   // Only Instagram can check follows; TikTok has no buttons. Links stay.
   assert.equal(stepsOf(flow, 'facebook')!.gate, null)
   assert.ok(stepsOf(flow, 'facebook')!.open)
-  assert.deepEqual(stepsOf(flow, 'tiktok'), { open: null, gate: null, final: { links: flow.links } })
+  assert.deepEqual(stepsOf(flow, 'tiktok'), {
+    open: null,
+    gate: null,
+    final: { links: flow.links, nudge: null },
+  })
   // A saved automation reads back to the same steps.
   assert.deepEqual(stepsOf(flowOf(ig), 'instagram'), ig)
   assert.equal(stepsOf(flowOf(null), 'instagram'), null)
@@ -48,4 +63,106 @@ test('editor steps: what each channel saves, and what the server would refuse', 
   )
   // An opening that only passes 1,000 bytes once "Reply … to get it" is added.
   assert.ok(problem(stepsOf({ ...flow, openText: 'ש'.repeat(495) }, 'instagram'), 'Here'))
+})
+
+const on = {
+  ...flow,
+  remind: { on: true, after: 180, text: 'Still there?' },
+  nudge: { on: true, after: 30, text: 'Your link 👇' },
+}
+test('follow-ups: what each channel saves', () => {
+  const ig = stepsOf(on, 'instagram')!
+  assert.deepEqual(ig.gate!.remind, { text: 'Still there?', after: 180 })
+  assert.deepEqual(ig.final.nudge, { text: 'Your link 👇', after: 30 })
+  // Read back the same, switches and all.
+  assert.deepEqual(stepsOf(flowOf(ig), 'instagram'), ig)
+  // Facebook: no follow check, so no reminder; the nudge stays.
+  const fb = stepsOf(on, 'facebook')!
+  assert.equal(fb.gate, null)
+  assert.deepEqual(fb.final.nudge, { text: 'Your link 👇', after: 30 })
+  // TikTok: nobody taps, so nothing more can be sent.
+  assert.equal(stepsOf(on, 'tiktok')!.final.nudge, null)
+  // No opening: no nudge. No links: no nudge.
+  assert.equal(stepsOf({ ...on, open: false, gate: false }, 'instagram')!.final.nudge, null)
+  assert.equal(stepsOf({ ...on, links: [] }, 'instagram')!.final.nudge, null)
+  // Switched off: saved as off, and the text is kept in the editor.
+  const off = stepsOf({ ...on, remind: { ...on.remind, on: false } }, 'instagram')!
+  assert.equal(off.gate!.remind, null)
+  // An automation saved before follow-ups opens with both off and the default texts.
+  const old = flowOf({ open: { text: 'a', button: 'b' }, gate: null, final: { links: [] } })
+  assert.deepEqual(old.remind, { on: false, after: 60, text: REMIND_TEXT })
+  assert.deepEqual(old.nudge, { on: false, after: 60, text: NUDGE_TEXT })
+})
+
+test('follow-ups: what the editor refuses before the server does', () => {
+  assert.equal(problem(stepsOf(on, 'instagram'), 'Here'), '')
+  assert.equal(
+    problem(stepsOf({ ...on, remind: { ...on.remind, text: '  ' } }, 'instagram'), 'Here'),
+    'Write every message before saving.',
+  )
+  assert.equal(
+    problem(stepsOf({ ...on, nudge: { ...on.nudge, text: '' } }, 'instagram'), 'Here'),
+    'Write every message before saving.',
+  )
+  // 641 characters, and a Hebrew nudge whose link buttons push it past 1,000 bytes.
+  assert.ok(
+    problem(stepsOf({ ...on, remind: { ...on.remind, text: 'x'.repeat(641) } }, 'instagram'), 'Here'),
+  )
+  assert.ok(
+    problem(stepsOf({ ...on, nudge: { ...on.nudge, text: 'ש'.repeat(490) } }, 'instagram'), 'Here'),
+  )
+  // A switched-off follow-up is never checked.
+  assert.equal(
+    problem(stepsOf({ ...on, nudge: { on: false, after: 30, text: '' } }, 'instagram'), 'Here'),
+    '',
+  )
+})
+
+// The preview's chat, replayed from what the person did.
+const say = (f: Flow, acts: Act[], channel: 'instagram' | 'facebook' = 'instagram') => {
+  const r = replay(f, channel, 'Here', acts)
+  return {
+    pending: r.pending,
+    lines: r.lines.map((l) => (l.kind === 'card' ? 'card:' + l.text : l.kind + ':' + l.text)),
+  }
+}
+const tap = (follows: boolean): Act => ({ t: 'tap', follows })
+const skip = (follows: boolean): Act => ({ t: 'skip', follows })
+test('preview: each follow-up path, as the server would send it', () => {
+  // Opening, follow message, then the reminder waits.
+  assert.equal(say(on, [tap(false)]).pending, 'remind')
+  // Still not following: the reminder goes, with the "I followed" button.
+  assert.deepEqual(say(on, [tap(false), skip(false)]).lines.slice(-2), [
+    'later:3 h later',
+    'card:Still there?',
+  ])
+  // Followed meanwhile: the link goes instead, and the nudge waits.
+  const swapped = say(on, [tap(false), skip(true)])
+  assert.deepEqual(swapped.lines.slice(-3), [
+    'later:3 h later',
+    'quiet:They follow now, so the link goes instead of the reminder',
+    'card:Here',
+  ])
+  assert.equal(swapped.pending, 'nudge')
+  // The reminder goes once a run: after it nothing waits, even after another "not yet".
+  assert.equal(say(on, [tap(false), skip(false)]).pending, null)
+  assert.equal(say(on, [tap(false), skip(false), tap(false)]).pending, null)
+  // Link sent, not clicked: the nudge goes. Clicked: it's skipped.
+  assert.deepEqual(say(on, [tap(true), skip(false)]).lines.slice(-2), [
+    'later:30 min later',
+    'card:Your link 👇',
+  ])
+  assert.deepEqual(say(on, [tap(true), { t: 'click' }, skip(false)]).lines.slice(-1), [
+    'quiet:Nudge skipped: they clicked the link',
+  ])
+  // Facebook: no follow check, so the opening leads straight to the link and its nudge.
+  assert.equal(say(on, [tap(false)], 'facebook').pending, 'nudge')
+  // Follow-ups off: nothing ever waits.
+  const quiet = { ...on, remind: { ...on.remind, on: false }, nudge: { ...on.nudge, on: false } }
+  assert.equal(say(quiet, [tap(false)]).pending, null)
+  assert.equal(say(quiet, [tap(true)]).pending, null)
+  // After 5 "not yet" taps we stop answering, and no reminder waits.
+  const stopped = say(on, [tap(false), ...Array(6).fill(tap(false))])
+  assert.equal(stopped.pending, null)
+  assert.match(stopped.lines.at(-1)!, /stopped after 5 taps/)
 })

@@ -44,6 +44,8 @@ export type Item = {
   outcome: string
   review_note: string | null
   step: 'open' | 'follow' | 'again' | 'final' | 'gate' | 'remind' | 'nudge' | null
+  // Someone opened one of this message's tracked links.
+  clicked?: boolean
 }
 // The step a reply belongs to, in the person's path through an automation.
 export const stepNames: Record<NonNullable<Item['step']>, string> = {
@@ -64,6 +66,11 @@ export const inbound = (e: Item) =>
     : e.kind === 'followup'
       ? 'Follow-up'
       : e.kind
+// The line under an event: its step, a follow-up that was skipped and why, or a click.
+export const stepLine = (e: Item) =>
+  e.kind === 'followup' && e.status === 'skipped' && e.step
+    ? stepNames[e.step] + ' skipped: ' + (e.reason ?? '').replace(/^./, (c) => c.toLowerCase())
+    : [e.step && stepNames[e.step], e.clicked && 'Clicked'].filter(Boolean).join(' · ')
 export type Batch = {
   id: string
   media: string

@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
-import { TriangleAlert, X, ExternalLink } from 'lucide-react'
-import { plainText, type Channel, type Steps } from '../supabase/functions/mychats/engine'
+import { TriangleAlert, X, ExternalLink, Timer } from 'lucide-react'
+import {
+  plainText,
+  FOLLOW_UP_DELAYS,
+  type Channel,
+  type Steps,
+  type FollowUp,
+} from '../supabase/functions/mychats/engine'
 import type { Link } from './shared'
 
 // What the editor holds: switch states plus every text, so turning a step off and on
@@ -14,7 +20,21 @@ export type Flow = {
   followButton: string
   again: string
   links: { label: string; url: string }[]
+  // The two follow-ups: kept while switched off, so turning one back on brings its text back.
+  remind: Later
+  nudge: Later
 }
+export type Later = { on: boolean; after: number; text: string }
+export const REMIND_TEXT = 'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור'
+export const NUDGE_TEXT = 'הקישור עדיין מחכה לך 👇'
+export const DEFAULT_AFTER = 60
+// The wait menu, in the words the editor shows.
+export const delayLabel = (m: number) => (m < 60 ? m + ' min' : m / 60 + ' h')
+const laterOf = (f: FollowUp | null | undefined, text: string): Later => ({
+  on: !!f,
+  after: f?.after ?? DEFAULT_AFTER,
+  text: f?.text ?? text,
+})
 export function flowOf(steps: Steps | null | undefined): Flow {
   return {
     // An automation from before steps keeps working as one message: both switches off.
@@ -26,6 +46,8 @@ export function flowOf(steps: Steps | null | undefined): Flow {
     followButton: steps?.gate?.button ?? '',
     again: steps?.gate?.again ?? '',
     links: steps?.final.links.map((l) => ({ ...l })) ?? [],
+    remind: laterOf(steps?.gate?.remind, REMIND_TEXT),
+    nudge: laterOf(steps?.final.nudge, NUDGE_TEXT),
   }
 }
 // Which steps a channel can run: TikTok has no buttons, and only Instagram shows who
@@ -34,15 +56,30 @@ export function stepsFor(f: Flow, channel: Channel) {
   const gate = channel === 'instagram' && f.gate
   return { gate, open: channel !== 'tiktok' && (f.open || gate) }
 }
+// Which follow-ups can go out: a reminder needs the follow check, a nudge needs the opening
+// (their tap is what lets us message them again) and a link to nudge about.
+export function followUpsFor(f: Flow, channel: Channel) {
+  const { gate, open } = stepsFor(f, channel)
+  return { remind: gate, nudge: open && f.links.length > 0 }
+}
 // TikTok has no buttons: only the links are kept, and they go into the text.
 export function stepsOf(f: Flow, channel: Channel): Steps | null {
   const { gate, open } = stepsFor(f, channel)
+  const can = followUpsFor(f, channel)
   const links = f.links.map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
   if (!open && !links.length) return null
+  const later = (l: Later, ok: boolean) => (ok && l.on ? { text: l.text, after: l.after } : null)
   return {
     open: open ? { text: f.openText, button: f.openButton.trim() } : null,
-    gate: gate ? { text: f.followText, button: f.followButton.trim(), again: f.again } : null,
-    final: { links },
+    gate: gate
+      ? {
+          text: f.followText,
+          button: f.followButton.trim(),
+          again: f.again,
+          remind: later(f.remind, can.remind),
+        }
+      : null,
+    final: { links, nudge: later(f.nudge, can.nudge) },
   }
 }
 const length = (s: string) => [...s].length
@@ -55,10 +92,21 @@ export function tooLong(steps: Steps | null, reply: string) {
     text: reply,
     buttons: steps?.final.links.map((l) => ({ title: l.label, url: l.url })),
   })
-  const open = steps?.open
-    ? plainText({ text: steps.open.text, buttons: [{ title: steps.open.button, payload: '' }] })
+  const tap = (text: string, title: string) => plainText({ text, buttons: [{ title, payload: '' }] })
+  const open = steps?.open ? tap(steps.open.text, steps.open.button) : ''
+  const remind = steps?.gate?.remind ? tap(steps.gate.remind.text, steps.gate.button) : ''
+  const nudge = steps?.final.nudge
+    ? plainText({
+        text: steps.final.nudge.text,
+        buttons: steps.final.links.map((l) => ({ title: l.label, url: l.url })),
+      })
     : ''
-  return { final: bytes(final) > 1000, open: bytes(open) > 1000 }
+  return {
+    final: bytes(final) > 1000,
+    open: bytes(open) > 1000,
+    remind: bytes(remind) > 1000,
+    nudge: bytes(nudge) > 1000,
+  }
 }
 // The server's rule for a link button.
 const HTTPS = /^https:\/\/[^\s]+$/
@@ -68,6 +116,8 @@ export function problem(steps: Steps | null, reply: string) {
   const texts = [
     ...(steps.open ? [steps.open.text] : []),
     ...(steps.gate ? [steps.gate.text, steps.gate.again] : []),
+    ...(steps.gate?.remind ? [steps.gate.remind.text] : []),
+    ...(steps.final.nudge ? [steps.final.nudge.text] : []),
     reply,
   ]
   const titles = [
@@ -82,7 +132,7 @@ export function problem(steps: Steps | null, reply: string) {
     return 'Each link button needs a full https:// link.'
   if (titles.some((t) => length(t) > BUTTON_MAX))
     return 'Button labels: up to ' + BUTTON_MAX + ' characters.'
-  if (texts.some((t) => length(t) > MESSAGE_MAX || bytes(t) > 1000) || long.open || long.final)
+  if (texts.some((t) => length(t) > MESSAGE_MAX || bytes(t) > 1000) || Object.values(long).some(Boolean))
     return 'A message is too long to send. Shorten it.'
   return ''
 }
@@ -101,11 +151,14 @@ function Switch({
   on,
   label,
   disabled,
+  why,
   toggle,
 }: {
   on: boolean
   label: string
   disabled?: boolean
+  // The id of the text saying why it is off: the switch stays focusable so it is heard.
+  why?: string
   toggle: () => void
 }) {
   return (
@@ -115,8 +168,12 @@ function Switch({
       role="switch"
       aria-checked={on}
       aria-label={label}
-      disabled={disabled}
-      onClick={toggle}
+      disabled={disabled && !why}
+      aria-disabled={disabled && why ? true : undefined}
+      aria-describedby={disabled ? why : undefined}
+      onClick={() => {
+        if (!disabled) toggle()
+      }}
     >
       <i />
     </button>
@@ -128,6 +185,94 @@ function Issue({ children }: { children: React.ReactNode }) {
       <TriangleAlert size={16} aria-hidden="true" />
       <span>{children}</span>
     </p>
+  )
+}
+// A follow-up hangs under the message it follows: a switch, the wait, and its own text.
+function FollowUpCard({
+  id,
+  title,
+  what,
+  hint,
+  why,
+  allowed,
+  value,
+  set,
+  note,
+  long,
+}: {
+  id: string
+  title: string
+  what: string
+  hint: string
+  why: string
+  allowed: boolean
+  value: Later
+  set: (v: Partial<Later>) => void
+  note: string
+  long: boolean
+}) {
+  const on = allowed && value.on
+  return (
+    <div className="follow" data-on={on}>
+      <div className="partRow">
+        <div>
+          <strong>{title}</strong>
+          {allowed && <small>{hint}</small>}
+        </div>
+        <Switch
+          on={on}
+          disabled={!allowed}
+          why={id + '-why'}
+          label={title}
+          toggle={() => set({ on: !value.on })}
+        />
+      </div>
+      {!allowed && (
+        <p className="why" id={id + '-why'}>
+          {why}
+        </p>
+      )}
+      {on && (
+        <>
+          <div className="wait">
+            <span>If they don’t {what}, wait</span>
+            <span className="pill">
+              <Timer size={15} aria-hidden="true" />
+              <select
+                aria-label={title + ': wait'}
+                value={value.after}
+                onChange={(e) => set({ after: Number(e.target.value) })}
+              >
+                {FOLLOW_UP_DELAYS.map((m) => (
+                  <option key={m} value={m}>
+                    {delayLabel(m)}
+                  </option>
+                ))}
+              </select>
+            </span>
+            <span>then send:</span>
+          </div>
+          <textarea
+            required
+            rows={2}
+            dir="auto"
+            aria-label={title + ': text'}
+            aria-describedby={id + '-count'}
+            value={value.text}
+            onChange={(e) => set({ text: e.target.value })}
+          />
+          <div className="count">
+            <small>{note}</small>
+            <Count id={id + '-count'} value={value.text} max={MESSAGE_MAX} />
+          </div>
+          {long && (
+            <small className="error">
+              With its buttons in the text this passes 1,000 bytes. Shorten it.
+            </small>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 const recently = (at: string | null | undefined) => !!at && Date.now() - Date.parse(at) < 7 * 86400000
@@ -152,6 +297,8 @@ export function StepsEditor({
   const tiktok = channel === 'tiktok'
   const { gate, open } = stepsFor(flow, channel)
   const steps = stepsOf(flow, channel)
+  const can = followUpsFor(flow, channel)
+  const long = tooLong(steps, reply)
   const buttons = !!steps
   const replyBytes = bytes(reply)
   const reconnect =
@@ -217,7 +364,7 @@ export function StepsEditor({
                       placeholder="Hi! Tap below and I’ll send you the link"
                     />
                     <Count id="open-text-count" value={flow.openText} max={MESSAGE_MAX} />
-                    {tooLong(steps, reply).open && (
+                    {long.open && (
                       <small className="error">
                         With “Reply … to get it” added for when buttons don’t show, this passes 1,000
                         bytes. Shorten it.
@@ -305,6 +452,20 @@ export function StepsEditor({
                     <p className="note">
                       Each tap checks again. After 5 taps we stop answering; a new comment starts over.
                     </p>
+                    <FollowUpCard
+                      id="remind"
+                      title="Remind them if they don’t follow"
+                      what="follow"
+                      hint="Once, within 24 h of their last tap. If they follow by then, they get the link instead."
+                      why=""
+                      allowed={can.remind}
+                      value={flow.remind}
+                      set={(v) => change({ remind: { ...flow.remind, ...v } })}
+                      note={
+                        'Sent with your “' + (flow.followButton.trim() || 'I followed') + '” button.'
+                      }
+                      long={long.remind}
+                    />
                   </div>
                 )}
               </div>
@@ -381,25 +542,145 @@ export function StepsEditor({
           ) : (
             <small>Up to 3 buttons.</small>
           )}
-          {tooLong(steps, reply).final && flow.links.length > 0 && (
+          {long.final && flow.links.length > 0 && (
             <small className="error">
               With the links in the text this passes 1,000 bytes. Shorten it.
             </small>
           )}
         </div>
+        <FollowUpCard
+          id="nudge"
+          title="Nudge them if they don’t open the link"
+          what="open the link"
+          hint="Once, within 24 h of their last tap. Skipped if they’ve clicked."
+          why={
+            tiktok
+              ? 'Not on TikTok: without a first message nobody taps, so TikTok won’t let us message them again.'
+              : !open
+                ? 'Turn on the opening message: their tap is what lets us message them again.'
+                : 'Add a link button: the nudge sends the same links again.'
+          }
+          allowed={can.nudge}
+          value={flow.nudge}
+          set={(v) => change({ nudge: { ...flow.nudge, ...v } })}
+          note="Sent with the same link buttons."
+          long={long.nudge}
+        />
       </section>
     </>
   )
 }
 type Line =
-  | { kind: 'them' | 'me' | 'bot' | 'meta' | 'quiet'; text: string }
+  | { kind: 'them' | 'me' | 'bot' | 'meta' | 'quiet' | 'later'; text: string }
   | {
       kind: 'card'
       text: string
-      tap?: { title: string; act: 'open' | 'followed'; live: boolean }
+      tap?: { title: string; live: boolean }
       links?: Flow['links']
       note?: string
     }
+// What the person did in the preview, in order: a tap (and whether they followed at that
+// moment), a click on a link, or time passing until the waiting follow-up.
+export type Act = { t: 'tap' | 'skip'; follows: boolean } | { t: 'click' }
+type Pending = 'remind' | 'nudge' | null
+// Replays the acts into the chat, the way the server would answer them.
+export function replay(
+  flow: Flow,
+  channel: Channel,
+  reply: string,
+  acts: Act[],
+): { lines: Line[]; pending: Pending; clicked: boolean } {
+  const tiktok = channel === 'tiktok'
+  const { gate, open } = stepsFor(flow, channel)
+  const can = followUpsFor(flow, channel)
+  const remindOn = can.remind && flow.remind.on
+  const nudgeOn = can.nudge && flow.nudge.on
+  const final: Line = tiktok
+    ? {
+        kind: 'bot',
+        text: plainText({
+          text: reply || 'Write your message',
+          buttons: flow.links.map((l) => ({ title: l.label, url: l.url })),
+        }),
+      }
+    : { kind: 'card', text: reply || 'Write your message', links: flow.links }
+  const button = flow.followButton || 'Button'
+  const lines: Line[] = []
+  // opening: waits for the opening tap; gating: waits for "I followed"; done: link sent.
+  let stage = (open ? 'opening' : 'done') as 'opening' | 'gating' | 'done' | 'stopped'
+  let taps = 0
+  let pending = null as Pending
+  let clicked = false
+  const used = { remind: false, nudge: false }
+  // Each follow-up goes once per path; the newest message decides which one waits.
+  const sendFinal = () => {
+    lines.push(final)
+    stage = 'done'
+    pending = nudgeOn && !used.nudge ? 'nudge' : null
+  }
+  const ask = (text: string, note?: string) => {
+    lines.push({ kind: 'card', text, tap: { title: button, live: false }, note })
+    pending = remindOn && !used.remind ? 'remind' : null
+  }
+  if (open)
+    lines.push({
+      kind: 'card',
+      text: flow.openText || 'Write the opening message',
+      tap: { title: flow.openButton || 'Button', live: false },
+    })
+  else sendFinal()
+  for (const a of acts) {
+    if (a.t === 'click') clicked = true
+    else if (a.t === 'tap') {
+      if (stage === 'opening') {
+        lines.push({ kind: 'me', text: flow.openButton || 'Button' })
+        if (!gate || a.follows) sendFinal()
+        else {
+          stage = 'gating'
+          ask(flow.followText || 'Write the follow message')
+        }
+      } else if (stage === 'gating') {
+        taps++
+        lines.push({ kind: 'me', text: button })
+        if (taps > 5) {
+          lines.push({
+            kind: 'quiet',
+            text: 'No reply: stopped after 5 taps. A new comment starts over.',
+          })
+          stage = 'stopped'
+          pending = null
+        } else if (a.follows) sendFinal()
+        else
+          ask(
+            flow.again || 'Write what they get if they don’t follow yet',
+            taps === 5 ? '5th tap: the next tap gets no reply' : undefined,
+          )
+      }
+    } else if (pending) {
+      const k = pending
+      used[k] = true
+      pending = null
+      lines.push({ kind: 'later', text: delayLabel(flow[k].after) + ' later' })
+      if (k === 'remind') {
+        // The follow is checked again before the reminder goes.
+        if (a.follows) {
+          lines.push({
+            kind: 'quiet',
+            text: 'They follow now, so the link goes instead of the reminder',
+          })
+          sendFinal()
+        } else ask(flow.remind.text || 'Write the reminder')
+      } else if (clicked) lines.push({ kind: 'quiet', text: 'Nudge skipped: they clicked the link' })
+      else lines.push({ kind: 'card', text: flow.nudge.text || 'Write the nudge', links: flow.links })
+    }
+  }
+  // Only the newest tap button can still be tapped.
+  if (stage === 'opening' || stage === 'gating') {
+    const last = lines.findLast((l) => l.kind === 'card' && l.tap)
+    if (last?.kind === 'card' && last.tap) last.tap.live = true
+  }
+  return { lines, pending, clicked }
+}
 // The live preview: a chat you can tap through. Nothing is sent.
 export function StepsPreview({
   flow,
@@ -416,31 +697,24 @@ export function StepsPreview({
   hit: boolean
   comment: boolean
 }) {
-  const tiktok = channel === 'tiktok'
   const { gate, open } = stepsFor(flow, channel)
+  const can = followUpsFor(flow, channel)
   const [follows, setFollows] = useState(false)
-  // The opening tap and each "I followed" tap, with whether they followed at that moment:
-  // someone who already follows gets the link straight after the opening.
-  const [opened, setOpened] = useState<boolean | null>(null)
-  const [taps, setTaps] = useState<boolean[]>([])
+  const [acts, setActs] = useState<Act[]>([])
+  // Which link buttons were opened, by message and button: only those show "Clicked".
+  const [opened, setOpened] = useState<string[]>([])
   // What a screen reader hears after a tap: the chat itself is not a live region, so
   // typing in the editor is not read out.
   const [said, say] = useState('')
   const restart = () => {
-    setOpened(null)
-    setTaps([])
+    setActs([])
+    setOpened([])
     say('')
   }
-  useEffect(restart, [open, gate, sample, hit])
-  const final: Line = tiktok
-    ? {
-        kind: 'bot',
-        text: plainText({
-          text: reply || 'Write your message',
-          buttons: flow.links.map((l) => ({ title: l.label, url: l.url })),
-        }),
-      }
-    : { kind: 'card', text: reply || 'Write your message', links: flow.links }
+  const remindOn = can.remind && flow.remind.on
+  const nudgeOn = can.nudge && flow.nudge.on
+  useEffect(restart, [open, gate, sample, hit, remindOn, nudgeOn])
+  const played = replay(flow, channel, reply, acts)
   const lines: Line[] = [
     { kind: 'meta', text: comment ? 'Comment' : 'Incoming DM' },
     { kind: 'them', text: sample || 'Add a keyword to try a message' },
@@ -449,47 +723,11 @@ export function StepsPreview({
     lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
   else {
     if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
-    if (!open) lines.push(final)
-    else {
-      lines.push({
-        kind: 'card',
-        text: flow.openText || 'Write the opening message',
-        tap: { title: flow.openButton || 'Button', act: 'open', live: opened === null },
-      })
-      if (opened !== null) {
-        lines.push({ kind: 'me', text: flow.openButton || 'Button' })
-        if (!gate || opened) lines.push(final)
-        else {
-          const button = flow.followButton || 'Button'
-          lines.push({
-            kind: 'card',
-            text: flow.followText || 'Write the follow message',
-            tap: { title: button, act: 'followed', live: !taps.length },
-          })
-          for (let i = 1; i <= taps.length; i++) {
-            lines.push({ kind: 'me', text: button })
-            if (i > 5) {
-              lines.push({
-                kind: 'quiet',
-                text: 'No reply: stopped after 5 taps. A new comment starts over.',
-              })
-              break
-            }
-            if (taps[i - 1]) {
-              lines.push(final)
-              break
-            }
-            lines.push({
-              kind: 'card',
-              text: flow.again || 'Write what they get if they don’t follow yet',
-              tap: { title: button, act: 'followed', live: i === taps.length },
-              note: i === 5 ? '5th tap: the next tap gets no reply' : undefined,
-            })
-          }
-        }
-      }
-    }
+    lines.push(...played.lines)
   }
+  const pending = hit ? played.pending : null
+  const taps = acts.filter((a) => a.t === 'tap').length
+  const act = (a: Act) => setActs((x) => [...x, a])
   return (
     <>
       <p className="srOnly" aria-live="polite">
@@ -501,6 +739,10 @@ export function StepsPreview({
             <small key={i} className="meta">
               {m.text}
             </small>
+          ) : m.kind === 'later' ? (
+            <p key={i} className="later">
+              <Timer size={13} aria-hidden="true" /> {m.text}
+            </p>
           ) : m.kind === 'quiet' ? (
             <p key={i} className="meta">
               {m.text}
@@ -515,15 +757,8 @@ export function StepsPreview({
                     dir="auto"
                     disabled={!m.tap.live}
                     onClick={() => {
-                      if (m.tap!.act === 'open') setOpened(follows)
-                      else setTaps((t) => [...t, follows])
-                      say(
-                        'Tap ' +
-                          (taps.length + (opened === null ? 1 : 2)) +
-                          ': “' +
-                          m.tap!.title +
-                          '”. The reply is below.',
-                      )
+                      act({ t: 'tap', follows })
+                      say('Tap ' + (taps + 1) + ': “' + m.tap!.title + '”. The reply is below.')
                     }}
                   >
                     {m.tap.title}
@@ -536,8 +771,14 @@ export function StepsPreview({
                     target="_blank"
                     rel="noreferrer"
                     dir="auto"
+                    onClick={() => {
+                      if (!played.clicked) act({ t: 'click' })
+                      setOpened((o) => [...o, i + ':' + j])
+                      say('Opened the link. Counted as a click.')
+                    }}
                   >
                     {l.label || 'Button'} <ExternalLink size={13} aria-hidden="true" />
+                    {opened.includes(i + ':' + j) && <span className="clicked">Clicked</span>}
                   </a>
                 ))}
               </div>
@@ -569,6 +810,34 @@ export function StepsPreview({
           </div>
         ) : (
           <span />
+        )}
+        {(remindOn || nudgeOn) && hit && (
+          <button
+            type="button"
+            className="skip"
+            disabled={!pending}
+            onClick={() => {
+              const next: Act = { t: 'skip', follows }
+              // Say what actually happened: the follow-up, the link instead, or a skip.
+              const added = replay(flow, channel, reply, [...acts, next]).lines.slice(
+                played.lines.length,
+              )
+              const quiet = added.find((l) => l.kind === 'quiet')
+              const card = added.some((l) => l.kind === 'card')
+              const what = quiet
+                ? quiet.text + (card ? '. The link is below.' : '.')
+                : (pending === 'remind' ? 'The reminder' : 'The nudge') + ' is below.'
+              act(next)
+              say('Skipped ahead ' + delayLabel(flow[pending!].after) + '. ' + what)
+            }}
+          >
+            {pending
+              ? 'Skip ahead ' +
+                delayLabel(flow[pending].after) +
+                ' → ' +
+                (pending === 'remind' ? 'reminder' : 'nudge')
+              : 'No follow-up waiting'}
+          </button>
         )}
         {open && hit && (
           <button type="button" className="text" onClick={restart}>
