@@ -366,6 +366,7 @@ function Editor({
               reply={r.reply}
               setReply={(reply) => patch({ reply })}
               account={account}
+              comment={comment}
             />
           </div>
           <aside className="preview">

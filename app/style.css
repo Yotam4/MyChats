@@ -1224,7 +1224,7 @@ footer > span {
   justify-content: center;
   gap: 6px;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   border: none;
   border-top: 1px solid var(--line);
   border-radius: 0;
@@ -1260,8 +1260,8 @@ footer > span {
 .seg button {
   border: none;
   border-radius: 0;
-  min-height: 34px;
-  padding: 4px 10px;
+  min-height: 44px;
+  padding: 4px 12px;
   font-size: 13px;
   background: white;
 }
@@ -1274,7 +1274,7 @@ button.text {
   background: none;
   color: var(--accent);
   padding: 6px 0;
-  min-height: 32px;
+  min-height: 44px;
   justify-self: start;
 }
 .part {

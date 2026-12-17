@@ -54,7 +54,8 @@ export const stepNames: Record<NonNullable<Item['step']>, string> = {
   gate: 'Checking follow',
 }
 // What came in: a button tap reads as the tap, anything else as its kind.
-export const inbound = (e: Item) => (e.kind === 'tap' ? 'Tapped “' + e.body + '”' : e.kind)
+export const inbound = (e: Item) =>
+  e.kind === 'tap' ? (e.body ? 'Tapped “' + e.body + '”' : 'Tapped a button') : e.kind
 export type Batch = {
   id: string
   media: string

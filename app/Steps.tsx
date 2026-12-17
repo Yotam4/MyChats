@@ -28,11 +28,15 @@ export function flowOf(steps: Steps | null | undefined): Flow {
     links: steps?.final.links.map((l) => ({ ...l })) ?? [],
   }
 }
+// Which steps a channel can run: TikTok has no buttons, and only Instagram shows who
+// follows you. The editor keeps the rest, so switching back brings them back.
+export function stepsFor(f: Flow, channel: Channel) {
+  const gate = channel === 'instagram' && f.gate
+  return { gate, open: channel !== 'tiktok' && (f.open || gate) }
+}
 // TikTok has no buttons: only the links are kept, and they go into the text.
 export function stepsOf(f: Flow, channel: Channel): Steps | null {
-  const buttons = channel !== 'tiktok'
-  const gate = buttons && f.gate
-  const open = buttons && (f.open || gate)
+  const { gate, open } = stepsFor(f, channel)
   const links = f.links.map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
   if (!open && !links.length) return null
   return {
@@ -42,11 +46,11 @@ export function stepsOf(f: Flow, channel: Channel): Steps | null {
   }
 }
 const length = (s: string) => [...s].length
+const bytes = (s: string) => new TextEncoder().encode(s).length
 export const BUTTON_MAX = 20
 export const MESSAGE_MAX = 640
 // Instagram's 1,000-byte limit, counted the way a message goes out without buttons.
 export function tooLong(steps: Steps | null, reply: string) {
-  const bytes = (text: string) => new TextEncoder().encode(text).length
   const final = plainText({
     text: reply,
     buttons: steps?.final.links.map((l) => ({ title: l.label, url: l.url })),
@@ -56,6 +60,7 @@ export function tooLong(steps: Steps | null, reply: string) {
     : ''
   return bytes(final) > 1000 || bytes(open) > 1000
 }
+// What the server would refuse: Meta's limits, and texts or labels left blank.
 export function overLimit(steps: Steps | null, reply: string) {
   const texts = [
     ...(steps?.open ? [steps.open.text] : []),
@@ -68,16 +73,21 @@ export function overLimit(steps: Steps | null, reply: string) {
     ...(steps?.final.links.map((l) => l.label) ?? []),
   ]
   return (
-    texts.some((t) => length(t) > MESSAGE_MAX) ||
+    texts.some((t) => !t.trim() || length(t) > MESSAGE_MAX || bytes(t) > 1000) ||
+    titles.some((t) => !t.trim()) ||
+    (steps?.final.links.some((l) => !l.url) ?? false) ||
     titles.some((t) => length(t) > BUTTON_MAX) ||
     tooLong(steps, reply)
   )
 }
 function Count({ value, max, id }: { value: string; max: number; id: string }) {
   const n = length(value)
+  // Hebrew and emoji take more than one byte: Instagram stops at 1,000.
+  const heavy = bytes(value) > 1000
   return (
-    <small id={id} className={n > max ? 'error' : ''}>
+    <small id={id} className={n > max || heavy ? 'error' : ''}>
       {n} / {max}
+      {heavy && n <= max ? ' · too long for Instagram' : ''}
     </small>
   )
 }
@@ -123,6 +133,7 @@ export function StepsEditor({
   reply,
   setReply,
   account,
+  comment,
 }: {
   flow: Flow
   change: (f: Partial<Flow>) => void
@@ -130,15 +141,19 @@ export function StepsEditor({
   reply: string
   setReply: (v: string) => void
   account?: Link
+  comment: boolean
 }) {
   const tiktok = channel === 'tiktok'
-  const gate = !tiktok && flow.gate
-  const open = !tiktok && (flow.open || gate)
+  const { gate, open } = stepsFor(flow, channel)
   const steps = stepsOf(flow, channel)
   const buttons = !!steps
-  const bytes = new TextEncoder().encode(reply).length
+  const replyBytes = bytes(reply)
   const reconnect =
-    open && account?.connected && !String(account.fields ?? '').includes('messaging_postbacks')
+    open &&
+    account?.connected &&
+    !String(account.fields ?? '')
+      .split(',')
+      .includes('messaging_postbacks')
   const link = (i: number, d: Partial<Flow['links'][number]>) =>
     change({ links: flow.links.map((l, j) => (j === i ? { ...l, ...d } : l)) })
   return (
@@ -175,7 +190,7 @@ export function StepsEditor({
                   toggle={() => change({ open: !flow.open })}
                 />
               </div>
-              {open && recently(account?.buttons_rejected) && (
+              {open && comment && recently(account?.buttons_rejected) && (
                 <Issue>
                   <b>Instagram didn’t accept buttons in a private reply.</b> We sent the opening message
                   with “Reply “{flow.openButton || 'the button'}” to get it” instead, so it still works.
@@ -291,6 +306,7 @@ export function StepsEditor({
           {flow.links.length ? 'Message with the link' : 'Message'}
           <textarea
             aria-label="Private reply"
+            aria-describedby={buttons ? 'final-count' : undefined}
             required
             rows={4}
             dir="auto"
@@ -301,8 +317,8 @@ export function StepsEditor({
           {buttons ? (
             <Count id="final-count" value={reply} max={MESSAGE_MAX} />
           ) : (
-            <small className={bytes > 1000 ? 'error' : ''}>
-              {bytes > 1000
+            <small className={replyBytes > 1000 ? 'error' : ''}>
+              {replyBytes > 1000
                 ? 'Too long for Instagram. Shorten the message.'
                 : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
             </small>
@@ -389,15 +405,19 @@ export function StepsPreview({
   comment: boolean
 }) {
   const tiktok = channel === 'tiktok'
-  const gate = !tiktok && flow.gate
-  const open = !tiktok && (flow.open || gate)
+  const { gate, open } = stepsFor(flow, channel)
   const [follows, setFollows] = useState(false)
-  const [opened, setOpened] = useState(false)
-  // Each "I followed" tap, with whether they followed at that moment.
+  // The opening tap and each "I followed" tap, with whether they followed at that moment:
+  // someone who already follows gets the link straight after the opening.
+  const [opened, setOpened] = useState<boolean | null>(null)
   const [taps, setTaps] = useState<boolean[]>([])
+  // What a screen reader hears after a tap: the chat itself is not a live region, so
+  // typing in the editor is not read out.
+  const [said, say] = useState('')
   const restart = () => {
-    setOpened(false)
+    setOpened(null)
     setTaps([])
+    say('')
   }
   useEffect(restart, [open, gate, sample, hit])
   const final: Line = tiktok
@@ -422,11 +442,11 @@ export function StepsPreview({
       lines.push({
         kind: 'card',
         text: flow.openText || 'Write the opening message',
-        tap: { title: flow.openButton || 'Button', act: 'open', live: !opened },
+        tap: { title: flow.openButton || 'Button', act: 'open', live: opened === null },
       })
-      if (opened) {
+      if (opened !== null) {
         lines.push({ kind: 'me', text: flow.openButton || 'Button' })
-        if (!gate) lines.push(final)
+        if (!gate || opened) lines.push(final)
         else {
           const button = flow.followButton || 'Button'
           lines.push({
@@ -460,7 +480,10 @@ export function StepsPreview({
   }
   return (
     <>
-      <div className="chat" aria-live="polite">
+      <p className="srOnly" aria-live="polite">
+        {said}
+      </p>
+      <div className="chat">
         {lines.map((m, i) =>
           m.kind === 'meta' ? (
             <small key={i} className="meta">
@@ -479,15 +502,23 @@ export function StepsPreview({
                     type="button"
                     dir="auto"
                     disabled={!m.tap.live}
-                    onClick={() =>
-                      m.tap!.act === 'open' ? setOpened(true) : setTaps((t) => [...t, follows])
-                    }
+                    onClick={() => {
+                      if (m.tap!.act === 'open') setOpened(follows)
+                      else setTaps((t) => [...t, follows])
+                      say('Tapped “' + m.tap!.title + '”. The reply is below.')
+                    }}
                   >
                     {m.tap.title}
                   </button>
                 )}
                 {m.links?.map((l, j) => (
-                  <a key={j} href={l.url || undefined} target="_blank" rel="noreferrer" dir="auto">
+                  <a
+                    key={j}
+                    href={/^https:\/\//.test(l.url) ? l.url : undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                    dir="auto"
+                  >
                     {l.label || 'Button'} <ExternalLink size={13} aria-hidden="true" />
                   </a>
                 ))}
