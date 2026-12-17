@@ -23,9 +23,9 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
-import { Logo, Icon, api, session, type Task, type Workspace } from './shared'
+import { Logo, Icon, api, merge, names, session, type Link, type Task, type Workspace } from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
-import Connections from './Connections'
+import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
@@ -232,6 +232,33 @@ function LoginScreen({ children }: { children: React.ReactNode }) {
     </main>
   )
 }
+const day = 86400000
+// Meta business-login tokens cannot renew themselves: warn two weeks ahead. Other
+// channels renew automatically, so they only show here once a token has run out.
+function Expiry({ connections, run }: { connections: Link[]; run: Task }) {
+  const now = Date.now()
+  const due = connections.filter((c) => {
+    if (!c.connected || !c.expires) return false
+    const left = Date.parse(c.expires) - now
+    return left <= 0 || (c.instagram_login === 'unified' && left < 14 * day)
+  })
+  return due.map((c) => {
+    const left = Date.parse(c.expires!) - now
+    const days = Math.floor(left / day)
+    const gone = left <= 0
+    const when = days < 1 ? 'in less than a day' : 'in ' + days + (days === 1 ? ' day' : ' days')
+    return (
+      <div key={c.channel} className={'expiry' + (gone ? ' gone' : '')} role={gone ? 'alert' : 'status'}>
+        <span>
+          {gone
+            ? names[c.channel] + ' is disconnected. Replies are skipped until you reconnect.'
+            : names[c.channel] + ' disconnects ' + when + '. Reconnect to keep replies going.'}
+        </span>
+        <button onClick={() => connect(c, run)}>Reconnect</button>
+      </div>
+    )
+  })
+}
 function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(session.get()))
@@ -272,13 +299,20 @@ function App() {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => notify(''), 7000)
   }
-  async function refresh(target = activePage.current) {
+  // Activity pages hold message history; after the first full load the poll asks only
+  // for what changed since the last answer.
+  const history = useRef<string | undefined>(undefined)
+  async function refresh(target = activePage.current, poll = false) {
     const current = ++requestID.current
     const owner = session.get()?.refresh
     if (!owner) return
-    const value = await api<Workspace>('workspace', { summary: summary(target) })
-    // Ignore an answer that arrives after sign-out or a different sign-in.
-    if (current === requestID.current && owner === session.get()?.refresh) set(value)
+    const since = poll && !summary(target) ? history.current : undefined
+    let value = await api<Workspace>('workspace', since ? { since } : { summary: summary(target) })
+    if (value.full) value = await api<Workspace>('workspace', { summary: false })
+    // Ignore an answer that arrives after sign-out, a different sign-in or a newer request.
+    if (current !== requestID.current || owner !== session.get()?.refresh) return
+    history.current = summary(target) ? undefined : value.cursor
+    set((prev) => (since && !value.full && prev ? merge(prev, value) : value))
   }
   const running = useRef(false)
   const run: Task = async (task, message) => {
@@ -324,7 +358,8 @@ function App() {
       }
     })
     const id = setInterval(() => {
-      if (!document.hidden && !running.current) void refresh().catch((e) => say(e.message))
+      if (!document.hidden && !running.current)
+        void refresh(activePage.current, true).catch((e) => say(e.message))
     }, 20000)
     return () => {
       window.removeEventListener('expired', reset)
@@ -381,6 +416,7 @@ function App() {
             </button>
           </nav>
           <main className="content">
+            <Expiry connections={ws.connections} run={run} />
             <div className="line spread heading">
               <div>
                 <h1>{page}</h1>
@@ -397,6 +433,7 @@ function App() {
             {page === 'Channels' ? (
               <Connections
                 connections={ws.connections}
+                settings={ws.settings}
                 run={run}
                 selected={channel}
                 select={select}

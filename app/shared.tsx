@@ -35,6 +35,7 @@ export type Item = {
   status: string
   reason: string | null
   occurred: string
+  created: string
   rule_id: string
   media: string
   outcome: string
@@ -46,6 +47,28 @@ export type Workspace = {
   connections: Link[]
   threads: Thread[]
   events: Item[]
+  settings: { reply_window_hours: number }
+  // Where the next poll picks up; `full` asks for a complete reload.
+  cursor?: string
+  full?: boolean
+}
+const newest = (a: string, b: string) => Date.parse(b) - Date.parse(a)
+function byId<T extends { id: string }>(old: T[], fresh: T[]) {
+  const all = new Map(old.map((x) => [x.id, x]))
+  for (const x of fresh) all.set(x.id, x)
+  return [...all.values()]
+}
+// Fold a poll's changes into what is on screen, keeping the same order and cap as a full load.
+export function merge(prev: Workspace, next: Workspace): Workspace {
+  return {
+    ...next,
+    events: byId(prev.events, next.events)
+      .sort((a, b) => newest(a.created, b.created) || b.id.localeCompare(a.id))
+      .slice(0, 500),
+    threads: byId(prev.threads, next.threads).sort(
+      (a, b) => newest(a.updated, b.updated) || b.id.localeCompare(a.id),
+    ),
+  }
 }
 export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
 export const date = (s: string) =>

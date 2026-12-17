@@ -1,6 +1,18 @@
 import { useState } from 'react'
 import { ArrowRight, ArrowUpRight, Copy, Link2, Settings2, Unplug } from 'lucide-react'
-import { api, date, Dialog, endpoint, Icon, names, Status, usable, type Link, type Task } from './shared'
+import {
+  api,
+  date,
+  Dialog,
+  endpoint,
+  Icon,
+  names,
+  Status,
+  usable,
+  type Link,
+  type Task,
+  type Workspace,
+} from './shared'
 import { callback, instagramHandle } from '../supabase/functions/mychats/providers'
 const instructions = {
   instagram: `Share only @${instagramHandle} from your Meta business portfolio.`,
@@ -51,7 +63,7 @@ function CopyField({
     </label>
   )
 }
-function connect(item: Link, run: Task) {
+export function connect(item: Link, run: Task) {
   void run(async () => {
     const grant = await api<{ state: string; url: string }>('connect', { channel: item.channel })
     sessionStorage.setItem('oauth', JSON.stringify({ channel: item.channel, state: grant.state }))
@@ -211,12 +223,14 @@ function status(item: Link) {
 }
 export default function Connections({
   connections,
+  settings,
   run,
   selected,
   select,
   create,
 }: {
   connections: Link[]
+  settings: Workspace['settings']
   run: Task
   selected: Channel
   select: (c: Channel) => void
@@ -370,7 +384,47 @@ export default function Connections({
           )}
         </section>
       </div>
+      <ReplyWindow hours={settings.reply_window_hours} run={run} />
       {edit && <Setup item={edit} run={run} close={() => set(null)} />}
     </>
+  )
+}
+const windows = [
+  [1, '1 hour'],
+  [24, '24 hours'],
+  [72, '3 days'],
+  [168, '7 days'],
+] as const
+// How late an automatic reply may still go out, for comments and messages that arrive
+// late (a Meta outage, a backlog). Direct messages also keep Meta's own 24-hour window.
+function ReplyWindow({ hours, run }: { hours: number; run: Task }) {
+  const known = windows.some(([h]) => h === hours)
+  return (
+    <section className="panel settings">
+      <label htmlFor="reply-window">
+        <b>Reply to late comments for up to</b>
+        <small id="reply-window-hint">
+          Comments and messages that reach MyChats later than this are skipped instead of answered.
+        </small>
+      </label>
+      <select
+        id="reply-window"
+        aria-describedby="reply-window-hint"
+        value={hours}
+        onChange={(e) => {
+          const reply_window_hours = Number(e.target.value)
+          void run(async () => {
+            await api('settings', { reply_window_hours })
+          }, 'Reply window saved.')
+        }}
+      >
+        {!known && <option value={hours}>{hours} hours</option>}
+        {windows.map(([h, label]) => (
+          <option key={h} value={h}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </section>
   )
 }

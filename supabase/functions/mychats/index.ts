@@ -242,7 +242,7 @@ async function finishPassword(b: Record<string, unknown>) {
   }
 }
 
-async function workspace(email: string, summary: boolean) {
+async function workspace(email: string, summary: boolean, since?: Date) {
   // Only fetch message bodies on screens that display conversations.
   const [info] = await sql`
     select
@@ -261,6 +261,38 @@ async function workspace(email: string, summary: boolean) {
     settings: { reply_window_hours: Math.round((await replyWindow(sql)) / 3600000) },
   }
   if (summary) return { ...base, threads: [], events: [] }
+  // The next poll asks only for what changed after this point. The overlap covers
+  // transactions that were still open when this one read; the browser merges by id.
+  const [{ cursor }] = await sql`select now() - interval '15 seconds' as cursor`
+  if (since) {
+    const [delta] = await sql`
+      with changed as materialized (
+        select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
+          e.created,e.media,e.outcome,e.review_note
+        from mychats.events e join mychats.threads t on t.id=e.thread
+        join mychats.channels c using(channel,account)
+        where e.changed > ${since}
+        order by e.changed desc limit ${DELTA_LIMIT}
+      )
+      select
+        (select json_agg(e) from changed e) as events,
+        (select json_agg(t) from (
+          select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
+          from mychats.threads t join mychats.channels c using(channel,account)
+          where t.updated > ${since} or t.id in (select thread from changed)
+          limit 1000
+        ) t) as threads`
+    const events = delta.events ?? []
+    // Too much changed: tell the browser to reload everything instead.
+    return {
+      ...base,
+      since,
+      cursor,
+      full: events.length >= DELTA_LIMIT,
+      threads: delta.threads ?? [],
+      events,
+    }
+  }
   // Keep contacts for every event in the review queue, including imported history
   // with an older thread timestamp. Never join across disconnected accounts.
   const [activity] = await sql`
@@ -281,8 +313,9 @@ async function workspace(email: string, summary: boolean) {
         select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
         from contacts join mychats.threads t using(id)
       ) detail) as threads`
-  return { ...base, threads: activity.threads ?? [], events: activity.events ?? [] }
+  return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
+const DELTA_LIMIT = 500
 function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
   if (login === 'unified' && !verifiedAt)
     throw new Problem(
@@ -335,7 +368,12 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return { access: data.access_token, refresh: data.refresh_token }
   }
   const user = await operator(req.headers.get('authorization'))
-  if (action === 'workspace') return workspace(user.email, b.summary === true)
+  if (action === 'workspace')
+    return workspace(
+      user.email,
+      b.summary === true,
+      b.since == null ? undefined : z.coerce.date().parse(b.since),
+    )
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }

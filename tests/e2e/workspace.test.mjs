@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { browserApp, origin, secret } from './browser.mjs'
 
 test('Private workspace in Chromium', async (t) => {
-  const { email, page, seen, handler, request, settle, event, recovery } = await browserApp(t)
+  const { email, page, seen, handler, request, settle, event, recovery, sql } = await browserApp(t)
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const click = async (name) => {
     await btn(name).click()
@@ -412,6 +412,35 @@ test('Private workspace in Chromium', async (t) => {
     await credentials()
     await click('Sign in')
     await btn('Channels').waitFor()
+  })
+  await t.test('Disconnect warning on every page, reply window in Channels', async () => {
+    const [{ expires }] = await sql`select expires from mychats.channels where channel='instagram'`
+    await sql`update mychats.channels set expires=now()+interval '3 days 2 hours' where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    const warning = page.getByRole('status').filter({ hasText: 'Instagram disconnects in 3 days.' })
+    await warning.waitFor()
+    await click('Inbox')
+    await warning.waitFor()
+    await sql`update mychats.channels set expires=now()-interval '1 hour' where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    await page.getByRole('alert').filter({ hasText: 'Instagram is disconnected' }).waitFor()
+    await sql`update mychats.channels set expires=${expires} where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    assert.equal(await page.locator('.expiry').count(), 0)
+    // The reply window: 24 hours by default, saved from Channels.
+    await click('Channels')
+    const select = page.getByLabel('Reply to late comments for up to')
+    assert.equal(await select.inputValue(), '24')
+    await select.selectOption({ label: '3 days' })
+    await visible('Reply window saved.')
+    const [saved] = await sql`select extract(epoch from reply_window)/3600 as h from mychats.settings`
+    assert.equal(+saved.h, 72)
+    assert.equal(await select.inputValue(), '72')
+    await select.selectOption({ label: '24 hours' })
+    await settle()
   })
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })

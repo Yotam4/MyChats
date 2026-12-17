@@ -381,6 +381,28 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(await reason('queued-late'), 'Reply expired')
   await api('settings', { reply_window_hours: 24 })
   assert.equal(sends.length, 6)
+  // The poll asks only for what changed since its last answer.
+  const loaded = await api('workspace')
+  assert.ok(loaded.cursor)
+  const since = new Date()
+  await new Promise((r) => setTimeout(r, 20))
+  const quiet = await api('workspace', { since })
+  assert.deepEqual([quiet.events.length, quiet.threads.length, !!quiet.full], [0, 0, false])
+  const [touched] = await sql`select id,thread from mychats.events where external='late-1h'`
+  await api('review', { id: touched.id, outcome: 'resolved', note: 'Answered by hand' })
+  await api('pause', { id: thread44.id, paused: true })
+  const delta = await api('workspace', { since })
+  assert.deepEqual(
+    delta.events.map((e) => [e.id, e.outcome]),
+    [[touched.id, 'resolved']],
+  )
+  assert.deepEqual(delta.threads.map((x) => x.id).sort(), [touched.thread, thread44.id].sort())
+  assert.equal(delta.threads.find((x) => x.id === thread44.id).paused, true)
+  // Too much changed at once: the answer asks for a full reload instead.
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,status)
+    select ${thread44.id},'bulk-'||i,'manual','',now(),'accepted' from generate_series(1,500) i`
+  assert.equal((await api('workspace', { since })).full, true)
+  assert.equal((await request('workspace', { since: 'yesterday-ish' })).status, 400)
   revoked = true
   assert.equal((await request('media')).status, 422)
   assert.match(
