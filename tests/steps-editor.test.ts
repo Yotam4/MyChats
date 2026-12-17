@@ -144,8 +144,9 @@ test('preview: each follow-up path, as the server would send it', () => {
     'card:Here',
   ])
   assert.equal(swapped.pending, 'nudge')
-  // The reminder goes once: after it, nothing waits until they tap again.
+  // The reminder goes once a run: after it nothing waits, even after another "not yet".
   assert.equal(say(on, [tap(false), skip(false)]).pending, null)
+  assert.equal(say(on, [tap(false), skip(false), tap(false)]).pending, null)
   // Link sent, not clicked: the nudge goes. Clicked: it's skipped.
   assert.deepEqual(say(on, [tap(true), skip(false)]).lines.slice(-2), [
     'later:30 min later',

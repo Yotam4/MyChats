@@ -44,7 +44,15 @@ export function Activity({ ws }: { ws: Workspace }) {
                       {thread?.label || 'Contact'} · {inbound(e)}
                     </b>
                     <small>
-                      {(e.kind === 'followup' ? stepLine(e) : e.reason) ||
+                      {(e.kind === 'followup'
+                        ? [
+                            stepLine(e),
+                            e.status !== 'skipped' && e.reason,
+                            ws.rules.find((r) => r.id === e.rule_id)?.name,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : e.reason) ||
                         [stepLine(e), ws.rules.find((r) => r.id === e.rule_id)?.name]
                           .filter(Boolean)
                           .join(' · ') ||

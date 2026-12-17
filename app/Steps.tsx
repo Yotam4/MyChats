@@ -151,11 +151,14 @@ function Switch({
   on,
   label,
   disabled,
+  why,
   toggle,
 }: {
   on: boolean
   label: string
   disabled?: boolean
+  // The id of the text saying why it is off: the switch stays focusable so it is heard.
+  why?: string
   toggle: () => void
 }) {
   return (
@@ -165,8 +168,12 @@ function Switch({
       role="switch"
       aria-checked={on}
       aria-label={label}
-      disabled={disabled}
-      onClick={toggle}
+      disabled={disabled && !why}
+      aria-disabled={disabled && why ? true : undefined}
+      aria-describedby={disabled ? why : undefined}
+      onClick={() => {
+        if (!disabled) toggle()
+      }}
     >
       <i />
     </button>
@@ -212,9 +219,19 @@ function FollowUpCard({
           <strong>{title}</strong>
           {allowed && <small>{hint}</small>}
         </div>
-        <Switch on={on} disabled={!allowed} label={title} toggle={() => set({ on: !value.on })} />
+        <Switch
+          on={on}
+          disabled={!allowed}
+          why={id + '-why'}
+          label={title}
+          toggle={() => set({ on: !value.on })}
+        />
       </div>
-      {!allowed && <p className="why">{why}</p>}
+      {!allowed && (
+        <p className="why" id={id + '-why'}>
+          {why}
+        </p>
+      )}
       {on && (
         <>
           <div className="wait">
@@ -684,11 +701,14 @@ export function StepsPreview({
   const can = followUpsFor(flow, channel)
   const [follows, setFollows] = useState(false)
   const [acts, setActs] = useState<Act[]>([])
+  // Which link buttons were opened, by message and button: only those show "Clicked".
+  const [opened, setOpened] = useState<string[]>([])
   // What a screen reader hears after a tap: the chat itself is not a live region, so
   // typing in the editor is not read out.
   const [said, say] = useState('')
   const restart = () => {
     setActs([])
+    setOpened([])
     say('')
   }
   const remindOn = can.remind && flow.remind.on
@@ -753,11 +773,12 @@ export function StepsPreview({
                     dir="auto"
                     onClick={() => {
                       if (!played.clicked) act({ t: 'click' })
+                      setOpened((o) => [...o, i + ':' + j])
                       say('Opened the link. Counted as a click.')
                     }}
                   >
                     {l.label || 'Button'} <ExternalLink size={13} aria-hidden="true" />
-                    {played.clicked && <span className="clicked">Clicked</span>}
+                    {opened.includes(i + ':' + j) && <span className="clicked">Clicked</span>}
                   </a>
                 ))}
               </div>
@@ -796,14 +817,18 @@ export function StepsPreview({
             className="skip"
             disabled={!pending}
             onClick={() => {
-              act({ t: 'skip', follows })
-              say(
-                'Skipped ahead ' +
-                  delayLabel(flow[pending!].after) +
-                  '. ' +
-                  (pending === 'remind' ? 'The reminder' : 'The nudge') +
-                  ' is below.',
+              const next: Act = { t: 'skip', follows }
+              // Say what actually happened: the follow-up, the link instead, or a skip.
+              const added = replay(flow, channel, reply, [...acts, next]).lines.slice(
+                played.lines.length,
               )
+              const quiet = added.find((l) => l.kind === 'quiet')
+              const card = added.some((l) => l.kind === 'card')
+              const what = quiet
+                ? quiet.text + (card ? '. The link is below.' : '.')
+                : (pending === 'remind' ? 'The reminder' : 'The nudge') + ' is below.'
+              act(next)
+              say('Skipped ahead ' + delayLabel(flow[pending!].after) + '. ' + what)
             }}
           >
             {pending

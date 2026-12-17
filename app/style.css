@@ -1292,6 +1292,7 @@ button.text {
 .partRow small {
   display: block;
 }
+.switch[aria-disabled='true'],
 .switch:disabled {
   opacity: 0.55;
   cursor: not-allowed;
@@ -1325,22 +1326,27 @@ button.text {
   color: var(--sub);
 }
 .follow .pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   border: 1px solid var(--line);
   background: white;
   border-radius: 999px;
-  padding: 0 4px 0 12px;
-  min-height: 44px;
   color: var(--accent);
+}
+/* The whole pill opens the menu: the select fills it, the timer sits on top. */
+.follow .pill svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  pointer-events: none;
 }
 .follow .pill select {
   width: auto;
   border: none;
+  border-radius: 999px;
   background: transparent;
-  padding: 8px 6px;
-  min-height: 0;
+  padding: 0 8px 0 32px;
+  min-height: 44px;
   font-weight: 600;
   color: inherit;
 }
