@@ -7,6 +7,8 @@ export type MessageAction = QuickReply | WebsiteButton
 export type Rule = {
   follow_gate?: 'off' | GateLanguage
   follow_prompt?: string | null
+  after_follow_reply?: string | null
+  still_not_following_prompt?: string | null
   unlock_url?: string | null
   unlock_title?: string | null
   id?: string

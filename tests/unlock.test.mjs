@@ -23,6 +23,11 @@ const link = {
   follow_prompt: 'עוד רגע המפה אצלכם',
 }
 const website = { type: 'web_url', url: destination, title: link.unlock_title }
+const branches = {
+  ...link,
+  after_follow_reply: 'תודה שהצטרפתם, הנה המפה',
+  still_not_following_prompt: 'אם כבר עקבתם, נסו שוב בעוד רגע.',
+}
 
 test('Website buttons cannot be used for private comment replies or other channels', () => {
   assert.throws(() => payload(channel, account, '22', 'comment', link.reply, website))
@@ -296,6 +301,15 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       assert.equal((await request('toggle', { ...draft, enabled: true })).status, 400)
       for (const invalid of [
         { follow_gate: 'off' },
+        { after_follow_reply: '  ' },
+        { after_follow_reply: 'a'.repeat(641) },
+        { after_follow_reply: 'א'.repeat(490), unlock_title: null },
+        { ...branches, follow_prompt: branches.after_follow_reply },
+        { ...branches, still_not_following_prompt: link.reply },
+        { ...branches, still_not_following_prompt: branches.after_follow_reply },
+        { ...branches, still_not_following_prompt: destination },
+        { ...branches, still_not_following_prompt: 'a'.repeat(161) },
+        { ...branches, still_not_following_prompt: '@another' },
         { follow_prompt: 'code42', reply: 'CODE42' },
         ...[destination, 'example.test', link.reply, '@another', 'a'.repeat(161)].map(
           (follow_prompt) => ({ follow_prompt }),
@@ -458,5 +472,155 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       })
     }
   })
+  await t.test(
+    'No direct split on a comment, even after a prior true. Fresh true selects just A',
+    async () => {
+      const before = reads
+      const invite = await startCampaign('50', 'he', branches)
+      assert.equal(reads, before)
+      for (const copy of Object.values(branches)) assert.ok(!JSON.stringify(invite).includes(copy))
+      await expectQuiet(async () => {
+        await open('999')
+        await reply({ ...tap(invite), recipient: { id: '12' } })
+        await emit({ id: '12', messaging: [{ ...tap(invite), recipient: { id: '12' } }] })
+        await reply(message('22', 'כן'), message('22', 'בדיקה'), message('22', destination))
+      })
+      lookup = () => Response.json({ is_user_follow_business: true })
+      const n = sent.length
+      await reply(tap(invite), tap(invite))
+      assert.equal(reads, before + 1)
+      assert.equal(sent.length, n + 1)
+      const payload = sent.at(-1).message.attachment.payload
+      assert.equal(payload.text, branches.reply)
+      assert.deepEqual(payload.buttons, [website])
+    },
+  )
+  await t.test(
+    'Fresh false after a prior true sends B, delayed follow yields D, unknown, then C once',
+    async () => {
+      const n = sent.length,
+        count = reads
+      const invite = await startCampaign('51', 'he', branches)
+      lookup = () => Response.json({ is_user_follow_business: false })
+      await reply(message('22', typed(invite)))
+      const ask = sent.at(-1)
+      assert.ok(ask.message.text.startsWith(branches.follow_prompt))
+      assert.ok(!ask.message.text.includes(branches.still_not_following_prompt))
+      await reply(tap(ask), tap(ask))
+      const again = sent.at(-1)
+      assert.ok(again.message.text.startsWith(branches.still_not_following_prompt))
+      assert.match(again.message.text, /instagram.com\/ela.maayan/)
+      assert.notEqual(typed(ask), typed(again))
+      await expectQuiet(() => reply(tap(invite), tap(ask), message('22', typed(ask)), tap(again, '23')))
+      lookup = () =>
+        Response.json({ error: { message: 'do not persist provider detail' } }, { status: 429 })
+      await reply(message('22', typed(again)))
+      const unknown = sent.at(-1)
+      assert.equal(button(unknown).title, 'בדקו שוב')
+      assert.doesNotMatch(JSON.stringify(unknown), /provider detail|instagram.com|עקבתי/)
+      for (const item of sent.slice(n)) {
+        for (const copy of [destination, link.reply, link.unlock_title, branches.after_follow_reply])
+          assert.ok(!JSON.stringify(item).includes(copy))
+      }
+      lookup = () => Response.json({ is_user_follow_business: true })
+      const last = tap(unknown)
+      await reply(last, last, tap(unknown))
+      const payload = sent.at(-1).message.attachment.payload
+      assert.equal(payload.text, branches.after_follow_reply)
+      assert.deepEqual(payload.buttons, [website])
+      assert.equal(reads, count + 4)
+      assert.equal(sent.length, n + 5)
+      const { drain } = await import('../supabase/functions/mychats/store.ts')
+      await expectQuiet(async () => {
+        await reply(last, tap(unknown), message('22', typed(again)))
+        await drain()
+        await drain()
+      })
+    },
+  )
+  await t.test(
+    'Unknown before a request preserves the first decision, scoped typed replies reuse B and A',
+    async () => {
+      const custom = { ...branches, unlock_title: null }
+      const one = await startCampaign('52', 'en', custom)
+      const two = await startCampaign('53', 'en', {
+        reply: 'Destination two',
+        follow_prompt: 'Follow for the second route',
+        unlock_url: destination,
+      })
+      lookup = () => Response.json({ is_user_follow_business: null })
+      await reply(tap(one))
+      const unknown = sent.at(-1)
+      assert.equal(button(unknown).title, 'Check again')
+      assert.doesNotMatch(unknown.message.text, /instagram.com|example.test|I followed/)
+      lookup = () => Response.json({ is_user_follow_business: false })
+      await reply(message('22', typed(two)))
+      const first = sent.at(-1)
+      await reply(message('22', typed(unknown)))
+      const other = sent.at(-1)
+      assert.ok(other.message.text.startsWith(custom.follow_prompt))
+      await expectQuiet(() =>
+        reply(message('22', 'CHECK'), message('22', 'I followed, recheck'), message('22', typed(two))),
+      )
+      await reply(message('22', typed(first)))
+      const second = sent.at(-1)
+      assert.ok(first.message.text.startsWith('Follow for the second route'))
+      assert.equal(second.message.text.split('\n')[0], first.message.text.split('\n')[0])
+      assert.notEqual(typed(first), typed(second))
+      lookup = () => Response.json({ is_user_follow_business: true })
+      await reply(message('22', typed(second)))
+      assert.deepEqual(sent.at(-1).message, { text: 'Destination two\n' + destination })
+      await reply(message('22', typed(other)))
+      assert.deepEqual(sent.at(-1).message, { text: custom.after_follow_reply + '\n' + destination })
+    },
+  )
+  await t.test(
+    'Rapid checks leave the latest code valid, eight negative checks end the exchange',
+    async () => {
+      let out = await startCampaign('54', 'en')
+      const before = reads
+      lookup = () => Response.json({ is_user_follow_business: false })
+      for (let i = 1; i <= 8; i++) {
+        await reply(tap(out))
+        out = sent.at(-1)
+        assert.equal(reads, before + i)
+        if (i === 4) {
+          assert.match(out.message.text, /Wait a minute/)
+          await expectQuiet(() => reply(tap(out), message('22', typed(out))))
+          await sql`update mychats.events set finished=now()-interval '65 seconds' where rule_id=(select id from mychats.rules where media='54')`
+        }
+      }
+      assert.match(out.message.text, /check limit/)
+      assert.equal(out.message.quick_replies, undefined)
+      assert.doesNotMatch(out.message.text, /CHECK|PRIVATE|https/)
+    },
+  )
+  await t.test(
+    'A recheck interrupted by reconnect, permission loss or takeover cannot unlock',
+    async () => {
+      for (const media of ['55', '56', '57']) {
+        const out = await startCampaign(media, 'he', branches)
+        lookup = () => Response.json({ is_user_follow_business: false })
+        await reply(tap(out))
+        const follow = sent.at(-1)
+        const n = sent.length
+        const before = reads
+        lookup = async () => {
+          if (media === '55')
+            await sql`update mychats.channels set generation=gen_random_uuid() where channel='instagram'`
+          if (media === '56')
+            await sql`update mychats.channels set issue='permission lost' where channel='instagram'`
+          if (media === '57') await sql`update mychats.threads set paused=true where person='22'`
+          return Response.json({ is_user_follow_business: true })
+        }
+        await reply(tap(follow))
+        assert.equal(reads, before + 1)
+        assert.equal(sent.length, n)
+        await expectQuiet(() => reply(tap(follow)))
+        await sql`update mychats.channels set issue=null where channel='instagram'`
+        await sql`update mychats.threads set paused=false where person='22'`
+      }
+    },
+  )
   assert.equal(unexpected, 0)
 })

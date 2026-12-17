@@ -61,6 +61,8 @@ const ruleSchema = z.object({
   reply: text,
   follow_gate: z.enum(['off', 'he', 'en']).default('off'),
   follow_prompt: z.string().trim().min(1).nullable().default(null),
+  after_follow_reply: text.nullable().default(null),
+  still_not_following_prompt: z.string().trim().min(1).nullable().default(null),
   unlock_url: z.string().trim().nullable().default(null),
   unlock_title: z.string().trim().nullable().default(null),
   priority: z.number().int().min(0).max(100),
@@ -376,9 +378,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       throw new Problem('Follow checks require an Instagram comment trigger.')
     if (
       r.follow_gate === 'off' &&
-      (r.follow_prompt !== null || r.unlock_url !== null || r.unlock_title !== null)
+      (r.follow_prompt !== null ||
+        r.after_follow_reply !== null ||
+        r.still_not_following_prompt !== null ||
+        r.unlock_url !== null ||
+        r.unlock_title !== null)
     )
-      throw new Problem('Final links require a follow check.')
+      throw new Problem('Follow messages and final links require a follow check.')
     const issue = finalIssue(r)
     if (issue) throw new Problem(issue)
     if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
@@ -399,6 +405,8 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         reply: r.reply,
         follow_gate: r.follow_gate,
         follow_prompt: r.follow_prompt,
+        after_follow_reply: r.after_follow_reply,
+        still_not_following_prompt: r.still_not_following_prompt,
         unlock_url: r.unlock_url,
         unlock_title: r.unlock_title,
         enabled: false,

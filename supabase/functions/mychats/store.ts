@@ -1,6 +1,13 @@
 import postgres from 'postgres'
-import { finalIssue, finalText, gateResponse, promptFor } from './unlock.ts'
-import type { MessageAction, WebsiteButton, GateLanguage } from './engine.ts'
+import {
+  finalIssue,
+  gateResponse,
+  promptFor,
+  replyAfterCheck,
+  checksPerMinute,
+  maxChecks,
+} from './unlock.ts'
+import type { MessageAction, GateLanguage } from './engine.ts'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
 import {
   AccessRevoked,
@@ -69,7 +76,7 @@ async function pendingPrompt(
   const [prompt] = await tx`
     select e.id,e.rule_id,e.revision,e.gate_stage,e.gate_nonce,e.gate_button,r.follow_gate
     from mychats.events e join mychats.rules r on r.id=e.rule_id and r.revision=e.revision
-    where e.thread=${thread} and e.gate_generation=${generation} and e.status='accepted'
+    where e.thread=${thread} and e.gate_generation=${generation} and e.status='accepted' and e.provider_id<>''
       and e.gate_stage in ('open','follow','unknown') and e.gate_nonce is not null
       and left(e.gate_nonce::text,8)=${response.code}
       and e.finished>now()-interval '24 hours' and date_trunc('milliseconds',e.finished)<=${new Date(event.time)}
@@ -83,7 +90,21 @@ async function pendingPrompt(
       : response.typed !== expected.typed
   )
     return
-  return prompt
+  const progress = await checkHistory(tx, thread, prompt.rule_id, prompt.revision, generation)
+  // A rapid inbound is recorded as skipped and leaves the current code usable.
+  if (progress.recent < checksPerMinute && progress.total < maxChecks) return prompt
+}
+
+// gate_one_opening and gate_one_child make this a single linear conversation.
+// An unknown after a follow request must keep its place in the conversation.
+async function checkHistory(tx: DB, thread: string, rule: string, revision: string, generation: string) {
+  const [row] = await tx`
+    select bool_or(gate_stage='follow') is true as asked, count(*)::int as total,
+      (count(*) filter(where finished>now()-interval '1 minute'))::int as recent
+    from mychats.events where thread=${thread} and rule_id=${rule} and revision=${revision}
+      and gate_generation=${generation} and status='accepted' and provider_id<>''
+      and gate_stage in ('follow','unknown')`
+  return row
 }
 
 export async function ingest(events: Inbound[]) {
@@ -154,6 +175,8 @@ export async function ingest(events: Inbound[]) {
           and rule_id=${match.id!} and revision=${match.revision!} and gate_stage in ('open','unlock')`
         if (existing) reason = 'Follow request already started'
         else {
+          // Unified Login has no proven pre-reply profile read on this grant.
+          // A comment is never a substitute for the recipient's inbound consent.
           nonce = crypto.randomUUID()
           reply = promptFor(language, 'open', nonce).text
         }
@@ -236,9 +259,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
     const automatic = event.kind !== 'manual'
     const comment = event.kind === 'comment'
     let language: GateLanguage | undefined
-    let reward: string | undefined
-    let website: WebsiteButton | undefined
-    let followPrompt: string | null = null
+    let result: ReturnType<typeof replyAfterCheck> | undefined
     let reason: string | null = null
     if (
       !link.token_secret ||
@@ -255,7 +276,7 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select follow_gate,follow_prompt,reply,unlock_url,unlock_title from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
+        await tx`select follow_gate,follow_prompt,after_follow_reply,still_not_following_prompt,reply,unlock_url,unlock_title from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled and account=${thread.account} and channel=${thread.channel} for share`
       if (!live) reason = 'Rule paused or edited'
       else if (event.gate_stage || live.follow_gate !== 'off') {
         if (
@@ -281,11 +302,28 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
           reason = 'Follow check unavailable'
         else {
           language = live.follow_gate
-          if (check?.follows === false) followPrompt = live.follow_prompt
-          if (check?.follows === true) {
-            reward = finalText(live as Rule)
-            if (live.unlock_title != null)
-              website = { type: 'web_url', url: live.unlock_url, title: live.unlock_title }
+          if (check) {
+            const history = await checkHistory(
+              tx,
+              event.thread,
+              event.rule_id,
+              event.revision,
+              event.gate_generation,
+            )
+            const limit =
+              history.total + 1 >= maxChecks
+                ? 'end'
+                : history.recent + 1 >= checksPerMinute
+                  ? 'wait'
+                  : undefined
+            result = replyAfterCheck(
+              live.follow_gate,
+              live as Rule,
+              check.follows,
+              history.asked,
+              crypto.randomUUID(),
+              limit,
+            )
           }
         }
       }
@@ -306,18 +344,12 @@ async function claim(check?: { id: string; ref: string; follows: boolean | null 
         await tx`update mychats.events set status='skipped',reason='Follow check unavailable' where id=${event.id}`
         return false
       }
-      if (check) {
-        if (check.follows === true) {
-          event.gate_stage = 'unlock'
-          event.reply = reward
-          action = website
-        } else {
-          event.gate_stage = check.follows === false ? 'follow' : 'unknown'
-          event.gate_nonce = crypto.randomUUID()
-          const prompt = promptFor(language, event.gate_stage, event.gate_nonce, followPrompt)
-          event.reply = prompt.text
-          action = prompt.button
-        }
+      if (result) {
+        event.gate_stage = result.stage
+        event.reply = result.text
+        event.gate_nonce = result.nonce
+        action = result.action
+        const website = action && 'type' in action ? action : undefined
         await tx`update mychats.events set gate_stage=${event.gate_stage},gate_nonce=${event.gate_nonce},gate_button=${!!action && 'payload' in action},
           unlock_button=${website ? tx.json(website) : null},
           reply=${event.reply} where id=${event.id}`
