@@ -230,7 +230,7 @@ export default function Connections({
   create,
 }: {
   connections: Link[]
-  settings: Workspace['settings']
+  settings?: Workspace['settings']
   run: Task
   selected: Channel
   select: (c: Channel) => void
@@ -384,7 +384,7 @@ export default function Connections({
           )}
         </section>
       </div>
-      <ReplyWindow hours={settings.reply_window_hours} run={run} />
+      {settings && <ReplyWindow hours={settings.reply_window_hours} run={run} />}
       {edit && <Setup item={edit} run={run} close={() => set(null)} />}
     </>
   )

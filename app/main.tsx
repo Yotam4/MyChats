@@ -75,8 +75,12 @@ function LoginForm({ run }: { run: Task }) {
             newUser ? 'signup' : 'login',
             fields,
           )
-          if (result.access && result.refresh)
-            session.set({ access: result.access, refresh: result.refresh, id: crypto.randomUUID() })
+          if (result.access)
+            session.set({
+              access: result.access,
+              refresh: result.refresh ?? '',
+              id: crypto.randomUUID(),
+            })
           else if (result.confirm) {
             set(false)
             update('sent')

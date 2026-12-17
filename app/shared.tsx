@@ -47,7 +47,8 @@ export type Workspace = {
   connections: Link[]
   threads: Thread[]
   events: Item[]
-  settings: { reply_window_hours: number }
+  // Missing while the server is older than this app.
+  settings?: { reply_window_hours: number }
   // Where the next poll picks up; `full` asks for a complete reload.
   cursor?: string
   full?: boolean
@@ -95,7 +96,8 @@ export const session = {
   get(): Session | null {
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null')
-      return s?.access && s?.refresh && s?.id ? s : null
+      // `refresh` is empty while the server is older than this app: no silent renewal then.
+      return s?.access && s?.id ? { ...s, refresh: s.refresh ?? '' } : null
     } catch {
       return null
     }
@@ -123,7 +125,7 @@ async function post(action: string, body: string, token: string | null) {
 async function renew(expired: string): Promise<string | null> {
   const work = async () => {
     const current = session.get()
-    if (!current) return null
+    if (!current?.refresh) return null
     if (current.access !== expired) return current.access
     const r = await post('refresh', JSON.stringify({ refresh: current.refresh }), null)
     // A refusal ends the sign-in; an outage or rate limit keeps it for the next try.
