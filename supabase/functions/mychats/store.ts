@@ -1,8 +1,22 @@
 import postgres from 'postgres'
-import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
+import {
+  choose,
+  command,
+  day,
+  finalOf,
+  openingOf,
+  parseTap,
+  sameWords,
+  windowOpen,
+  type Channel,
+  type Inbound,
+  type Message,
+  type Rule,
+} from './engine.ts'
 import {
   AccessRevoked,
   Problem,
+  Rejected,
   Throttled,
   Transient,
   publicReply,
@@ -80,17 +94,15 @@ export async function ingest(events: Inbound[]) {
           await tx`delete from mychats.events where id=${prev.id} and status='held' returning id`
         if (!taken) continue
       } else if (prev) continue
-      const dm = ev.kind === 'dm'
-      const cmd = dm ? command(ev.body) : undefined
+      // A tap is the person writing to us: it opens the reply window like a DM.
+      const dm = ev.kind !== 'comment'
+      const cmd = ev.kind === 'dm' ? command(ev.body) : undefined
       const late = dm && thread.last_dm && ev.time < +thread.last_dm
       const stopped = cmd === 'stop' || (thread.stopped && (cmd !== 'start' || late))
       const paused = cmd === 'human' || thread.paused
       const last = dm && !late ? new Date(ev.time) : thread.last_dm
       await tx`update mychats.threads set last_dm=${last},destination=${late ? thread.destination : ev.destination},paused=${paused},stopped=${stopped},updated=now() where id=${thread.id}`
-      const rules =
-        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
-      const match = choose(rules as unknown as Rule[], ev)
-      let reason = stopped
+      const held = stopped
         ? 'Opted out'
         : paused
           ? 'Human takeover'
@@ -100,20 +112,93 @@ export async function ingest(events: Inbound[]) {
               ? 'Older message'
               : Date.now() - ev.time > lateAfter
                 ? 'Delayed event'
-                : !ev.body
-                  ? 'Non-text message'
-                  : !match
-                    ? 'No matching rule'
-                    : null
+                : null
+      if (ev.kind === 'tap') {
+        await tap(tx, ev, thread.id, held)
+        continue
+      }
+      // A typed button title counts as the tap.
+      if (!held && ev.kind === 'dm' && ev.body && (await typedTap(tx, ev, thread.id))) continue
+      const rules =
+        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
+      const match = choose(rules as unknown as Rule[], ev)
+      let reason = held ?? (!ev.body ? 'Non-text message' : !match ? 'No matching rule' : null)
       if (!reason && !dm) {
         const [already] =
           await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and action='private' and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
       }
-      await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,reason)
-    values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${reason ? null : match.reply},${reason ? 'skipped' : 'queued'},${reason})`
+      const send = reason ? null : firstMessage(match)
+      await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason)
+    values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${send?.message.text ?? null},${send?.step ?? null},${send?.message.buttons ? tx.json(send.message) : null},${reason ? 'skipped' : 'queued'},${reason})`
+      if (send?.step === 'open') await startFlow(tx, thread.id, match.id!)
     }
   })
+}
+// The first message an automation sends: its opening, or the final message.
+export function firstMessage(rule: Rule) {
+  const open = openingOf(rule)
+  if (open) return { step: 'open' as const, message: open }
+  return { step: rule.steps ? ('final' as const) : null, message: finalOf(rule) }
+}
+// An opening message (re)starts the person's steps: a new comment starts over.
+export async function startFlow(db: DB, thread: string, rule: string) {
+  await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule},'opened')
+    on conflict(thread,rule_id) do update set stage='opened',taps=0,started=now(),updated=now()`
+}
+type Reply = { step: 'final'; message: Message } | { reason: string }
+// What a tap on an automation's button gets. Taps follow the live version of the automation.
+async function answerTap(db: DB, thread: string, ev: Inbound, step: string, rule?: Rule) {
+  if (!rule?.enabled || !rule.id) return { reason: 'Automation turned off' }
+  const [flow] =
+    await db`select * from mychats.flows where thread=${thread} and rule_id=${rule.id} for update`
+  let out: Reply
+  if (step !== 'open' || !rule.steps?.open) out = { reason: 'Button no longer in this automation' }
+  else if (flow?.stage === 'done') out = { reason: 'Link already sent' }
+  else if (rule.steps.gate) out = { reason: 'Follow check not available yet' }
+  else out = { step: 'final', message: finalOf(rule) }
+  if ('step' in out)
+    await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule.id},'done')
+      on conflict(thread,rule_id) do update set stage='done',updated=now()`
+  return out
+}
+async function queueTap(
+  db: DB,
+  thread: string,
+  ev: Inbound,
+  kind: 'tap' | 'dm',
+  rule: Rule | undefined,
+  out: Reply | { reason: string },
+) {
+  const queued = 'step' in out
+  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason)
+    values(${thread},${ev.external},${kind},'',${ev.body},${new Date(ev.time)},${rule?.id ?? null},${rule?.revision ?? null},
+      ${queued ? out.message.text : null},${queued ? out.step : null},${queued && out.message.buttons ? db.json(out.message) : null},
+      ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason})`
+}
+async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
+  const button = parseTap(ev.payload)
+  const [rule] = button
+    ? await db`select * from mychats.rules where id=${button.rule} and channel=${ev.channel} and account=${ev.account}`
+    : []
+  const out: Reply = held
+    ? { reason: held }
+    : !button
+      ? { reason: 'Not a MyChats button' }
+      : await answerTap(db, thread, ev, button.step, rule as Rule | undefined)
+  await queueTap(db, thread, ev, 'tap', rule as Rule | undefined, out)
+}
+// A DM that spells out the button this person is waiting on counts as tapping it.
+async function typedTap(db: DB, ev: Inbound, thread: string) {
+  const waiting = await db`select r.* from mychats.flows f join mychats.rules r on r.id=f.rule_id
+    where f.thread=${thread} and f.stage='opened' and r.enabled and r.steps is not null
+    order by f.updated desc limit 5`
+  const rule = (waiting as unknown as Rule[]).find(
+    (r) => r.steps?.open && sameWords(ev.body, r.steps.open.button),
+  )
+  if (!rule) return false
+  await queueTap(db, thread, ev, 'dm', rule, await answerTap(db, thread, ev, 'open', rule))
+  return true
 }
 export async function manual(threadId: string, reply: string, requestId: string) {
   await sql.begin(async (tx) => {
@@ -129,6 +214,9 @@ export const LIVE_BUDGET = 740
 export const CATCH_UP_BUDGET = 700
 // Public replies under old comments: few enough an hour not to look like spam.
 export const PUBLIC_BUDGET = 60
+// Messages in an open conversation (taps, DMs): Meta's Send API allows 100 a second, so
+// this cap only guards against runaway loops. It never takes from the private-reply budget.
+export const DM_BUDGET = 6000
 // Meta's limit for a private reply to a comment.
 const PRIVATE_REPLY_LIMIT = 7 * day - 60000
 const BACKOFF = [1, 5, 15].map((m) => m * 60000)
@@ -139,7 +227,8 @@ async function claim(lateAfter: number) {
     // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
     const [event] = await tx`
       with used as (
-        select t.channel, count(*) filter (where s.action='private')::int as n,
+        select t.channel, count(*) filter (where s.action='private' and s.kind='comment')::int as n,
+          count(*) filter (where s.action='private' and s.kind<>'comment')::int as d,
           count(*) filter (where s.action='public')::int as p
         from mychats.events s
         join mychats.threads t on t.id=s.thread
@@ -156,6 +245,7 @@ async function claim(lateAfter: number) {
         and (e.next_attempt is null or e.next_attempt <= now())
         and (c.throttled_until is null or c.throttled_until <= now())
         and case when e.action = 'public' then coalesce(u.p, 0) < ${PUBLIC_BUDGET}::int
+          when e.kind <> 'comment' then coalesce(u.d, 0) < ${DM_BUDGET}::int
           else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
       -- Live first, then private before public ('private' < 'public'), oldest comment first.
       order by e.lane, e.action, e.occurred, e.id
@@ -198,7 +288,7 @@ async function claim(lateAfter: number) {
     }
     const token = await readSecret<Tokens>(tx, link.token_secret)
     await tx`update mychats.events set status='sending',claimed=now() where id=${event.id}`
-    return { event, thread, token, ref: link.token_secret }
+    return { event, thread, token, ref: link.token_secret, link }
   })
 }
 // A catch-up is done once nothing of it is waiting or in flight.
@@ -218,25 +308,51 @@ export async function drain() {
     await finishBatches()
   }
 }
+// A message without buttons: a tap button becomes "Reply …", links go into the text.
+export function plainText(m: Message) {
+  const lines = (m.buttons ?? []).map((b) =>
+    'url' in b ? b.title + ': ' + b.url : 'Reply "' + b.title + '" to get it',
+  )
+  return lines.length ? m.text + '\n\n' + lines.join('\n') : m.text
+}
 async function send20() {
   const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
     const task = await claim(lateAfter)
     if (task === null) return
     if (!task) continue
-    const { event, thread, token } = task
+    const { event, thread, token, link } = task
     try {
-      const receipt =
-        event.action === 'public'
-          ? await publicReply(thread.account, token, event.external, event.reply)
-          : await send(
-              thread.channel,
-              token,
-              thread.account,
-              thread.destination,
-              event.kind === 'comment' ? event.external : null,
-              event.reply,
-            )
+      const privateReply = event.kind === 'comment' && event.action === 'private'
+      const message: Message = event.message ?? { text: event.reply }
+      const deliver = (m: Message) =>
+        send(
+          thread.channel,
+          token,
+          thread.account,
+          thread.destination,
+          event.kind === 'comment' ? event.external : null,
+          m,
+        )
+      const asText = async (m: Message) => {
+        const text = plainText(m)
+        const id = await deliver({ text })
+        await sql`update mychats.events set reply=${text},message=null where id=${event.id}`
+        return id
+      }
+      let receipt: string
+      if (event.action === 'public')
+        receipt = await publicReply(thread.account, token, event.external, event.reply)
+      else if (privateReply && message.buttons && link.buttons_rejected) receipt = await asText(message)
+      else
+        try {
+          receipt = await deliver(message)
+        } catch (e) {
+          // Instagram may not take buttons in a private reply. Nothing went out: send text.
+          if (!(e instanceof Rejected) || !privateReply || !message.buttons) throw e
+          receipt = await asText(message)
+          await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+        }
       await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {

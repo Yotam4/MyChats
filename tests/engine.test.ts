@@ -214,7 +214,7 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
       }
       if (u.pathname.endsWith('/600/subscribed_apps')) {
         assert.equal(init?.method, 'POST')
-        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments')
+        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments,messaging_postbacks')
         subscribed++
         return Response.json({ success: true })
       }

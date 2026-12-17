@@ -167,7 +167,7 @@ test('sending survives Meta throttling and outages without double replies', asyn
   // 6. Hourly budget: catch-up stops at 700 sends, live keeps going until 740.
   const [filler] = await sql`select thread from mychats.events where external='c-live'`
   await sql`insert into mychats.events(thread,external,kind,body,occurred,status,claimed)
-    select ${filler.thread},'past-'||i,'manual','',now(),'accepted',now()-interval '10 minutes'
+    select ${filler.thread},'past-'||i,'comment','',now(),'accepted',now()-interval '10 minutes'
     from generate_series(1, 700 - (select count(*)::int from mychats.events where status='accepted')) i`
   sent.length = 0
   await queue('c-budget-catchup', { lane: 1, age: 60 })
@@ -185,7 +185,7 @@ test('sending survives Meta throttling and outages without double replies', asyn
 
   // Live replies continue to 740 this hour, then wait too.
   await sql`insert into mychats.events(thread,external,kind,body,occurred,status,claimed)
-    select ${filler.thread},'past-live-'||i,'manual','',now(),'accepted',now()-interval '10 minutes'
+    select ${filler.thread},'past-live-'||i,'comment','',now(),'accepted',now()-interval '10 minutes'
     from generate_series(1, 740 - (select count(*)::int from mychats.events where status in ('accepted','sending','unknown') and claimed > now()-interval '1 hour')) i`
   sent.length = 0
   await queue('c-live-capped')
