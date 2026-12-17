@@ -5,6 +5,7 @@ import {
   choose,
   command,
   day,
+  explain,
   matches,
   parseEvents,
   parseJson,
@@ -499,4 +500,40 @@ test('Meta 100 permission diagnostics expose only static mentions and the parall
       access_mentions,
     })
   }
+})
+
+test('Hebrew prefixes, endings switch, emoji keywords and explanations', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  assert.ok(matches(r(['מדריך']), 'המדריך בבקשה'))
+  assert.ok(matches(r(['מדריך']), 'אשמח למדריך!'))
+  assert.ok(matches(r(['מדריך']), 'ושהמדריך'))
+  assert.ok(!matches(r(['מדריך']), 'תמדריך'))
+  assert.ok(!matches(r(['מעיין']), 'מעיינות'))
+  assert.ok(matches(r(['מעיין'], { endings: true }), 'למעיינות'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'מדריכים'))
+  assert.ok(!matches(r(['מדריך']), 'מדריכים'))
+  assert.ok(matches(r(['link'], { endings: true }), 'links please'))
+  assert.ok(!matches(r(['ab'], { endings: true }), 'abc'))
+  assert.ok(matches(r(['🔥']), '🔥🔥'))
+  assert.ok(matches(r(['🔥']), 'wow🔥'))
+  assert.ok(matches(r(['👍']), '👍🏽'))
+  assert.ok(matches(r(['trail map']), 'the trail map'))
+  assert.ok(matches(r(['מפת שבילים']), 'אשמח למפת שבילים'))
+  assert.ok(!matches(r(['מדריך'], { exclusions: ['מחיר'] }), 'מה המחיר של המדריך'))
+  assert.ok(!matches(r(['מדריך'], { mode: 'exact' }), 'המדריך'))
+  assert.ok(matches(r([], { mode: 'any' }), 'anything'))
+  assert.ok(!matches(r([], { mode: 'any', exclusions: ['spam'] }), 'spam'))
+  assert.ok(!matches(r([], { mode: 'any' }), '   '))
+  assert.deepEqual(explain(r(['מדריך']), 'למדריך'), {
+    matched: true,
+    keyword: 'מדריך',
+    token: 'למדריך',
+    via: 'prefix',
+  })
+  assert.equal(explain(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר למדריך').excludedBy, 'מחיר')
 })

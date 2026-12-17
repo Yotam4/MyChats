@@ -8,7 +8,8 @@ export type Rule = {
   media: string
   name: string
   priority: number
-  mode: 'exact' | 'phrase'
+  mode: 'exact' | 'phrase' | 'any'
+  endings?: boolean
   keywords: string[]
   exclusions: string[]
   reply: string
@@ -27,13 +28,83 @@ export type Inbound = {
   time: number
 }
 export const day = 86400000
+const EMOJI = /\p{Extended_Pictographic}/u
+const HEBREW = /^[\u05d0-\u05ea]/
+// One to three Hebrew prefix letters: ו ה ב ל מ ש כ (וּ, שֶׁ, הַ, לְ ...).
+const PREFIX = /^[והבלמשכ]{1,3}$/
 export function normalize(text: string) {
   return text
     .normalize('NFKD')
     .toLowerCase()
+    .replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F\u200D]/gu, '')
     .replace(/[\p{M}\p{Cf}]/gu, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/(\p{Extended_Pictographic})/gu, ' $1 ')
+    .replace(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/gu, ' ')
     .trim()
+}
+const tokens = (text: string) => normalize(text).split(' ').filter(Boolean)
+type Via = 'whole' | 'prefix' | 'ending'
+// Final letters take their regular form inside a longer word (מעיין → מעיינות).
+const FINALS: Record<string, string> = { ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' }
+const stem = (kw: string) => kw.replace(/[ךםןףץ]$/, (c) => FINALS[c])
+// A comment word matches a keyword word whole, behind Hebrew prefixes (first
+// word only) or, with the endings switch, followed by more letters (last word only).
+function tokenHit(
+  word: string,
+  kw: string,
+  first: boolean,
+  last: boolean,
+  endings: boolean,
+): Via | undefined {
+  if (word === kw) return 'whole'
+  if (EMOJI.test(kw)) return
+  const hebrew = first && HEBREW.test(kw)
+  if (hebrew && word.endsWith(kw) && PREFIX.test(word.slice(0, -kw.length))) return 'prefix'
+  if (!last || !endings || [...kw].length < 3) return
+  const start = stem(kw)
+  for (let i = 0; i <= 3 && i < word.length; i++)
+    if (
+      (i === 0 || (hebrew && PREFIX.test(word.slice(0, i)))) &&
+      (word.slice(i).startsWith(kw) || word.slice(i).startsWith(start))
+    )
+      return 'ending'
+}
+function find(words: string[], phrase: string, endings: boolean) {
+  const kw = tokens(phrase)
+  if (!kw.length) return
+  for (let i = 0; i + kw.length <= words.length; i++) {
+    let via: Via = 'whole'
+    const ok = kw.every((k, j) => {
+      const hit = tokenHit(words[i + j], k, j === 0, j === kw.length - 1, endings)
+      if (hit && hit !== 'whole') via = hit
+      return !!hit
+    })
+    if (ok) return { token: words.slice(i, i + kw.length).join(' '), via }
+  }
+}
+export type Verdict = {
+  matched: boolean
+  keyword?: string
+  token?: string
+  via?: Via | 'exact' | 'any'
+  excludedBy?: string
+}
+export function explain(rule: Rule, body: string): Verdict {
+  const words = tokens(body)
+  if (!words.length) return { matched: false }
+  const endings = !!rule.endings
+  for (const x of rule.exclusions) if (find(words, x, endings)) return { matched: false, excludedBy: x }
+  if (rule.mode === 'any') return { matched: true, via: 'any' }
+  const text = words.join(' ')
+  for (const k of rule.keywords) {
+    if (rule.mode === 'exact') {
+      if (tokens(k).join(' ') === text) return { matched: true, keyword: k, token: text, via: 'exact' }
+    } else {
+      const hit = find(words, k, endings)
+      if (hit) return { matched: true, keyword: k, ...hit }
+    }
+  }
+  return { matched: false }
 }
 export function command(text: string) {
   const value = normalize(text)
@@ -41,15 +112,7 @@ export function command(text: string) {
   if (['start', 'הרשמה'].includes(value)) return 'start'
   if (['human', 'agent', 'נציג', 'נציג אנושי'].includes(value)) return 'human'
 }
-export function matches(rule: Rule, body: string) {
-  const text = normalize(body)
-  const includes = (word: string) => (' ' + text + ' ').includes(' ' + normalize(word) + ' ')
-  return (
-    Boolean(text) &&
-    !rule.exclusions.some(includes) &&
-    rule.keywords.some((k) => (rule.mode === 'exact' ? normalize(k) === text : includes(k)))
-  )
-}
+export const matches = (rule: Rule, body: string) => explain(rule, body).matched
 export function choose(rules: Rule[], event: Inbound) {
   return rules
     .filter(
