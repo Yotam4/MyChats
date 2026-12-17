@@ -180,10 +180,11 @@ async function queueTap(
   out: Reply | { reason: string },
 ) {
   const queued = 'step' in out
-  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason)
+  // A tap that gets no answer (a second tap, a stale button) needs nothing from the owner.
+  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason,outcome)
     values(${thread},${ev.external},${kind},'',${ev.body},${new Date(ev.time)},${rule?.id ?? null},${rule?.revision ?? null},
       ${queued ? out.message.text : null},${queued ? out.step : null},${queued && out.message.buttons ? db.json(out.message) : null},
-      ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason})`
+      ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason},${queued ? 'open' : 'resolved'})`
 }
 async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
   const button = parseTap(ev.payload)
@@ -204,7 +205,7 @@ async function typedTap(db: DB, ev: Inbound, thread: string) {
     where f.thread=${thread} and f.stage='opened' and r.enabled and r.steps is not null
       and f.started > now() - interval '7 days'
       and exists(select 1 from mychats.events o where o.thread=f.thread and o.rule_id=f.rule_id
-        and o.step='open' and o.status='accepted' and o.created>=f.started)
+        and o.step='open' and o.status='accepted' and o.claimed>=f.started)
     order by f.updated desc limit 5`
   const rule = (waiting as unknown as Rule[]).find(
     (r) => r.steps?.open && sameWords(ev.body, r.steps.open.button),
@@ -367,11 +368,16 @@ async function send20() {
           // Instagram may not take buttons in a private reply. Nothing went out: send text.
           if (!(e instanceof Rejected) || !privateReply || !message.buttons) throw e
           receipt = await asText(message)
-          await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          // Only a tap button tells us about buttons in private replies: a refused link
+          // (one bad URL) falls back for this message alone.
+          if (message.buttons.every((b) => !('url' in b)))
+            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
         }
       await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
       if (event.step === 'final' && event.rule_id)
-        await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}`
+        // A link from before a new comment does not end the steps that comment started.
+        await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
+          and started<=${event.created}`
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)

@@ -123,6 +123,7 @@ function parseRule(value: unknown) {
     throw new Problem('Invalid trigger for this channel.')
   const s = fieldsOf(r).steps
   if (s) {
+    if (s.gate) throw new Problem('The follow check is not available yet.')
     if (s.gate && !s.open) throw new Problem('Asking to follow needs the opening message.')
     if (s.gate && r.channel !== 'instagram')
       throw new Problem('Only Instagram can check who follows you.')

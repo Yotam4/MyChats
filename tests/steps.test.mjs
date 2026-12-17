@@ -61,6 +61,11 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
     400,
   )
   assert.equal(await refused({ ...base, channel: 'tiktok', trigger: 'dm', steps }), 400)
+  // The follow check ships in its own release: until then a gate is refused.
+  assert.equal(
+    await refused({ ...base, steps: { ...steps, gate: { text: 'f', button: 'b', again: 'a' } } }),
+    400,
+  )
   assert.equal(
     await refused({
       ...base,
@@ -208,6 +213,10 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await drain()
   assert.equal(sends.length, 2)
   assert.equal((await last('201')).reason, 'Link already sent')
+  // A tap that gets no answer needs nothing from the owner: it stays out of review.
+  const open =
+    await sql`select count(*)::int as n from mychats.events where kind='tap' and status='skipped' and outcome='open'`
+  assert.equal(open[0].n, 0)
   await note('tap again', '201')
 
   // A link that failed does not count as sent: the next tap sends it.
@@ -220,6 +229,17 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await drain()
   assert.equal((await last('211')).status, 'accepted')
   assert.equal((await last('211')).step, 'final')
+  // A link still waiting when they comment again does not end the steps that comment started.
+  await comment('213')
+  await drain()
+  await sql`update mychats.channels set throttled_until=now()+interval '1 hour' where channel='instagram'`
+  await tap('213')
+  await sql`update mychats.flows f set started=now()+interval '1 second' from mychats.threads t
+    where t.id=f.thread and t.person='213'`
+  await sql`update mychats.channels set throttled_until=null where channel='instagram'`
+  await drain()
+  assert.equal((await last('213')).status, 'accepted')
+  assert.equal((await flow('213')).stage, 'opened')
   // Typing the button before the opening went out is an ordinary DM.
   await sql`update mychats.channels set throttled_until=now()+interval '1 hour' where channel='instagram'`
   await comment('212')
@@ -289,6 +309,25 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   assert.ok(sends.at(-1).message.attachment)
   await note('typed after text opening', '207')
   await sql`update mychats.channels set buttons_rejected=null`
+  // A refused link (say, one bad URL) falls back for that message only, not the channel.
+  const links = await api('save', {
+    rule: {
+      ...base,
+      name: 'Links only',
+      keywords: ['atlas'],
+      steps: { open: null, gate: null, final: steps.final },
+    },
+  })
+  await api('toggle', { id: links.id, revision: links.revision, enabled: true })
+  await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${links.id}`
+  rejectTemplates = true
+  await comment('214', 'atlas')
+  await drain()
+  rejectTemplates = false
+  assert.equal(sends.at(-1).message.text, 'Here is the guide\n\nGuide: https://example.com/guide')
+  const [after] = await sql`select buttons_rejected from mychats.channels where channel='instagram'`
+  assert.equal(after.buttons_rejected, null)
+  await note('link refused: text, channel unflagged', '214')
 
   // 10. Budgets: 740 private replies this hour hold back comments, not taps.
   await comment('208')
