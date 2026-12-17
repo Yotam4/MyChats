@@ -316,22 +316,23 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   }
   if (action === 'save') {
     const r = parseRule(b.rule)
-    await sql.begin(async (tx) => {
+    return await sql.begin(async (tx) => {
       const [channel] =
         await tx`select account from mychats.channels where channel=${r.channel} for share`
       const record = { ...fieldsOf(r), account: channel.account }
       if (!r.id) {
-        await tx`insert into mychats.rules ${tx({ ...record, enabled: false })}`
-        return
+        const [row] =
+          await tx`insert into mychats.rules ${tx({ ...record, enabled: false })} returning id,revision`
+        return row
       }
       const [row] =
         await tx`select enabled from mychats.rules where id=${r.id} and revision=${uuid.parse(r.revision)} for update`
       if (!row) throw new Problem('Rule changed. Refresh and try again.')
       // A live automation keeps running; the edit waits as a draft until published.
-      if (row.enabled)
-        await tx`update mychats.rules set draft=${tx.json(fieldsOf(r))},revision=gen_random_uuid() where id=${r.id}`
-      else
-        await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid() where id=${r.id}`
+      const [saved] = row.enabled
+        ? await tx`update mychats.rules set draft=${tx.json(fieldsOf(r))},revision=gen_random_uuid() where id=${r.id} returning id,revision`
+        : await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid() where id=${r.id} returning id,revision`
+      return saved
     })
   } else if (action === 'publish' || action === 'discard') {
     const id = uuid.parse(b.id)
@@ -343,10 +344,18 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         await tx`update mychats.rules set draft=null,revision=gen_random_uuid() where id=${id}`
         return
       }
-      const d = parseRule(row.draft)
+      let d: RuleInput
+      try {
+        d = parseRule(row.draft)
+      } catch {
+        throw new Problem('This draft is out of date. Discard it and edit the automation again.')
+      }
       const account = await liveAccount(tx, d.channel)
-      if (row.enabled && !account) throw new Problem('Check the connection before publishing changes.')
-      await tx`update mychats.rules set ${tx({ ...fieldsOf(d), account: account ?? row.account })},draft=null,updated=now(),revision=gen_random_uuid() where id=${id}`
+      if (row.enabled && (!account || (row.account && row.account !== account)))
+        throw new Problem('Check the connection and save this rule for the current account first.')
+      // `updated` marks when the automation went live; publishing keeps it, so a
+      // comment made just before the publish still matches the new version.
+      await tx`update mychats.rules set ${tx({ ...fieldsOf(d), account: account ?? row.account })},draft=null,revision=gen_random_uuid() where id=${id}`
     })
   } else if (action === 'toggle') {
     const active = z.boolean().parse(b.enabled)
@@ -354,8 +363,9 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     await sql.begin(async (tx) => {
       const [rule] =
         await tx`select channel,account from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
-      const account = rule && active ? await liveAccount(tx, rule.channel) : null
-      if (!rule || (active && (!account || (rule.account && rule.account !== account))))
+      if (!rule) throw new Problem('Rule changed. Refresh and try again.')
+      const account = active ? await liveAccount(tx, rule.channel) : null
+      if (active && (!account || (rule.account && rule.account !== account)))
         throw new Problem('Check the connection and save this rule for the current account first.')
       await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
       if (!active)

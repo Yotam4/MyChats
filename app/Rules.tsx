@@ -138,6 +138,8 @@ function Editor({
         if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
           throw Error('Enter valid keywords. Separate phrases with commas.')
         const saved = await api<{ id: string; revision: string }>('save', { rule })
+        // If the next step fails, a retry must update this saved rule, not insert another.
+        patch(saved)
         if (next === 'publish') await api('publish', saved)
         if (next === 'live') await api('toggle', { ...saved, enabled: true })
         close()
@@ -461,7 +463,7 @@ function Editor({
           <button
             type="button"
             className="primary"
-            disabled={bytes > 1000 || !ready}
+            disabled={bytes > 1000 || !ready || (live && !dirty && !hasDraft)}
             onClick={(e) => {
               if (!e.currentTarget.form?.reportValidity()) return
               save(live ? 'publish' : 'live')

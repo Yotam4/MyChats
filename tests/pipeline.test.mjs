@@ -294,7 +294,9 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     (await sql`select reason from mychats.events where external=${mid}`)[0].reason
   const live = (await api('workspace')).rules.find((r) => r.name === 'QA test')
   assert.equal(live.enabled, true)
-  await api('save', { rule: { ...fields(live), keywords: ['מפה'], reply: 'Map' } })
+  const savedDraft = await api('save', { rule: { ...fields(live), keywords: ['מפה'], reply: 'Map' } })
+  assert.equal(savedDraft.id, live.id)
+  assert.notEqual(savedDraft.revision, live.revision)
   let edited = (await api('workspace')).rules.find((r) => r.id === live.id)
   assert.equal(edited.enabled, true)
   assert.deepEqual(edited.keywords, ['link', 'קישור'])
@@ -308,7 +310,13 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
     values(${thread44.id},'queued-old','comment','77','link',now(),${live.id},${live.revision},'Queued before publish','queued')`
   assert.equal((await request('publish', { id: live.id, revision: live.revision })).status, 400)
+  const liveSince = (await sql`select updated from mychats.rules where id=${live.id}`)[0].updated
   await api('publish', { id: edited.id, revision: edited.revision })
+  // Publishing never moves the live-since time: a comment made just before still matches.
+  assert.equal(
+    +(await sql`select updated from mychats.rules where id=${live.id}`)[0].updated,
+    +liveSince,
+  )
   const published = (await api('workspace')).rules.find((r) => r.id === live.id)
   assert.equal(published.enabled, true)
   assert.equal(published.draft, null)
@@ -325,10 +333,19 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   edited = (await api('workspace')).rules.find((r) => r.id === live.id)
   assert.equal(edited.draft, null)
   assert.equal(edited.reply, 'Map')
+  // A stale revision when turning off says the rule changed, not that the channel is broken.
+  const stale = await request('toggle', { id: edited.id, revision: live.revision, enabled: false })
+  assert.match((await stale.json()).error, /Rule changed/)
   await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
     values(${thread44.id},'queued-off','comment','78','link',now(),${live.id},${edited.revision},'Never','queued')`
   await api('toggle', { id: edited.id, revision: edited.revision, enabled: false })
   assert.equal(await reason('queued-off'), 'Automation turned off')
+  // A draft from an older format asks to be discarded instead of failing.
+  const legacy = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await sql`update mychats.rules set draft='{"name":"old"}'::jsonb where id=${live.id}`
+  const broken = await request('publish', { id: legacy.id, revision: legacy.revision })
+  assert.match((await broken.json()).error, /out of date/)
+  await sql`update mychats.rules set draft=null where id=${live.id}`
   // Saving an automation that is off edits it directly.
   const off = (await api('workspace')).rules.find((r) => r.id === live.id)
   await api('save', { rule: { ...fields(off), reply: 'Direct' } })
