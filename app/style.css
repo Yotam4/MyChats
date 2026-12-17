@@ -159,6 +159,19 @@ label {
   font-weight: 560;
   min-width: 0;
 }
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 450;
+}
+label.check input {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  accent-color: currentColor;
+}
 label input,
 label textarea,
 label select {

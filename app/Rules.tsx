@@ -12,11 +12,12 @@ import {
 } from 'lucide-react'
 import {
   channels,
-  matches,
+  explain,
   command,
   normalize,
   type Channel,
   type Rule,
+  type Verdict,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 const fresh: Rule = {
@@ -35,6 +36,20 @@ const split = (s: string) =>
     .split(/[,،\n]/)
     .map((x) => x.trim())
     .filter(Boolean)
+function describe(v: Verdict) {
+  if (v.excludedBy) return 'Blocked by exclusion “' + v.excludedBy + '”'
+  if (!v.matched) return 'No match'
+  if (v.via === 'any') return 'Matches: this automation replies to everything'
+  const how =
+    v.via === 'prefix'
+      ? ' (with a Hebrew prefix)'
+      : v.via === 'ending'
+        ? ' (word ending)'
+        : v.via === 'exact'
+          ? ' (exact)'
+          : ''
+  return 'Matched “' + v.keyword + '” in “' + v.token + '”' + how
+}
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
 function Editor({
   initial,
@@ -77,13 +92,18 @@ function Editor({
     set({ ...r, ...d })
   }
   const rule = { ...r, keywords: split(keys), exclusions: split(exclude) }
+  const any = r.mode === 'any'
+  const characters = [...r.reply].length
   const bytes = new TextEncoder().encode(r.reply).length
   const sample = test || rule.keywords[0] || ''
-  const hit = matches(rule, sample) && (comment || !command(sample))
+  const verdict = explain(rule, sample)
+  const hit = verdict.matched && (comment || !command(sample))
   function save() {
     void run(async () => {
-      if (!rule.keywords.length || ![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
-        throw Error('Enter at least one valid keyword. Separate phrases with commas.')
+      if (!any && !rule.keywords.length)
+        throw Error('Enter at least one keyword, or choose any comment.')
+      if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
+        throw Error('Enter valid keywords. Separate phrases with commas.')
       await api('save', { rule })
       close()
     }, 'Rule saved. Enable it when you’re ready.')
@@ -200,33 +220,56 @@ function Editor({
               )}
             </section>
             <section className="step">
-              <h3>{comment ? 'If the comment contains' : 'If the message contains'}</h3>
+              <h3>{comment ? 'Which comments' : 'Which messages'}</h3>
               <label>
-                Keywords
-                <input
-                  required
-                  dir="auto"
-                  value={keys}
-                  onChange={(e) => setKeys(e.target.value)}
-                  placeholder="Separate words or phrases with commas"
-                />
+                Reply to
+                <select
+                  aria-label="Reply to"
+                  value={r.mode}
+                  onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
+                >
+                  <option value="phrase">
+                    {comment ? 'Comments with keywords' : 'Messages with keywords'}
+                  </option>
+                  <option value="any">{comment ? 'Any comment' : 'Any message'}</option>
+                  <option value="exact">{comment ? 'Exact comment' : 'Exact message'}</option>
+                </select>
+                {any && (
+                  <small>
+                    Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
+                  </small>
+                )}
               </label>
-              <details open={!!r.exclusions.length || r.mode !== 'phrase' || r.priority !== 50}>
+              {!any && (
+                <label>
+                  Keywords
+                  <input
+                    aria-label="Keywords"
+                    required
+                    dir="auto"
+                    value={keys}
+                    onChange={(e) => setKeys(e.target.value)}
+                    placeholder="Separate words or phrases with commas"
+                  />
+                  <small>Hebrew prefixes count: מדריך also matches המדריך and למדריך.</small>
+                </label>
+              )}
+              {r.mode === 'phrase' && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={!!r.endings}
+                    onChange={(e) => patch({ endings: e.target.checked })}
+                  />
+                  Also match word endings (מעיין → מעיינות, link → links)
+                </label>
+              )}
+              <details open={!!r.exclusions.length || r.priority !== 50}>
                 <summary>
                   <SlidersHorizontal size={15} />
                   Matching options
                 </summary>
                 <div className="pair">
-                  <label>
-                    Match
-                    <select
-                      value={r.mode}
-                      onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
-                    >
-                      <option value="phrase">Whole word or phrase</option>
-                      <option value="exact">Exact text</option>
-                    </select>
-                  </label>
                   <label>
                     Priority · highest wins
                     <input
@@ -263,7 +306,11 @@ function Editor({
                   value={r.reply}
                   onChange={(e) => patch({ reply: e.target.value })}
                 />
-                <small className={bytes > 1000 ? 'error' : ''}>{bytes} / 1,000 UTF-8 bytes</small>
+                <small className={bytes > 1000 ? 'error' : ''}>
+                  {bytes > 1000
+                    ? 'Too long for Instagram. Shorten the message.'
+                    : characters + (characters === 1 ? ' character' : ' characters')}
+                </small>
               </label>
             </section>
           </div>
@@ -315,11 +362,9 @@ function Editor({
                 />
                 <small aria-live="polite">
                   {sample
-                    ? hit
-                      ? 'Matches this rule'
-                      : !comment && command(sample)
-                        ? 'Inbox command takes priority'
-                        : 'No match'
+                    ? !comment && command(sample)
+                      ? 'Inbox command takes priority'
+                      : describe(verdict)
                     : 'Nothing is sent during a test.'}
                 </small>
               </label>
@@ -487,6 +532,7 @@ export default function Rules({
                 </small>
               </button>
               <div className="tags">
+                {r.mode === 'any' && <span>Any {r.trigger === 'dm' ? 'message' : 'comment'}</span>}
                 {r.keywords.slice(0, 3).map((k, i) => (
                   <span key={i} dir="auto">
                     {k}

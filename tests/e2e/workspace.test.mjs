@@ -24,6 +24,8 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Check your email')
     const reset = origin + 'reset-password'
     await page.goto(reset + '#type=recovery&access_token=bogus')
+    // A hash-only change does not reload the page; an email link always does.
+    await page.reload()
     await visible('Request a new link here')
     assert.equal(page.url(), reset)
     await page.goto(reset + '?code=' + recovery.code)
@@ -226,8 +228,10 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel(/^Private reply/).fill(reply)
     await field('Test input').fill('no')
     await visible('No match')
-    await field('Test input').fill('קישור!')
-    await visible('Matches this rule')
+    await field('Test input').fill('שלחו את הקישור!')
+    await visible('Matched “קישור” in “הקישור” (with a Hebrew prefix)')
+    await field('Test input').fill('🔥')
+    await visible('No match')
     await click('Save rule')
     const toggle = page.getByRole('switch', { name: 'Enable ' + name })
     assert.equal(await toggle.getAttribute('aria-checked'), 'false')
