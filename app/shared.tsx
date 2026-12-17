@@ -43,7 +43,7 @@ export type Item = {
   media: string
   outcome: string
   review_note: string | null
-  step: 'open' | 'follow' | 'again' | 'final' | 'gate' | null
+  step: 'open' | 'follow' | 'again' | 'final' | 'gate' | 'remind' | 'nudge' | null
 }
 // The step a reply belongs to, in the person's path through an automation.
 export const stepNames: Record<NonNullable<Item['step']>, string> = {
@@ -52,10 +52,18 @@ export const stepNames: Record<NonNullable<Item['step']>, string> = {
   again: 'Follow message again',
   final: 'Link sent',
   gate: 'Checking follow',
+  remind: 'Reminder',
+  nudge: 'Nudge',
 }
-// What came in: a button tap reads as the tap, anything else as its kind.
+// What came in: a button tap reads as the tap, a follow-up as ours, anything else as its kind.
 export const inbound = (e: Item) =>
-  e.kind === 'tap' ? (e.body ? 'Tapped “' + e.body + '”' : 'Tapped a button') : e.kind
+  e.kind === 'tap'
+    ? e.body
+      ? 'Tapped “' + e.body + '”'
+      : 'Tapped a button'
+    : e.kind === 'followup'
+      ? 'Follow-up'
+      : e.kind
 export type Batch = {
   id: string
   media: string

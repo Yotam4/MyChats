@@ -17,10 +17,16 @@ export type Rule = {
   steps?: Steps | null
 }
 // An automation's messages. The final text is `Rule.reply`.
+// One later message for people who did not act: sent once, `after` minutes later.
+export type FollowUp = { text: string; after: number }
+// The delays the editor offers; all inside Meta's 24 hours after the person's last tap.
+export const FOLLOW_UP_DELAYS = [30, 60, 180, 720, 1380] as const
 export type Steps = {
   open: { text: string; button: string } | null
-  gate: { text: string; button: string; again: string } | null
-  final: { links: { label: string; url: string }[] }
+  // remind: to someone who got the follow message and has not followed.
+  gate: { text: string; button: string; again: string; remind?: FollowUp | null } | null
+  // nudge: to someone who got the link and has not clicked it.
+  final: { links: { label: string; url: string }[]; nudge?: FollowUp | null }
 }
 export type Button = { title: string; payload: string } | { title: string; url: string }
 export type Message = { text: string; buttons?: Button[] }
@@ -43,6 +49,22 @@ export function finalOf(rule: Rule): Message {
   return links.length
     ? { text: rule.reply, buttons: links.map((l) => ({ title: l.label, url: l.url })) }
     : { text: rule.reply }
+}
+// The reminder: its own text with the "I followed" button.
+export function remindOf(rule: Rule): Message | null {
+  const gate = rule.steps?.gate
+  if (!gate?.remind || !rule.id) return null
+  return {
+    text: gate.remind.text,
+    buttons: [{ title: gate.button, payload: tapPayload('followed', rule.id) }],
+  }
+}
+// The nudge: its own text with the link buttons. Needs the opening: without a tap, Meta
+// lets us send nothing more.
+export function nudgeOf(rule: Rule): Message | null {
+  const final = rule.steps?.final
+  if (!final?.nudge || !rule.steps?.open || !final.links.length) return null
+  return { text: final.nudge.text, buttons: final.links.map((l) => ({ title: l.label, url: l.url })) }
 }
 // A message without buttons: a tap button becomes "Reply …", links go into the text.
 export function plainText(m: Message) {

@@ -7,6 +7,9 @@ import {
   parseEvents,
   openingOf,
   finalOf,
+  remindOf,
+  nudgeOf,
+  FOLLOW_UP_DELAYS,
   type Channel,
   type Rule,
   plainText,
@@ -65,9 +68,17 @@ const title = z
   .min(1)
   .refine((v) => [...v].length <= 20, 'Up to 20 characters')
 const message = text.refine((v) => [...v].length <= 640, 'Up to 640 characters')
+const followUp = z
+  .object({
+    text: message,
+    after: z
+      .number()
+      .refine((v) => (FOLLOW_UP_DELAYS as readonly number[]).includes(v), 'Pick a delay from the list'),
+  })
+  .nullish()
 const steps = z.object({
   open: z.object({ text: message, button: title }).nullable(),
-  gate: z.object({ text: message, button: title, again: message }).nullable(),
+  gate: z.object({ text: message, button: title, again: message, remind: followUp }).nullable(),
   final: z.object({
     links: z
       .array(
@@ -81,6 +92,7 @@ const steps = z.object({
         }),
       )
       .max(3),
+    nudge: followUp,
   }),
 })
 const ruleSchema = z
@@ -130,10 +142,12 @@ function parseRule(value: unknown) {
       throw new Problem('Only Instagram can check who follows you.')
     if (r.channel === 'tiktok' && s.open) throw new Problem('TikTok has no buttons. Send one message.')
     if ([...r.reply].length > 640) throw new Problem('Keep the link message to 640 characters.')
+    if (s.final.nudge && (!s.open || !s.final.links.length))
+      throw new Problem('A nudge needs the opening message and a link button.')
     // Without buttons (TikTok, or Instagram refusing them) the links go into the text.
     const rule = { ...r, id: '00000000-0000-4000-8000-000000000000', steps: s } as Rule
     const open = openingOf(rule)
-    for (const m of [finalOf(rule), ...(open ? [open] : [])])
+    for (const m of [finalOf(rule), open, remindOf(rule), nudgeOf(rule)].filter((m) => !!m))
       if (new TextEncoder().encode(plainText(m)).length > 1000)
         throw new Problem(
           'Shorten the message or its links: with the links in the text it passes 1,000 bytes.',

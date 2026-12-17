@@ -196,7 +196,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   <small>
                     {date(e.occurred)} · {inbound(e)}
                   </small>
-                  {e.kind !== 'manual' && e.kind !== 'tap' && (
+                  {!['manual', 'tap', 'followup'].includes(e.kind) && (
                     <div className="bubble" dir="auto">
                       {e.body || 'Non-text message'}
                     </div>

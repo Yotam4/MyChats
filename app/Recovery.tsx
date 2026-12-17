@@ -68,7 +68,8 @@ export default function Recovery({
   const items = ws.events
     .filter(
       (e) =>
-        e.kind !== 'manual' &&
+        // Follow-ups are never answered by hand: one that did not go out is simply not sent.
+        !['manual', 'followup'].includes(e.kind) &&
         !['queued', 'sending'].includes(e.status) &&
         (!post || e.media === post) &&
         (filter === 'review'

@@ -97,8 +97,8 @@ Migration `20261217150000_follow_ups.sql`:
   (`runtime.endpoint`'s origin plus `/functions/v1/mychats`). The snapshot in `events.message` keeps the
   owner's real URL for the inbox; the sent payload carries the tracked one.
 - A gate job that ends in the link (`final`) gets codes the same way.
-- A nudge reuses the codes of the person's link message: same buttons, same codes, so a click on either one
-  counts once and cancels nothing twice.
+- A nudge gets its own codes (changed in 2b-2: no special case in the send path, and 2c can tell the two
+  apart). "Clicked" is any click on this person's link message or nudge in the current run of the steps.
 - If the code insert fails, the message goes out with direct links (untracked) and no nudge is queued for it.
   Sending the link matters more than counting it.
 
@@ -122,8 +122,8 @@ order; the first that matches marks the row `skipped` with `outcome='resolved'` 
 
 **Both kinds, first:**
 
-1. **Window.** The person's last inbound event on the thread (`kind in ('tap','dm')`, latest `occurred`). If it
-   is older than 23 h 55 m → "24-hour window closed". The 5-minute margin covers send time.
+1. **Window.** `threads.last_dm` (set by every tap and DM; `claim()` already checks it for every non-comment
+   send). Older than 23 h 55 m → "24-hour window closed". The 5-minute margin covers send time.
 2. The automation is off or deleted, or the follow-up was turned off → "Follow-up turned off".
 3. `flows.started` is later than the row's `created` → "Steps started over".
 
