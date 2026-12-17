@@ -49,7 +49,7 @@ const length = (s: string) => [...s].length
 const bytes = (s: string) => new TextEncoder().encode(s).length
 export const BUTTON_MAX = 20
 export const MESSAGE_MAX = 640
-// Instagram's 1,000-byte limit, counted the way a message goes out without buttons.
+// The 1,000-byte limit, counted the way each message goes out without buttons.
 export function tooLong(steps: Steps | null, reply: string) {
   const final = plainText({
     text: reply,
@@ -58,27 +58,33 @@ export function tooLong(steps: Steps | null, reply: string) {
   const open = steps?.open
     ? plainText({ text: steps.open.text, buttons: [{ title: steps.open.button, payload: '' }] })
     : ''
-  return bytes(final) > 1000 || bytes(open) > 1000
+  return { final: bytes(final) > 1000, open: bytes(open) > 1000 }
 }
-// What the server would refuse: Meta's limits, and texts or labels left blank.
-export function overLimit(steps: Steps | null, reply: string) {
+// The server's rule for a link button.
+const HTTPS = /^https:\/\/[^\s]+$/
+// Why the server would refuse these steps, in words for the footer; '' when they're fine.
+export function problem(steps: Steps | null, reply: string) {
+  if (!steps) return ''
   const texts = [
-    ...(steps?.open ? [steps.open.text] : []),
-    ...(steps?.gate ? [steps.gate.text, steps.gate.again] : []),
-    ...(steps ? [reply] : []),
+    ...(steps.open ? [steps.open.text] : []),
+    ...(steps.gate ? [steps.gate.text, steps.gate.again] : []),
+    reply,
   ]
   const titles = [
-    ...(steps?.open ? [steps.open.button] : []),
-    ...(steps?.gate ? [steps.gate.button] : []),
-    ...(steps?.final.links.map((l) => l.label) ?? []),
+    ...(steps.open ? [steps.open.button] : []),
+    ...(steps.gate ? [steps.gate.button] : []),
+    ...steps.final.links.map((l) => l.label),
   ]
-  return (
-    texts.some((t) => !t.trim() || length(t) > MESSAGE_MAX || bytes(t) > 1000) ||
-    titles.some((t) => !t.trim()) ||
-    (steps?.final.links.some((l) => !l.url) ?? false) ||
-    titles.some((t) => length(t) > BUTTON_MAX) ||
-    tooLong(steps, reply)
-  )
+  const long = tooLong(steps, reply)
+  if (texts.some((t) => !t.trim())) return 'Write every message before saving.'
+  if (titles.some((t) => !t.trim())) return 'Give every button a label.'
+  if (steps.final.links.some((l) => !HTTPS.test(l.url)))
+    return 'Each link button needs a full https:// link.'
+  if (titles.some((t) => length(t) > BUTTON_MAX))
+    return 'Button labels: up to ' + BUTTON_MAX + ' characters.'
+  if (texts.some((t) => length(t) > MESSAGE_MAX || bytes(t) > 1000) || long.open || long.final)
+    return 'A message is too long to send. Shorten it.'
+  return ''
 }
 function Count({ value, max, id }: { value: string; max: number; id: string }) {
   const n = length(value)
@@ -87,7 +93,7 @@ function Count({ value, max, id }: { value: string; max: number; id: string }) {
   return (
     <small id={id} className={n > max || heavy ? 'error' : ''}>
       {n} / {max}
-      {heavy && n <= max ? ' · too long for Instagram' : ''}
+      {heavy && n <= max ? ' · too long to send' : ''}
     </small>
   )
 }
@@ -118,7 +124,7 @@ function Switch({
 }
 function Issue({ children }: { children: React.ReactNode }) {
   return (
-    <p className="issue" role="status">
+    <p className="issue">
       <TriangleAlert size={16} aria-hidden="true" />
       <span>{children}</span>
     </p>
@@ -193,7 +199,7 @@ export function StepsEditor({
               {open && comment && recently(account?.buttons_rejected) && (
                 <Issue>
                   <b>Instagram didn’t accept buttons in a private reply.</b> We sent the opening message
-                  with “Reply “{flow.openButton || 'the button'}” to get it” instead, so it still works.
+                  with “Reply … to get it” instead, so it still works.
                 </Issue>
               )}
               {open && (
@@ -211,6 +217,12 @@ export function StepsEditor({
                       placeholder="Hi! Tap below and I’ll send you the link"
                     />
                     <Count id="open-text-count" value={flow.openText} max={MESSAGE_MAX} />
+                    {tooLong(steps, reply).open && (
+                      <small className="error">
+                        With “Reply … to get it” added for when buttons don’t show, this passes 1,000
+                        bytes. Shorten it.
+                      </small>
+                    )}
                   </label>
                   <label>
                     Button
@@ -319,7 +331,7 @@ export function StepsEditor({
           ) : (
             <small className={replyBytes > 1000 ? 'error' : ''}>
               {replyBytes > 1000
-                ? 'Too long for Instagram. Shorten the message.'
+                ? 'Too long to send. Shorten the message.'
                 : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
             </small>
           )}
@@ -338,7 +350,7 @@ export function StepsEditor({
               <input
                 required
                 type="url"
-                pattern="https://.+"
+                pattern="https://\S+"
                 title="A full https:// link"
                 aria-label={'Button ' + (i + 1) + ' link'}
                 placeholder="https://"
@@ -369,9 +381,9 @@ export function StepsEditor({
           ) : (
             <small>Up to 3 buttons.</small>
           )}
-          {tooLong(steps, reply) && (
+          {tooLong(steps, reply).final && flow.links.length > 0 && (
             <small className="error">
-              With the links in the text this passes Instagram’s 1,000 bytes. Shorten it.
+              With the links in the text this passes 1,000 bytes. Shorten it.
             </small>
           )}
         </div>
@@ -505,7 +517,13 @@ export function StepsPreview({
                     onClick={() => {
                       if (m.tap!.act === 'open') setOpened(follows)
                       else setTaps((t) => [...t, follows])
-                      say('Tapped “' + m.tap!.title + '”. The reply is below.')
+                      say(
+                        'Tap ' +
+                          (taps.length + (opened === null ? 1 : 2)) +
+                          ': “' +
+                          m.tap!.title +
+                          '”. The reply is below.',
+                      )
                     }}
                   >
                     {m.tap.title}

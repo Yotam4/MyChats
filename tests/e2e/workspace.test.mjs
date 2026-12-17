@@ -429,6 +429,7 @@ test('Private workspace in Chromium', async (t) => {
     // A message of only spaces would be refused: it cannot be saved.
     await field('Follow message').fill('   ')
     assert.ok(await btn('Save rule').isDisabled())
+    await visible('Write every message before saving.')
     await field('Follow message').fill('Follow @ela.maayan, then tap')
     // Only Instagram shows who follows you: on Facebook the follow step steps aside, and
     // comes back with Instagram.

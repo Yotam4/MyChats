@@ -20,7 +20,7 @@ import {
   type Verdict,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
-import { flowOf, overLimit, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
+import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -103,7 +103,11 @@ function Editor({
   }
   const any = r.mode === 'any'
   const bytes = new TextEncoder().encode(r.reply).length
-  const invalid = rule.steps ? overLimit(rule.steps, r.reply) : bytes > 1000
+  const invalid = rule.steps
+    ? stepsProblem(rule.steps, r.reply)
+    : bytes > 1000
+      ? 'The message is too long to send. Shorten it.'
+      : ''
   const sample = test || rule.keywords[0] || ''
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
@@ -444,18 +448,19 @@ function Editor({
               Discard draft
             </button>
           )}
-          <span>
-            {!ready
-              ? 'Connect ' + names[r.channel] + ' before going live.'
-              : live
-                ? 'Live. Edits wait as a draft until you publish.'
-                : 'Off. Nothing is sent until it goes live.'}
+          <span className={invalid ? 'error' : undefined} role={invalid ? 'alert' : undefined}>
+            {invalid ||
+              (!ready
+                ? 'Connect ' + names[r.channel] + ' before going live.'
+                : live
+                  ? 'Live. Edits wait as a draft until you publish.'
+                  : 'Off. Nothing is sent until it goes live.')}
           </span>
-          <button disabled={invalid}>{live ? 'Save draft' : 'Save rule'}</button>
+          <button disabled={!!invalid}>{live ? 'Save draft' : 'Save rule'}</button>
           <button
             type="button"
             className="primary"
-            disabled={invalid || !ready || (live && !dirty && !hasDraft)}
+            disabled={!!invalid || !ready || (live && !dirty && !hasDraft)}
             onClick={(e) => {
               if (!e.currentTarget.form?.reportValidity()) return
               save(live ? 'publish' : 'live')
