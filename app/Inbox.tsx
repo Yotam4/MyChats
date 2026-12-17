@@ -67,7 +67,9 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
   const [channel, change] = useState('')
   const latest = new Map<string, string>()
   for (const item of ws.events)
-    if (!latest.has(item.thread)) latest.set(item.thread, item.body || item.reply || 'Non-text message')
+    // A follow-up that is waiting or was skipped has nothing to show.
+    if (!latest.has(item.thread) && !(item.kind === 'followup' && !item.reply))
+      latest.set(item.thread, item.body || item.reply || 'Non-text message')
   const [filter, find] = useState('')
   const list = ws.threads.filter(
     (t) => (!channel || t.channel === channel) && t.label.toLowerCase().includes(filter.toLowerCase()),
@@ -196,7 +198,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   <small>
                     {date(e.occurred)} · {inbound(e)}
                   </small>
-                  {e.kind !== 'manual' && e.kind !== 'tap' && (
+                  {!['manual', 'tap', 'followup'].includes(e.kind) && (
                     <div className="bubble" dir="auto">
                       {e.body || 'Non-text message'}
                     </div>

@@ -236,7 +236,14 @@ for a redirect: Instagram's browser shows an error and a retap works.
 
 ---
 
-## PR 2b-2 · Follow-ups (detailed when 2b-1 merges; outline fixed now)
+## PR 2b-2 · Follow-ups
+
+Grounding at build (2026-12-17): `claim()` already skips a non-comment send when `windowOpen(thread.last_dm)`
+fails, and every tap sets `last_dm`, so the window check is the existing one plus a 5-minute margin for
+follow-ups. The original kind of a follow-up lives in its `external` (`remind:` / `nudge:`), so a reminder
+that became the link still retries as a reminder. A nudge gets its own codes (spec § 5, amended).
+
+
 
 1. **Settings.** `engine.ts` `Steps` gains `gate.remind` and `final.nudge` (`{text, after} | null`);
    `parseRule` (`index.ts`) adds `followUp = z.object({ text, after: z.union([30,60,180,720,1380].map(z.literal)) }).nullable().optional()`

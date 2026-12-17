@@ -5,7 +5,9 @@ import {
   command,
   day,
   finalOf,
+  nudgeOf,
   openingOf,
+  remindOf,
   plainText,
   parseTap,
   sameWords,
@@ -171,9 +173,10 @@ async function lockFlow(db: DB, thread: string, rule: string) {
   return flow
 }
 // The link is out, or on its way, since the steps last started.
-async function linkSent(db: DB, thread: string, rule: string, since: Date) {
+async function linkSent(db: DB, thread: string, rule: string, since: Date, except?: string) {
   const [sent] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule}
-    and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since} limit 1`
+    and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since}
+    and id<>coalesce(${except ?? null}::uuid,'00000000-0000-0000-0000-000000000000'::uuid) limit 1`
   return !!sent
 }
 // What a tap on an automation's button gets. Taps follow the live version of the automation.
@@ -187,8 +190,10 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
     return { reason: 'Button no longer in this automation' }
   // A link that was skipped or failed does not count: the next tap sends it.
   if (await linkSent(db, thread, rule.id, flow.started)) return { reason: 'Link already sent' }
+  // A reminder being sent checks the follow too, and may send the link.
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
-    and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
+    and (step in ('gate','follow','again') and status in ('queued','sending')
+      or kind='followup' and status='sending' and created>=${flow.started}) limit 1`
   // The first tap on the opening message; a later tap on it counts like "I followed".
   if (step === 'open' && (flow.stage === 'opened' || !gate)) {
     if (!gate) return { step: 'final', message: finalOf(rule) }
@@ -308,8 +313,9 @@ async function claim(lateAfter: number) {
         and case when e.action = 'public' then coalesce(u.p, 0) < ${PUBLIC_BUDGET}::int
           when e.kind <> 'comment' then coalesce(u.d, 0) < ${DM_BUDGET}::int
           else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
-      -- Live first, then private before public ('private' < 'public'), oldest comment first.
-      order by e.lane, e.action, e.occurred, e.id
+      -- Live first, then follow-ups (lane 2: they have a deadline), then catch-up; private
+      -- before public ('private' < 'public'), oldest comment first.
+      order by e.lane = 1, e.lane, e.action, e.occurred, e.id
       for update of e skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
@@ -333,6 +339,13 @@ async function claim(lateAfter: number) {
       (!comment && !windowOpen(thread.channel, +thread.last_dm))
     )
       reason = 'Reply expired'
+    // A follow-up keeps 5 minutes from the end of the window, for the send itself.
+    if (
+      event.kind === 'followup' &&
+      (!reason || reason === 'Reply expired') &&
+      Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN
+    )
+      reason = '24-hour window closed'
     if (automatic && !event.batch && !reason) {
       const [live] =
         await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
@@ -344,7 +357,11 @@ async function claim(lateAfter: number) {
       if (+quota.count >= 10) reason = 'TikTok reply limit'
     }
     if (reason) {
-      await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
+      // A follow-up that is not sent needs no review: it was only ever a maybe.
+      if (event.kind === 'followup')
+        await tx`update mychats.events set status='skipped',reason=${reason},outcome='resolved',
+          review_note=${'Follow-up: ' + reason},finished=now() where id=${event.id}`
+      else await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
       return false
     }
     const token = await readSecret<Tokens>(tx, link.token_secret)
@@ -395,6 +412,9 @@ async function gateMessage(
     await sql`select taps,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
   if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
+  // A reminder may have sent the link meanwhile.
+  if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id)))
+    return { skip: 'Link already sent' }
   const gate = r.steps?.gate
   const link = { step: 'final' as const, message: finalOf(r) }
   // The owner removed the follow step meanwhile: send the link.
@@ -428,6 +448,74 @@ async function gateMessage(
 const FUNCTION_URL = Deno.env.get('SUPABASE_URL') + '/functions/v1/mychats'
 const bytes = (s: string) => new TextEncoder().encode(s).length
 const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
+const FOLLOW_UP_MARGIN = 5 * 60000
+type Due = { step: 'remind' | 'nudge' | 'final'; message: Message } | { skip: string }
+// What a follow-up that is due sends, checked now: it may no longer be wanted (spec § 7).
+async function followUpMessage(
+  event: Record<string, any>,
+  thread: Record<string, any>,
+  token: Tokens,
+): Promise<Due> {
+  const kind = String(event.external).split(':')[0]
+  const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
+  const r = rule as unknown as Rule | undefined
+  const message = r && (kind === 'remind' ? remindOf(r) : nudgeOf(r))
+  if (!r || !message) return { skip: 'Follow-up turned off' }
+  const [flow] =
+    await sql`select stage,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+  if (!flow || +flow.started > +event.created) return { skip: 'Steps started over' }
+  if (kind === 'nudge') {
+    // A click on the link message or on an earlier nudge of these steps counts.
+    const [clicked] = await sql`select 1 from mychats.links l join mychats.events e on e.id=l.event
+      where e.thread=${thread.id} and e.rule_id=${r.id!} and e.created>=${flow.started}
+      and l.first_click is not null limit 1`
+    return clicked ? { skip: 'Clicked the link' } : { step: 'nudge', message }
+  }
+  if (flow.stage === 'quiet') return { skip: 'Steps stopped' }
+  if (await linkSent(sql, thread.id, r.id!, flow.started)) return { skip: 'Already got the link' }
+  const [checking] =
+    await sql`select 1 from mychats.events where thread=${thread.id} and rule_id=${r.id!}
+    and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
+  if (checking) return { skip: 'Already checking' }
+  // They may have followed without tapping: then the link, not "please follow us".
+  try {
+    const following = await follows(thread.account, token, thread.person)
+    await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
+    if (following) return { step: 'final', message: finalOf(r) }
+  } catch (e) {
+    // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
+    if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
+      await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
+        where channel=${thread.channel}`
+  }
+  return { step: 'remind', message }
+}
+// After a message is accepted: queue its follow-up, if the automation has one (spec § 6).
+// One of each per run of the steps: the external id is unique per thread. A later "not yet"
+// starts the wait again, so the reminder never lands right after they acted.
+async function queueFollowUp(event: Record<string, any>, step: string | null) {
+  const kind = step === 'follow' || step === 'again' ? 'remind' : step === 'final' ? 'nudge' : null
+  if (!kind || !event.rule_id) return
+  const [row] = await sql`select r.*,f.started as flow_started from mychats.rules r
+    join mychats.flows f on f.rule_id=r.id and f.thread=${event.thread}
+    where r.id=${event.rule_id} and f.started<=${event.created}`
+  if (!row) return
+  const r = row as unknown as Rule
+  const after =
+    kind === 'remind' ? r.steps?.gate?.remind?.after : nudgeOf(r) && r.steps?.final.nudge?.after
+  if (!after) return
+  // A nudge waits on a click: only a message whose links were tracked can have one.
+  if (
+    kind === 'nudge' &&
+    !(await sql`select 1 from mychats.links where event=${event.id} limit 1`).length
+  )
+    return
+  const due = new Date(Date.now() + after * 60000)
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt)
+    values(${event.thread},${kind + ':' + r.id + ':' + +row.flow_started},'followup','',${due},${r.id!},${kind},'queued',2,${due})
+    on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred
+      where events.status='queued'`
+}
 async function send20() {
   const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
@@ -454,6 +542,26 @@ async function send20() {
           review_note=${'Tap: ' + gated.skip},finished=now() where id=${event.id}`
         continue
       }
+      // A follow-up checks again now whether it is still wanted, and what it sends.
+      const due = event.kind === 'followup' ? await followUpMessage(event, thread, token) : null
+      // A tap is being checked: the reminder waits for its answer. A "Not yet" then starts
+      // the reminder's wait again (§ 6); the link ends it.
+      if (due && 'skip' in due && due.skip === 'Already checking') {
+        await sql`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
+          where id=${event.id}`
+        continue
+      }
+      if (due && 'skip' in due) {
+        await sql`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
+          review_note=${'Follow-up: ' + due.skip},finished=now() where id=${event.id}`
+        continue
+      }
+      if (due) {
+        Object.assign(message, due.message)
+        await sql`update mychats.events set reply=${due.message.text},step=${due.step},
+          message=${sql.json(due.message)} where id=${event.id}`
+      }
+      const step: string | null = gated?.step ?? due?.step ?? event.step
       if (gated) {
         Object.assign(message, gated.message)
         // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
@@ -513,10 +621,14 @@ async function send20() {
           where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`
       }
       await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
-      if (event.step === 'final' && event.rule_id)
+      if (step === 'final' && event.rule_id)
         // A link from before a new comment does not end the steps that comment started.
         await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
           and started<=${event.created}`
+      // The message went out: a follow-up that cannot be queued must not put it in review.
+      await queueFollowUp(event, step).catch((e) =>
+        console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
+      )
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)
@@ -525,7 +637,17 @@ async function send20() {
       // unless the steps started over meanwhile: then it is no longer wanted.
       // A follow check's codes go too: its next run may not send the link.
       const later = async (db: DB, until: Date, reason: string, attempt: number) => {
-        if (event.step === 'gate') await db`delete from mychats.links where event=${event.id}`
+        if (event.step === 'gate' || event.kind === 'followup')
+          await db`delete from mychats.links where event=${event.id}`
+        // A follow-up chooses again when it runs, and is dropped if that would be past the window.
+        if (event.kind === 'followup')
+          return await db`update mychats.events e set step=split_part(e.external,':',1),reply=null,message=null,
+              next_attempt=${until},attempts=e.attempts+${attempt}::int,
+              status=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'skipped' else 'queued' end,
+              reason=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then '24-hour window closed' else ${reason}::text end,
+              outcome=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'resolved' else e.outcome end,
+              review_note=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'Follow-up: 24-hour window closed' else e.review_note end
+              from mychats.threads t where e.id=${event.id} and t.id=e.thread`
         return await (event.step === 'gate'
           ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
               attempts=e.attempts+${attempt}::int,
