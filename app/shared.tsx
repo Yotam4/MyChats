@@ -88,19 +88,20 @@ export function usable(c?: Link) {
 }
 // One sign-in shared by every tab. It lasts until sign-out: an expired access token is
 // swapped for a new one with the refresh token, like Supabase's own client does.
-type Session = { access: string; refresh: string }
+// `id` names one sign-in and survives renewals; the tokens rotate.
+type Session = { access: string; refresh: string; id: string }
 const KEY = 'mychats.session'
 export const session = {
   get(): Session | null {
     try {
       const s = JSON.parse(localStorage.getItem(KEY) || 'null')
-      return s?.access && s?.refresh ? s : null
+      return s?.access && s?.refresh && s?.id ? s : null
     } catch {
       return null
     }
   },
   set(s: Session) {
-    localStorage.setItem(KEY, JSON.stringify({ access: s.access, refresh: s.refresh }))
+    localStorage.setItem(KEY, JSON.stringify({ access: s.access, refresh: s.refresh, id: s.id }))
   },
   clear() {
     localStorage.removeItem(KEY)
@@ -126,13 +127,13 @@ async function renew(expired: string): Promise<string | null> {
     if (current.access !== expired) return current.access
     const r = await post('refresh', JSON.stringify({ refresh: current.refresh }), null)
     // A refusal ends the sign-in; an outage or rate limit keeps it for the next try.
-    if (r.status >= 400 && r.status < 500 && r.status !== 429) {
+    if (r.status === 400 || r.status === 401 || r.status === 403) {
       session.clear()
       return null
     }
     if (!r.ok) throw Error('Unable to reach MyChats.')
     const next = (await r.json()) as Session
-    session.set(next)
+    session.set({ ...next, id: current.id })
     return next.access
   }
   return navigator.locks ? navigator.locks.request('mychats-session', work) : work()

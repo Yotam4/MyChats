@@ -394,16 +394,18 @@ test('Private workspace in Chromium', async (t) => {
       const s = JSON.parse(localStorage.getItem('mychats.session'))
       localStorage.setItem('mychats.session', JSON.stringify({ ...s, access: 'expired.e30.x' }))
     })
-    await btn('Refresh').click()
-    await settle()
-    await btn('Channels').waitFor()
+    // Reopening the app after the access token expired loads the workspace at once,
+    // not the sign-in form and not only at the next background poll.
+    await page.reload()
+    await btn('Channels').waitFor({ timeout: 5000 })
+    assert.equal(await btn('Sign in').count(), 0)
     assert.equal(seen.refreshes, before + 1)
     assert.notEqual((await stored()).access, 'expired.e30.x')
     // A refresh token that no longer works signs out cleanly.
     await page.evaluate(() => {
       localStorage.setItem(
         'mychats.session',
-        JSON.stringify({ access: 'expired.e30.x', refresh: 'revoked' }),
+        JSON.stringify({ access: 'expired.e30.x', refresh: 'revoked', id: 'signin-1' }),
       )
     })
     await btn('Refresh').click()
@@ -432,7 +434,7 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(await page.locator('.expiry').count(), 0)
     // The reply window: 24 hours by default, saved from Channels.
     await click('Channels')
-    const select = page.getByLabel('Reply to late comments for up to')
+    const select = page.getByLabel('Answer late comments and messages for up to')
     assert.equal(await select.inputValue(), '24')
     await select.selectOption({ label: '3 days' })
     await visible('Reply window saved.')

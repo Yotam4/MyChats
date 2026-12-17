@@ -401,12 +401,14 @@ function ReplyWindow({ hours, run }: { hours: number; run: Task }) {
   const known = windows.some(([h]) => h === hours)
   return (
     <section className="panel settings">
-      <label htmlFor="reply-window">
-        <b>Reply to late comments for up to</b>
+      <div className="settingText">
+        <label htmlFor="reply-window">
+          <b>Answer late comments and messages for up to</b>
+        </label>
         <small id="reply-window-hint">
-          Comments and messages that reach MyChats later than this are skipped instead of answered.
+          Anything that reaches MyChats later than this is skipped instead of answered.
         </small>
-      </label>
+      </div>
       <select
         id="reply-window"
         aria-describedby="reply-window-hint"

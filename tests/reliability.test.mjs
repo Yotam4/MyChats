@@ -58,6 +58,10 @@ test('sending survives Meta throttling and outages without double replies', asyn
         },
       )
     if (next === 'outage') return new Response('<html>502</html>', { status: 502 })
+    if (next === 'gateway-timeout') return new Response('<html>504</html>', { status: 504 })
+    if (next === 'transient')
+      return Response.json({ error: { code: 2, is_transient: true } }, { status: 400 })
+    if (next === 'too-many') return Response.json({}, { status: 429 })
     if (next === 'abort') throw new DOMException('The operation timed out.', 'TimeoutError')
     throw Error('unknown script step ' + next)
   })
@@ -126,6 +130,32 @@ test('sending survives Meta throttling and outages without double replies', asyn
   await drain()
   assert.equal((await row('c-abort')).status, 'unknown')
 
+  // 4b. A 504 may come after Meta delivered the reply: unknown, never retried.
+  await queue('c-504')
+  script = ['gateway-timeout']
+  await drain()
+  r = await record('504 after send', 'c-504')
+  assert.equal(r.status, 'unknown')
+  assert.equal(r.next_attempt, null)
+  // 4c. Meta's is_transient flag retries; a bare HTTP 429 throttles.
+  await queue('c-transient')
+  script = ['transient', 'ok']
+  await drain()
+  r = await record('is_transient', 'c-transient')
+  assert.equal(r.status, 'queued')
+  await due('c-transient')
+  await drain()
+  assert.equal((await row('c-transient')).status, 'accepted')
+  await queue('c-429')
+  script = ['too-many']
+  await drain()
+  r = await record('HTTP 429, no code', 'c-429')
+  assert.equal(r.status, 'queued')
+  assert.ok(+r.next_attempt > Date.now())
+  await open()
+  await due('c-429')
+  await drain()
+
   // 5. Live replies overtake an older catch-up backlog.
   sent.length = 0
   await queue('c-old-1', { lane: 1, age: 600 })
@@ -153,5 +183,21 @@ test('sending survives Meta throttling and outages without double replies', asyn
     reason: 'waits for budget',
   })
 
+  // Live replies continue to 740 this hour, then wait too.
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,status,claimed)
+    select ${filler.thread},'past-live-'||i,'manual','',now(),'accepted',now()-interval '10 minutes'
+    from generate_series(1, 740 - (select count(*)::int from mychats.events where status in ('accepted','sending','unknown') and claimed > now()-interval '1 hour')) i`
+  sent.length = 0
+  await queue('c-live-capped')
+  await drain()
+  assert.deepEqual(sent, [])
+  assert.equal((await row('c-live-capped')).status, 'queued')
+  results.push({
+    step: '740 sent this hour',
+    external: 'c-live-capped',
+    status: 'queued',
+    attempts: 0,
+    reason: 'live waits too',
+  })
   if (process.env.RELIABILITY_TABLE) console.table(results)
 })

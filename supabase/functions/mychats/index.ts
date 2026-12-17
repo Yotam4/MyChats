@@ -105,16 +105,13 @@ async function auth(path: string, request: RequestInit) {
       ...request.headers,
     },
   })
-  const data = await res.json()
+  const data = await res.json().catch(() => ({}))
   if (!res.ok && data.error_code === 'email_not_confirmed' && path.startsWith('token?'))
     return { confirm: true }
-  if (!res.ok)
-    throw new Problem(
-      res.status === 429
-        ? 'Too many requests. Try again later.'
-        : 'Check your login, email confirmation and workspace access.',
-      401,
-    )
+  // Only a refused login or token is a 401: an Auth rate limit or outage must not sign anyone out.
+  if (res.status === 429) throw new Problem('Too many requests. Try again later.', 429)
+  if (res.status >= 500) throw new Problem('Sign-in service unavailable. Try again shortly.', 503)
+  if (!res.ok) throw new Problem('Check your login, email confirmation and workspace access.', 401)
   return data
 }
 async function allowed(email: string) {
@@ -263,7 +260,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   if (summary) return { ...base, threads: [], events: [] }
   // The next poll asks only for what changed after this point. The overlap covers
   // transactions that were still open when this one read; the browser merges by id.
-  const [{ cursor }] = await sql`select now() - interval '15 seconds' as cursor`
+  const [{ cursor }] = await sql`select now() - interval '60 seconds' as cursor`
   if (since) {
     const [delta] = await sql`
       with changed as materialized (
@@ -280,7 +277,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
           select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
           from mychats.threads t join mychats.channels c using(channel,account)
           where t.updated > ${since} or t.id in (select thread from changed)
-          limit 1000
+          limit ${DELTA_LIMIT}
         ) t) as threads`
     const events = delta.events ?? []
     // Too much changed: tell the browser to reload everything instead.
@@ -288,7 +285,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
       ...base,
       since,
       cursor,
-      full: events.length >= DELTA_LIMIT,
+      full: events.length >= DELTA_LIMIT || (delta.threads ?? []).length >= DELTA_LIMIT,
       threads: delta.threads ?? [],
       events,
     }

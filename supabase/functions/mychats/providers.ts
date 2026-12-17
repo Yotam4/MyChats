@@ -214,8 +214,8 @@ async function call(
     status = res.status
     data = parseJson(await res.text())
   } catch (error) {
-    // A gateway error page: Meta answered without handling the request.
-    if (status >= 500 && !stage) throw new Transient()
+    // A 502/503 page from Meta's edge: the request never reached the API.
+    if (!stage && (status === 502 || status === 503)) throw new Transient()
     if (stage) loginFailure(stage, status)
     throw error
   }
@@ -236,7 +236,11 @@ async function call(
     if (data.error?.code === 190) throw new AccessRevoked()
     if (res.status === 429 || THROTTLE_CODES.has(Number(data.error?.code)))
       throw new Throttled(regainAccess(res))
-    if (res.status >= 500 || data.error?.is_transient === true) throw new Transient()
+    // Only answers that say the request was not handled are safe to send again. A 500 or
+    // 504 can arrive after Meta delivered the message, so it stays unknown (no double DMs).
+    if (data.error?.is_transient === true || res.status === 502 || res.status === 503)
+      throw new Transient()
+    if (res.status >= 500) throw Error('Provider answered ' + res.status)
     throw new Problem(
       'Provider rejected request (' + code + '). Check permissions and account settings.',
       422,

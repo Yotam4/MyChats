@@ -76,7 +76,7 @@ function LoginForm({ run }: { run: Task }) {
             fields,
           )
           if (result.access && result.refresh)
-            session.set({ access: result.access, refresh: result.refresh })
+            session.set({ access: result.access, refresh: result.refresh, id: crypto.randomUUID() })
           else if (result.confirm) {
             set(false)
             update('sent')
@@ -254,7 +254,9 @@ function Expiry({ connections, run }: { connections: Link[]; run: Task }) {
             ? names[c.channel] + ' is disconnected. Replies are skipped until you reconnect.'
             : names[c.channel] + ' disconnects ' + when + '. Reconnect to keep replies going.'}
         </span>
-        <button onClick={() => connect(c, run)}>Reconnect</button>
+        <button onClick={() => connect(c, run)} aria-label={'Reconnect ' + names[c.channel]}>
+          Reconnect
+        </button>
       </div>
     )
   })
@@ -302,15 +304,27 @@ function App() {
   // Activity pages hold message history; after the first full load the poll asks only
   // for what changed since the last answer.
   const history = useRef<string | undefined>(undefined)
+  // A delta only adds or updates rows. Reload everything every 15 polls (5 minutes) and
+  // whenever a channel connects, disconnects or changes account, so erased contacts and
+  // disconnected accounts leave the screen.
+  const polls = useRef(0)
+  const accounts = useRef('')
   async function refresh(target = activePage.current, poll = false) {
     const current = ++requestID.current
-    const owner = session.get()?.refresh
+    const owner = session.get()?.id
     if (!owner) return
-    const since = poll && !summary(target) ? history.current : undefined
+    const since = poll && !summary(target) && ++polls.current % 15 !== 0 ? history.current : undefined
     let value = await api<Workspace>('workspace', since ? { since } : { summary: summary(target) })
     if (value.full) value = await api<Workspace>('workspace', { summary: false })
     // Ignore an answer that arrives after sign-out, a different sign-in or a newer request.
-    if (current !== requestID.current || owner !== session.get()?.refresh) return
+    if (current !== requestID.current || owner !== session.get()?.id) return
+    const linked = value.connections.map((c) => c.channel + ':' + (c.connected ? c.account : '')).join()
+    if (since && linked !== accounts.current) {
+      accounts.current = linked
+      history.current = undefined
+      return refresh(target)
+    }
+    accounts.current = linked
     history.current = summary(target) ? undefined : value.cursor
     set((prev) => (since && !value.full && prev ? merge(prev, value) : value))
   }

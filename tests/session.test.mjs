@@ -9,6 +9,7 @@ test('sign-in lasts until sign-out and never reveals who is an operator', async 
   const fake = (claims) => 'fake.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fake'
   let rotations = 0
   let refreshFails = false
+  let authDown = 0
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === 'https://test.invalid/auth/v1/user')
       return Response.json({ email, email_confirmed_at: new Date(), id: user })
@@ -23,6 +24,8 @@ test('sign-in lasts until sign-out and never reveals who is an operator', async 
       })
     }
     if (url.endsWith('/token?grant_type=refresh_token')) {
+      if (authDown === 502) return new Response('<html>Bad gateway</html>', { status: 502 })
+      if (authDown) return Response.json({ msg: 'rate limited' }, { status: authDown })
       const { refresh_token } = JSON.parse(init.body)
       if (refreshFails || refresh_token !== 'refresh-' + rotations)
         return Response.json({ error_code: 'refresh_token_not_found' }, { status: 400 })
@@ -79,6 +82,14 @@ test('sign-in lasts until sign-out and never reveals who is an operator', async 
   note('refresh after removal', removed)
   assert.equal(removed.status, 403)
   await sql`insert into mychats.operators(email) values(${email})`
+  // An Auth rate limit or outage is not a sign-out: the browser keeps the session.
+  authDown = 429
+  assert.equal((await request('refresh', { refresh }, {})).status, 429)
+  authDown = 502
+  const outage = await json(await request('refresh', { refresh }, {}))
+  note('refresh during Auth outage', outage)
+  assert.equal(outage.status, 503)
+  authDown = 0
   refreshFails = true
   assert.equal((await request('refresh', { refresh }, {})).status, 401)
 
