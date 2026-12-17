@@ -42,7 +42,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Password updated')
     assert.equal(recovery.saves, 1)
     assert.equal(recovery.logouts, 1)
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
     await page.goto(reset + '?code=' + recovery.code)
     await visible('Request a new link here')
     assert.equal(recovery.saves, 1)
@@ -70,7 +70,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.goto(origin + '#type=signup&access_token=bogus&refresh_token=bogus')
     await visible('Email confirmed')
     assert.equal(page.url(), origin)
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
     await credentials()
     await click('Sign in')
     await btn('Channels').waitFor()
@@ -380,6 +380,39 @@ test('Private workspace in Chromium', async (t) => {
       messaging_type: 'RESPONSE',
     })
   })
+  await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
+    assert.match((await stored()).refresh, /^browser-refresh-/)
+    // A new tab opens signed in.
+    const tab = await page.context().newPage()
+    await tab.goto(origin)
+    await tab.getByRole('button', { name: 'Channels', exact: true }).waitFor()
+    await tab.close()
+    // An expired access token is renewed silently; the operator stays on the page.
+    const before = seen.refreshes
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('mychats.session'))
+      localStorage.setItem('mychats.session', JSON.stringify({ ...s, access: 'expired.e30.x' }))
+    })
+    await btn('Refresh').click()
+    await settle()
+    await btn('Channels').waitFor()
+    assert.equal(seen.refreshes, before + 1)
+    assert.notEqual((await stored()).access, 'expired.e30.x')
+    // A refresh token that no longer works signs out cleanly.
+    await page.evaluate(() => {
+      localStorage.setItem(
+        'mychats.session',
+        JSON.stringify({ access: 'expired.e30.x', refresh: 'revoked' }),
+      )
+    })
+    await btn('Refresh').click()
+    await btn('Sign in').waitFor()
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
+    await credentials()
+    await click('Sign in')
+    await btn('Channels').waitFor()
+  })
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {
@@ -404,6 +437,6 @@ test('Private workspace in Chromium', async (t) => {
     )
     await page.locator('button.account').click()
     await btn('Sign in').waitFor()
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
   })
 })

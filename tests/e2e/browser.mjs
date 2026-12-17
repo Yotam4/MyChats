@@ -22,9 +22,21 @@ export async function browserApp(t) {
     executablePath:
       process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
   })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' })
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 960 },
+    serviceWorkers: 'block',
+  })
+  const page = await context.newPage()
   page.setDefaultTimeout(5500)
-  const seen = { sends: [], registered: [], errors: [], emails: [], exchanges: [], consents: [] }
+  const seen = {
+    refreshes: 0,
+    sends: [],
+    registered: [],
+    errors: [],
+    emails: [],
+    exchanges: [],
+    consents: [],
+  }
   const recovery = { code: randomUUID(), saves: 0, logouts: 0 }
   const recoveryBearer =
     'Bearer fake.' +
@@ -78,9 +90,24 @@ export async function browserApp(t) {
         return json({})
       }
       if (url === auth + 'token?grant_type=password')
-        return json({ access_token: bearer.slice(7), user: { email_confirmed_at: new Date() } })
+        return json({
+          access_token: bearer.slice(7),
+          refresh_token: 'browser-refresh-' + seen.refreshes,
+          user: { email_confirmed_at: new Date() },
+        })
+      if (url === auth + 'token?grant_type=refresh_token') {
+        // Refresh tokens rotate: only the newest one works.
+        if (JSON.parse(init.body).refresh_token !== 'browser-refresh-' + seen.refreshes)
+          return Response.json({ error_code: 'refresh_token_not_found' }, { status: 400 })
+        seen.refreshes++
+        return json({
+          access_token: bearer.slice(7),
+          refresh_token: 'browser-refresh-' + seen.refreshes,
+        })
+      }
       if (url === auth + 'user' && init.headers.authorization === bearer)
         return json({ email, email_confirmed_at: new Date(), id: user })
+      if (url === auth + 'user') return Response.json({ error_code: 'bad_jwt' }, { status: 401 })
       if (url === auth + 'logout?scope=local') return json({})
     }
     if (host === 'https://graph.facebook.com' && pathname.startsWith('/v27.0/')) {
@@ -168,7 +195,7 @@ export async function browserApp(t) {
   })
   page.on('pageerror', (e) => seen.errors.push(e.message))
   page.on('dialog', (d) => d.accept())
-  await page.route('**/*', async (route) => {
+  await context.route('**/*', async (route) => {
     const req = route.request(),
       url = new URL(req.url())
     try {

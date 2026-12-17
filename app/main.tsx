@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
-import { Logo, Icon, api, type Task, type Workspace } from './shared'
+import { Logo, Icon, api, session, type Task, type Workspace } from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections from './Connections'
 import Rules from './Rules'
@@ -71,11 +71,12 @@ function LoginForm({ run }: { run: Task }) {
         e.preventDefault()
         const fields = Object.fromEntries(new FormData(e.currentTarget))
         void run(async () => {
-          const result = await api<{ access?: string; confirm?: boolean }>(
+          const result = await api<{ access?: string; refresh?: string; confirm?: boolean }>(
             newUser ? 'signup' : 'login',
             fields,
           )
-          if (result.access) sessionStorage.setItem('session', result.access)
+          if (result.access && result.refresh)
+            session.set({ access: result.access, refresh: result.refresh })
           else if (result.confirm) {
             set(false)
             update('sent')
@@ -141,8 +142,8 @@ function LoginForm({ run }: { run: Task }) {
             name="password"
             type={show ? 'text' : 'password'}
             required
-            minLength={8}
-            placeholder={newUser ? 'At least 8 characters' : 'Enter your password'}
+            minLength={newUser ? 12 : 8}
+            placeholder={newUser ? 'At least 12 characters' : 'Enter your password'}
             autoComplete={newUser ? 'new-password' : 'current-password'}
           />
           <button
@@ -233,7 +234,7 @@ function LoginScreen({ children }: { children: React.ReactNode }) {
 }
 function App() {
   const [ws, set] = useState<Workspace>()
-  const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
+  const [busy, lock] = useState(Boolean(session.get()))
   const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
   const activePage = useRef(page)
   const requestID = useRef(0)
@@ -273,10 +274,11 @@ function App() {
   }
   async function refresh(target = activePage.current) {
     const current = ++requestID.current
-    const token = sessionStorage.getItem('session')
-    if (!token) return
+    const owner = session.get()?.refresh
+    if (!owner) return
     const value = await api<Workspace>('workspace', { summary: summary(target) })
-    if (current === requestID.current && token === sessionStorage.getItem('session')) set(value)
+    // Ignore an answer that arrives after sign-out or a different sign-in.
+    if (current === requestID.current && owner === session.get()?.refresh) set(value)
   }
   const running = useRef(false)
   const run: Task = async (task, message) => {
@@ -333,6 +335,7 @@ function App() {
     try {
       await api('logout')
     } finally {
+      session.clear()
       sessionStorage.clear()
       set(undefined)
       go('Automations')

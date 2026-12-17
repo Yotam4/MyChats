@@ -119,7 +119,8 @@ async function auth(path: string, request: RequestInit) {
 }
 async function allowed(email: string) {
   const rows = await sql`select 1 from mychats.operators where email=${email.toLowerCase()}`
-  if (!rows.length) throw new Problem('Check your login, email confirmation and workspace access.', 403)
+  // Same answer as a wrong password, so the login form never reveals who is an operator.
+  if (!rows.length) throw new Problem('Check your login, email confirmation and workspace access.', 401)
 }
 async function enroll(email: string, code: string) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code))
@@ -289,6 +290,7 @@ function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
       409,
     )
 }
+const nothingChanged = 'Nothing changed. Refresh and try again.'
 async function api(req: Request, action: string, b: Record<string, unknown>) {
   if (action === 'password-request') return requestPassword(b)
   if (action === 'password-reset') return finishPassword(b)
@@ -301,7 +303,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   }
   if (action === 'login' || action === 'signup') {
     const info = z
-      .object({ email: z.string().trim().email(), password: z.string().min(8).max(150) })
+      .object({
+        email: z.string().trim().email(),
+        password: z
+          .string()
+          .min(action === 'signup' ? 12 : 8)
+          .max(150),
+      })
       .parse(b)
     if (action === 'signup' && b.invite)
       await enroll(info.email, z.string().trim().max(100).parse(b.invite))
@@ -312,7 +320,19 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     })
     if (!data.access_token) return { confirm: true }
     if (!data.user?.email_confirmed_at) throw new Problem('Confirm your email before signing in.')
-    return { access: data.access_token }
+    return { access: data.access_token, refresh: data.refresh_token }
+  }
+  if (action === 'refresh') {
+    // Stay signed in until sign-out: trade the refresh token for a new pair, then run
+    // the same operator, session and non-recovery checks as every other request.
+    const refresh_token = z.string().min(8).max(500).parse(b.refresh)
+    const data = await auth('token?grant_type=refresh_token', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token }),
+    })
+    if (!data.access_token) throw new Problem('Sign in again.', 401)
+    await operator('Bearer ' + data.access_token)
+    return { access: data.access_token, refresh: data.refresh_token }
   }
   const user = await operator(req.headers.get('authorization'))
   if (action === 'workspace') return workspace(user.email, b.summary === true)
@@ -385,14 +405,19 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
     })
   } else if (action === 'delete') {
-    await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+    const gone =
+      await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+    if (!gone.count) throw new Problem(nothingChanged)
   } else if (action === 'pause') {
-    await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)} where id=${uuid.parse(b.id)}`
+    const changed =
+      await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)},updated=now() where id=${uuid.parse(b.id)}`
+    if (!changed.count) throw new Problem(nothingChanged)
   } else if (action === 'manual') {
     await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request))
     EdgeRuntime.waitUntil(drain())
   } else if (action === 'erase') {
-    await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+    const gone = await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+    if (!gone.count) throw new Problem(nothingChanged)
   } else if (action === 'review') {
     const outcome = z.enum(['open', 'resolved', 'dismissed']).parse(b.outcome)
     const note = z.string().trim().max(500).parse(b.note)

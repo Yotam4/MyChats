@@ -287,7 +287,7 @@ live lane overtakes queued lane 1.
 ### Task 3.3: Session refresh + login parity + small fixes
 
 `login` returns `{access, refresh}`; new `refresh {refresh}` → `auth('token?grant_type=refresh_token')` then `operator()` check,
-returns new pair. Browser: store `{refresh, until}` in `localStorage` (7 days absolute), on 401 try one refresh then retry.
+returns new pair. Browser: store `{access, refresh}` in `localStorage` (no limit: until sign-out, owner 2026-12-17), on 401 try one refresh under `navigator.locks` then retry.
 `logout` clears both. `allowed()` failure returns 401 with the generic message. Signup `min(12)`. `delete/pause/erase` check
 row counts → `Problem('Nothing changed. Refresh and try again.')`. README "Sessions are tab-scoped" sentence updated.
 Fix e2e reset test: `page.reload()` after the hash `goto`.

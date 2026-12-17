@@ -132,9 +132,11 @@ replies say "Reconnect channel" as today. Email alerts: parked.
 
 ### 5.4 Session and refresh
 
-- **Stay signed in 7 days.** `login` also returns the refresh token; the browser keeps it in `localStorage` with a 7-day
-  absolute limit and calls a new `refresh` action when the access token expires (Supabase rotates refresh tokens).
-  Logout revokes it. This deliberately replaces the README's "tab-scoped sessions" decision (owner, 2026-12-17);
+- **Stay signed in until sign-out** (owner, 2026-12-17: "forever, like most apps"). `login` also returns the refresh
+  token; the browser keeps the session in `localStorage`, shared by every tab, and calls a new `refresh` action when
+  the access token expires (Supabase rotates refresh tokens; renewals are serialized with `navigator.locks` so two tabs
+  never spend the same token). A refresh re-runs the operator check, so removing an operator ends their sign-in. Any
+  4xx from `refresh` signs out; an outage keeps the session. Logout revokes it. This deliberately replaces the README's "tab-scoped sessions" decision (owner, 2026-12-17);
   README updated in the same PR.
 - **Incremental refresh.** New column `events.changed timestamptz` maintained by trigger + index. `workspace` accepts
   `since`; the 20 s poll fetches only events/threads changed after it and merges them. Full reload on navigation stays.

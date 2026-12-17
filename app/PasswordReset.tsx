@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowRight, LockKeyhole, Mail } from 'lucide-react'
-import { api } from './shared'
+import { api, session } from './shared'
 
 const key = 'mychats.password-verifier'
 const url64 = (bytes: Uint8Array) =>
@@ -63,7 +63,7 @@ export default function PasswordReset({ code, invalid }: { code: string | null; 
             }
             localStorage.removeItem(key)
             await api('password-reset', { code, verifier, password })
-            sessionStorage.removeItem('session')
+            session.clear()
             sessionStorage.removeItem('oauth')
             set('done')
           } else {
