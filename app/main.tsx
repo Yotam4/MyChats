@@ -482,6 +482,17 @@ function App() {
             )}
           </main>
         </div>
+      ) : session.get() ? (
+        // Still signed in, the workspace just hasn't loaded (first load, or Auth is briefly down).
+        <LoginScreen>
+          <div className="stack" role="status">
+            <h1>Loading your workspace…</h1>
+            <p>If this takes long, the sign-in service may be busy. You stay signed in.</p>
+            <button className="primary" onClick={() => void run(async () => {})}>
+              Try again
+            </button>
+          </div>
+        </LoginScreen>
       ) : (
         <LoginScreen>
           <LoginForm run={run} />

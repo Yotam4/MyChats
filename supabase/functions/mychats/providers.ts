@@ -240,7 +240,8 @@ async function call(
     // 504 can arrive after Meta delivered the message, so it stays unknown (no double DMs).
     if (data.error?.is_transient === true || res.status === 502 || res.status === 503)
       throw new Transient()
-    if (res.status >= 500) throw Error('Provider answered ' + res.status)
+    // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
+    if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
     throw new Problem(
       'Provider rejected request (' + code + '). Check permissions and account settings.',
       422,
