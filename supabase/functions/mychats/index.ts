@@ -110,6 +110,11 @@ const ruleSchema = z
     reply: text,
     priority: z.number().int().min(0).max(100),
     steps: steps.nullable().default(null),
+    // Characters as the editor counts them (an emoji is one).
+    public_replies: z
+      .array(text.refine((s) => [...s].length <= 300, 'Public replies: up to 300 characters.'))
+      .max(20)
+      .default([]),
   })
   .refine((r) => r.mode === 'any' || r.keywords.length > 0, {
     message: 'Add a keyword or choose any comment',
@@ -161,7 +166,22 @@ function fieldsOf(r: RuleInput) {
   // Plain steps (no buttons, no links) are the one-message automation: store null.
   const s = r.steps
   const steps = s && (s.open || s.gate || s.final.links.length) ? s : null
-  return { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply, steps }
+  // Only a comment has something to reply under.
+  const public_replies = r.trigger === 'comment' ? r.public_replies : []
+  return {
+    name,
+    trigger,
+    channel,
+    keywords,
+    exclusions,
+    media,
+    mode,
+    endings,
+    priority,
+    reply,
+    steps,
+    public_replies,
+  }
 }
 // Buttons only work once Meta sends us the taps (the messaging_postbacks webhook).
 async function canTap(db: typeof sql, channel: Channel, steps: unknown) {
@@ -344,7 +364,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.*, (select count(*)::int from mychats.events e
-          where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
+          where e.rule_id=r.id and e.status='accepted' and e.action='private') as accepted from mychats.rules r
       ) r) as rules`
   const base = {
     email,

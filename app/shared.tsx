@@ -65,7 +65,9 @@ export const inbound = (e: Item) =>
       : 'Tapped a button'
     : e.kind === 'followup'
       ? 'Follow-up'
-      : e.kind
+      : e.kind === 'public'
+        ? 'Public reply'
+        : e.kind
 // The line under an event: its step, a follow-up that was skipped and why, or a click.
 export const stepLine = (e: Item) =>
   e.kind === 'followup' && e.status === 'skipped' && e.step

@@ -250,8 +250,8 @@ async function rows(db: DB, id: string) {
     select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
         and o.status in ('queued','sending','accepted','unknown')
-        and ((o.kind='comment' and o.media=e.media)
-          or (o.kind<>'comment' and o.created>e.occurred))) as mychats
+        and ((o.kind in ('comment','public') and o.media=e.media)
+          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats
     from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${id} and e.status='held'
     order by e.occurred desc, e.id`) as unknown as Row[]

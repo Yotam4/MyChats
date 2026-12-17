@@ -41,7 +41,11 @@ export class AccessRevoked extends Problem {
 }
 // Meta asked us to slow down. The request was refused, so it is safe to send again later.
 export class Throttled extends Problem {
-  constructor(public wait?: number) {
+  // `counts`: this pause uses up one of the reply's tries.
+  constructor(
+    public wait?: number,
+    public counts = false,
+  ) {
     super('Provider rate limit reached. Sending resumes automatically.', 429)
   }
 }

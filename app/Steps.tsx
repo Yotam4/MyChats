@@ -147,7 +147,7 @@ function Count({ value, max, id }: { value: string; max: number; id: string }) {
     </small>
   )
 }
-function Switch({
+export function Switch({
   on,
   label,
   disabled,
@@ -689,6 +689,7 @@ export function StepsPreview({
   sample,
   hit,
   comment,
+  publicReply,
 }: {
   flow: Flow
   channel: Channel
@@ -696,6 +697,8 @@ export function StepsPreview({
   sample: string
   hit: boolean
   comment: boolean
+  // The first public reply version, shown under the comment.
+  publicReply?: string
 }) {
   const { gate, open } = stepsFor(flow, channel)
   const can = followUpsFor(flow, channel)
@@ -722,6 +725,8 @@ export function StepsPreview({
   if (!hit)
     lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
   else {
+    if (comment && publicReply)
+      lines.push({ kind: 'meta', text: 'Public reply under the comment' }, { kind: 'bot', text: publicReply })
     if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
     lines.push(...played.lines)
   }

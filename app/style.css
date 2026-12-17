@@ -1418,6 +1418,19 @@ button.skip:disabled {
   min-height: 44px;
   color: var(--sub);
 }
+.versionRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  gap: 8px;
+  align-items: center;
+}
+.versionRow textarea {
+  min-height: 44px;
+}
+.versionRow button {
+  min-height: 44px;
+  color: var(--sub);
+}
 .issue {
   display: flex;
   gap: 10px;

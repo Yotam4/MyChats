@@ -519,6 +519,19 @@ test('Private workspace in Chromium', async (t) => {
       }
       await page.setViewportSize({ width: 1280, height: 900 })
     }
+    // Reply publicly too: two defaults, more versions on demand, each one removable.
+    await page.getByRole('switch', { name: 'Reply publicly too' }).click()
+    await click('+ Add a version')
+    await page.getByRole('textbox', { name: 'Public reply 3' }).fill('Sent it to your DMs')
+    // Every version blank: nothing to post, so it can't be saved until one is written or it's off.
+    for (const n of [1, 2, 3]) await page.getByRole('textbox', { name: 'Public reply ' + n }).fill(' ')
+    assert.ok(await btn('Save rule').isDisabled(), 'no public reply written')
+    await page.getByRole('textbox', { name: 'Public reply 2' }).fill('בדקו את ההודעות 🙂')
+    await page.getByRole('textbox', { name: 'Public reply 3' }).fill('Sent it to your DMs')
+    await page.getByRole('button', { name: 'Remove public reply 1' }).click()
+    await click('Start over')
+    await card('Send me the guide').waitFor()
+    await visible('Public reply under the comment')
     await click('Save rule')
     const toggle = page.getByRole('switch', { name: 'Enable Spring guide' })
     await toggle.click()
@@ -538,6 +551,7 @@ test('Private workspace in Chromium', async (t) => {
         nudge: { text: 'The guide is waiting 👇', after: 60 },
       },
     })
+    assert.deepEqual(rule.public_replies, ['בדקו את ההודעות 🙂', 'Sent it to your DMs'])
     // Live: the comment gets the opening; taps go through the follow check.
     await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
     await event('instagram', {
@@ -605,6 +619,9 @@ test('Private workspace in Chromium', async (t) => {
     await page.locator('.contacts button').filter({ hasText: 'noa.hikes' }).first().click()
     await visible('Opening message · accepted')
     await visible('Tapped “Send me the guide”')
+    // The public reply went under the comment, from the saved versions, and only once.
+    assert.equal(seen.publicReplies.length, 2)
+    assert.ok(rule.public_replies.includes(seen.publicReplies.at(-1)))
   })
   await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))

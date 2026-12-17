@@ -12,7 +12,7 @@ const OPEN = ['scanning', 'checking', 'ready', 'sending', 'paused']
 const n = (x: number) => x.toLocaleString('en-US')
 // Catch-up's share of Meta's hourly limits (see store.ts).
 const PRIVATE_PER_HOUR = 700
-const PUBLIC_PER_HOUR = 60
+const PUBLIC_PER_HOUR = 750
 function ago(s: string) {
   const minutes = Math.round((Date.now() - Date.parse(s)) / 60000)
   if (minutes < 2) return 'just now'
@@ -601,8 +601,8 @@ function Sending({
       {failed > 0 && <small>Failed or unsure replies are in Needs review below.</small>}
       <small>
         New comments are always answered first. Catch-up uses at most {PRIVATE_PER_HOUR} of Meta’s 750
-        private replies an hour, and {PUBLIC_PER_HOUR} public replies an hour so the thread doesn’t look
-        like spam.
+        private replies an hour, and up to {PUBLIC_PER_HOUR} public replies an hour. If Meta slows the
+        account down, sending pauses and picks up again on its own.
       </small>
       {(batch.status === 'sending' || batch.status === 'paused') && (
         <div className="line wrap">
