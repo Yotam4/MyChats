@@ -23,9 +23,9 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
-import { Logo, Icon, api, type Task, type Workspace } from './shared'
+import { Logo, Icon, api, merge, names, session, type Link, type Task, type Workspace } from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
-import Connections from './Connections'
+import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
@@ -71,11 +71,12 @@ function LoginForm({ run }: { run: Task }) {
         e.preventDefault()
         const fields = Object.fromEntries(new FormData(e.currentTarget))
         void run(async () => {
-          const result = await api<{ access?: string; confirm?: boolean }>(
+          const result = await api<{ access?: string; refresh?: string; confirm?: boolean }>(
             newUser ? 'signup' : 'login',
             fields,
           )
-          if (result.access) sessionStorage.setItem('session', result.access)
+          if (result.access && result.refresh)
+            session.set({ access: result.access, refresh: result.refresh, id: crypto.randomUUID() })
           else if (result.confirm) {
             set(false)
             update('sent')
@@ -141,8 +142,8 @@ function LoginForm({ run }: { run: Task }) {
             name="password"
             type={show ? 'text' : 'password'}
             required
-            minLength={8}
-            placeholder={newUser ? 'At least 8 characters' : 'Enter your password'}
+            minLength={newUser ? 12 : 8}
+            placeholder={newUser ? 'At least 12 characters' : 'Enter your password'}
             autoComplete={newUser ? 'new-password' : 'current-password'}
           />
           <button
@@ -231,9 +232,38 @@ function LoginScreen({ children }: { children: React.ReactNode }) {
     </main>
   )
 }
+const day = 86400000
+// Meta business-login tokens cannot renew themselves: warn two weeks ahead. Other
+// channels renew automatically, so they only show here once a token has run out.
+function Expiry({ connections, run }: { connections: Link[]; run: Task }) {
+  const now = Date.now()
+  const due = connections.filter((c) => {
+    if (!c.connected || !c.expires) return false
+    const left = Date.parse(c.expires) - now
+    return left <= 0 || (c.instagram_login === 'unified' && left < 14 * day)
+  })
+  return due.map((c) => {
+    const left = Date.parse(c.expires!) - now
+    const days = Math.floor(left / day)
+    const gone = left <= 0
+    const when = days < 1 ? 'in less than a day' : 'in ' + days + (days === 1 ? ' day' : ' days')
+    return (
+      <div key={c.channel} className={'expiry' + (gone ? ' gone' : '')} role={gone ? 'alert' : 'status'}>
+        <span>
+          {gone
+            ? names[c.channel] + ' is disconnected. Replies are skipped until you reconnect.'
+            : names[c.channel] + ' disconnects ' + when + '. Reconnect to keep replies going.'}
+        </span>
+        <button onClick={() => connect(c, run)} aria-label={'Reconnect ' + names[c.channel]}>
+          Reconnect
+        </button>
+      </div>
+    )
+  })
+}
 function App() {
   const [ws, set] = useState<Workspace>()
-  const [busy, lock] = useState(Boolean(sessionStorage.getItem('session')))
+  const [busy, lock] = useState(Boolean(session.get()))
   const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
   const activePage = useRef(page)
   const requestID = useRef(0)
@@ -271,12 +301,32 @@ function App() {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => notify(''), 7000)
   }
-  async function refresh(target = activePage.current) {
+  // Activity pages hold message history; after the first full load the poll asks only
+  // for what changed since the last answer.
+  const history = useRef<string | undefined>(undefined)
+  // A delta only adds or updates rows. Reload everything every 15 polls (5 minutes) and
+  // whenever a channel connects, disconnects or changes account, so erased contacts and
+  // disconnected accounts leave the screen.
+  const polls = useRef(0)
+  const accounts = useRef('')
+  async function refresh(target = activePage.current, poll = false) {
     const current = ++requestID.current
-    const token = sessionStorage.getItem('session')
-    if (!token) return
-    const value = await api<Workspace>('workspace', { summary: summary(target) })
-    if (current === requestID.current && token === sessionStorage.getItem('session')) set(value)
+    const owner = session.get()?.id
+    if (!owner) return
+    const since = poll && !summary(target) && ++polls.current % 15 !== 0 ? history.current : undefined
+    let value = await api<Workspace>('workspace', since ? { since } : { summary: summary(target) })
+    if (value.full) value = await api<Workspace>('workspace', { summary: false })
+    // Ignore an answer that arrives after sign-out, a different sign-in or a newer request.
+    if (current !== requestID.current || owner !== session.get()?.id) return
+    const linked = value.connections.map((c) => c.channel + ':' + (c.connected ? c.account : '')).join()
+    if (since && linked !== accounts.current) {
+      accounts.current = linked
+      history.current = undefined
+      return refresh(target)
+    }
+    accounts.current = linked
+    history.current = summary(target) ? undefined : value.cursor
+    set((prev) => (since && !value.full && prev ? merge(prev, value) : value))
   }
   const running = useRef(false)
   const run: Task = async (task, message) => {
@@ -322,7 +372,8 @@ function App() {
       }
     })
     const id = setInterval(() => {
-      if (!document.hidden && !running.current) void refresh().catch((e) => say(e.message))
+      if (!document.hidden && !running.current)
+        void refresh(activePage.current, true).catch((e) => say(e.message))
     }, 20000)
     return () => {
       window.removeEventListener('expired', reset)
@@ -333,6 +384,7 @@ function App() {
     try {
       await api('logout')
     } finally {
+      session.clear()
       sessionStorage.clear()
       set(undefined)
       go('Automations')
@@ -378,6 +430,7 @@ function App() {
             </button>
           </nav>
           <main className="content">
+            <Expiry connections={ws.connections} run={run} />
             <div className="line spread heading">
               <div>
                 <h1>{page}</h1>
@@ -394,6 +447,7 @@ function App() {
             {page === 'Channels' ? (
               <Connections
                 connections={ws.connections}
+                settings={ws.settings}
                 run={run}
                 selected={channel}
                 select={select}
@@ -428,6 +482,17 @@ function App() {
             )}
           </main>
         </div>
+      ) : session.get() ? (
+        // Still signed in, the workspace just hasn't loaded (first load, or Auth is briefly down).
+        <LoginScreen>
+          <div className="stack" role="status">
+            <h1>Loading your workspace…</h1>
+            <p>If this takes long, the sign-in service may be busy. You stay signed in.</p>
+            <button className="primary" onClick={() => void run(async () => {})}>
+              Try again
+            </button>
+          </div>
+        </LoginScreen>
       ) : (
         <LoginScreen>
           <LoginForm run={run} />

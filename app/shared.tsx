@@ -35,6 +35,7 @@ export type Item = {
   status: string
   reason: string | null
   occurred: string
+  created: string
   rule_id: string
   media: string
   outcome: string
@@ -42,10 +43,32 @@ export type Item = {
 }
 export type Workspace = {
   email: string
-  rules: (Rule & { accepted: number })[]
+  rules: (Rule & { accepted: number; draft?: Rule | null })[]
   connections: Link[]
   threads: Thread[]
   events: Item[]
+  settings: { reply_window_hours: number }
+  // Where the next poll picks up; `full` asks for a complete reload.
+  cursor?: string
+  full?: boolean
+}
+const newest = (a: string, b: string) => Date.parse(b) - Date.parse(a)
+function byId<T extends { id: string }>(old: T[], fresh: T[]) {
+  const all = new Map(old.map((x) => [x.id, x]))
+  for (const x of fresh) all.set(x.id, x)
+  return [...all.values()]
+}
+// Fold a poll's changes into what is on screen, keeping the same order and cap as a full load.
+export function merge(prev: Workspace, next: Workspace): Workspace {
+  return {
+    ...next,
+    events: byId(prev.events, next.events)
+      .sort((a, b) => newest(a.created, b.created) || b.id.localeCompare(a.id))
+      .slice(0, 500),
+    threads: byId(prev.threads, next.threads).sort(
+      (a, b) => newest(a.updated, b.updated) || b.id.localeCompare(a.id),
+    ),
+  }
 }
 export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
 export const date = (s: string) =>
@@ -63,24 +86,73 @@ export function usable(c?: Link) {
     (!c.expires || Date.parse(c.expires) > Date.now())
   )
 }
-export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
-  const token =
-    action === 'password-request' || action === 'password-reset'
-      ? null
-      : sessionStorage.getItem('session')
-  const r = await fetch(endpoint + '/' + action, {
+// One sign-in shared by every tab. It lasts until sign-out: an expired access token is
+// swapped for a new one with the refresh token, like Supabase's own client does.
+// `id` names one sign-in and survives renewals; the tokens rotate.
+type Session = { access: string; refresh: string; id: string }
+const KEY = 'mychats.session'
+export const session = {
+  get(): Session | null {
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || 'null')
+      return s?.access && s?.refresh && s?.id ? s : null
+    } catch {
+      return null
+    }
+  },
+  set(s: Session) {
+    localStorage.setItem(KEY, JSON.stringify({ access: s.access, refresh: s.refresh, id: s.id }))
+  },
+  clear() {
+    localStorage.removeItem(KEY)
+  },
+}
+async function post(action: string, body: string, token: string | null) {
+  return fetch(endpoint + '/' + action, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
     },
-    body: JSON.stringify(body),
+    body,
     signal: AbortSignal.timeout(action === 'callback' ? 40000 : 25000),
   })
+}
+// Renew once for every request and tab that saw the same expired token. Refresh tokens
+// rotate, so two tabs renewing the same one at once would sign each other out.
+async function renew(expired: string): Promise<string | null> {
+  const work = async () => {
+    const current = session.get()
+    if (!current) return null
+    if (current.access !== expired) return current.access
+    const r = await post('refresh', JSON.stringify({ refresh: current.refresh }), null)
+    // A refusal ends the sign-in; an outage or rate limit keeps it for the next try.
+    if (r.status === 400 || r.status === 401 || r.status === 403) {
+      session.clear()
+      return null
+    }
+    if (!r.ok) throw Error('Unable to reach MyChats.')
+    const next = (await r.json()) as Session
+    session.set({ ...next, id: current.id })
+    return next.access
+  }
+  return navigator.locks ? navigator.locks.request('mychats-session', work) : work()
+}
+export async function api<T = unknown>(action: string, body: unknown = {}): Promise<T> {
+  const anonymous = action === 'password-request' || action === 'password-reset'
+  const payload = JSON.stringify(body)
+  let token = anonymous ? null : (session.get()?.access ?? null)
+  const signedIn = !!token
+  let r = await post(action, payload, token)
+  if (r.status === 401 && token) {
+    // The request was refused before doing anything, so sending it again is safe.
+    token = await renew(token)
+    if (token) r = await post(action, payload, token)
+  }
   const data = await r.json()
   if (!r.ok) {
-    if ((r.status === 401 || r.status === 403) && token) {
-      sessionStorage.removeItem('session')
+    if ((r.status === 401 || r.status === 403) && signedIn) {
+      session.clear()
       window.dispatchEvent(new Event('expired'))
     }
     throw Error(data.error || 'Unable to reach MyChats.')

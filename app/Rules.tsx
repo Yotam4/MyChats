@@ -12,11 +12,12 @@ import {
 } from 'lucide-react'
 import {
   channels,
-  matches,
+  explain,
   command,
   normalize,
   type Channel,
   type Rule,
+  type Verdict,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 const fresh: Rule = {
@@ -35,14 +36,30 @@ const split = (s: string) =>
     .split(/[,،\n]/)
     .map((x) => x.trim())
     .filter(Boolean)
+function describe(v: Verdict) {
+  if (v.excludedBy) return 'Blocked by exclusion “' + v.excludedBy + '”'
+  if (!v.matched) return 'No match'
+  if (v.via === 'any') return 'Matches: this automation replies to everything'
+  const how =
+    v.via === 'prefix'
+      ? ' (with a Hebrew prefix)'
+      : v.via === 'ending'
+        ? ' (word ending)'
+        : v.via === 'exact'
+          ? ' (exact)'
+          : ''
+  return 'Matched “' + v.keyword + '” in “' + v.token + '”' + how
+}
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
 function Editor({
   initial,
+  hasDraft,
   ws,
   close,
   run,
 }: {
   initial: Rule
+  hasDraft: boolean
   ws: Workspace
   close: () => void
   run: Task
@@ -76,20 +93,75 @@ function Editor({
   function patch(d: Partial<Rule>) {
     set({ ...r, ...d })
   }
-  const rule = { ...r, keywords: split(keys), exclusions: split(exclude) }
+  const rule = { ...r, keywords: r.mode === 'any' ? [] : split(keys), exclusions: split(exclude) }
+  const any = r.mode === 'any'
+  const characters = [...r.reply].length
   const bytes = new TextEncoder().encode(r.reply).length
   const sample = test || rule.keywords[0] || ''
-  const hit = matches(rule, sample) && (comment || !command(sample))
-  function save() {
+  const verdict = explain(rule, sample)
+  const hit = verdict.matched && (comment || !command(sample))
+  const editable = (x: Rule) =>
+    JSON.stringify([
+      x.name,
+      x.channel,
+      x.trigger,
+      x.media,
+      x.mode,
+      !!x.endings,
+      x.keywords,
+      x.exclusions,
+      x.reply,
+      x.priority,
+    ])
+  const dirty = editable(rule) !== editable(initial)
+  const live = !!r.enabled
+  function leave() {
+    if (!dirty || confirm('Discard unsaved changes?')) close()
+  }
+  type Next = 'stay' | 'publish' | 'live'
+  function save(next: Next = 'stay') {
+    if (
+      next === 'live' &&
+      !confirm(
+        'Go live with ' +
+          (r.name || 'this automation') +
+          '? Matching events will send real private replies on ' +
+          names[r.channel] +
+          '.',
+      )
+    )
+      return
+    void run(
+      async () => {
+        if (!any && !rule.keywords.length)
+          throw Error('Enter at least one keyword, or choose any comment.')
+        if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
+          throw Error('Enter valid keywords. Separate phrases with commas.')
+        const saved = await api<{ id: string; revision: string }>('save', { rule })
+        // If the next step fails, a retry must update this saved rule, not insert another.
+        patch(saved)
+        if (next === 'publish') await api('publish', saved)
+        if (next === 'live') await api('toggle', { ...saved, enabled: true })
+        close()
+      },
+      next === 'publish'
+        ? 'Changes published. The automation stayed live.'
+        : next === 'live'
+          ? 'Automation is live.'
+          : live
+            ? 'Draft saved. The live version keeps running until you publish.'
+            : 'Automation saved. Go live when you’re ready.',
+    )
+  }
+  function discard() {
+    if (!confirm('Discard the draft? The live version stays as it is.')) return
     void run(async () => {
-      if (!rule.keywords.length || ![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
-        throw Error('Enter at least one valid keyword. Separate phrases with commas.')
-      await api('save', { rule })
+      await api('discard', { id: r.id, revision: r.revision })
       close()
-    }, 'Rule saved. Enable it when you’re ready.')
+    }, 'Draft discarded.')
   }
   return (
-    <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={close} wide>
+    <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={leave} wide>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -116,6 +188,8 @@ function Editor({
                   Channel
                   <select
                     aria-label="Channel"
+                    disabled={live}
+                    title={live ? 'Turn the automation off to change its channel' : undefined}
                     value={r.channel}
                     onChange={(e) =>
                       patch({
@@ -200,33 +274,59 @@ function Editor({
               )}
             </section>
             <section className="step">
-              <h3>{comment ? 'If the comment contains' : 'If the message contains'}</h3>
+              <h3>{comment ? 'Which comments' : 'Which messages'}</h3>
               <label>
-                Keywords
-                <input
-                  required
-                  dir="auto"
-                  value={keys}
-                  onChange={(e) => setKeys(e.target.value)}
-                  placeholder="Separate words or phrases with commas"
-                />
+                Reply to
+                <select
+                  aria-describedby={r.mode === 'any' ? 'any-hint' : undefined}
+                  value={r.mode}
+                  onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
+                >
+                  <option value="phrase">
+                    {comment ? 'Comments with keywords' : 'Messages with keywords'}
+                  </option>
+                  <option value="any">{comment ? 'Any comment' : 'Any message'}</option>
+                  <option value="exact">{comment ? 'Exact comment' : 'Exact message'}</option>
+                </select>
+                {any && (
+                  <small id="any-hint">
+                    Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
+                  </small>
+                )}
               </label>
-              <details open={!!r.exclusions.length || r.mode !== 'phrase' || r.priority !== 50}>
+              {!any && (
+                <label>
+                  Keywords
+                  <input
+                    aria-label="Keywords"
+                    aria-describedby="keyword-hint"
+                    required
+                    dir="auto"
+                    value={keys}
+                    onChange={(e) => setKeys(e.target.value)}
+                    placeholder="Separate words or phrases with commas"
+                  />
+                  <small id="keyword-hint">
+                    Hebrew prefixes count: מדריך also matches המדריך and למדריך.
+                  </small>
+                </label>
+              )}
+              {r.mode === 'phrase' && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={!!r.endings}
+                    onChange={(e) => patch({ endings: e.target.checked })}
+                  />
+                  Also match word endings (מעיין → מעיינות, link → links)
+                </label>
+              )}
+              <details open={!!r.exclusions.length || r.priority !== 50}>
                 <summary>
                   <SlidersHorizontal size={15} />
                   Matching options
                 </summary>
                 <div className="pair">
-                  <label>
-                    Match
-                    <select
-                      value={r.mode}
-                      onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
-                    >
-                      <option value="phrase">Whole word or phrase</option>
-                      <option value="exact">Exact text</option>
-                    </select>
-                  </label>
                   <label>
                     Priority · highest wins
                     <input
@@ -263,7 +363,11 @@ function Editor({
                   value={r.reply}
                   onChange={(e) => patch({ reply: e.target.value })}
                 />
-                <small className={bytes > 1000 ? 'error' : ''}>{bytes} / 1,000 UTF-8 bytes</small>
+                <small className={bytes > 1000 ? 'error' : ''}>
+                  {bytes > 1000
+                    ? 'Too long for Instagram. Shorten the message.'
+                    : characters + (characters === 1 ? ' character' : ' characters')}
+                </small>
               </label>
             </section>
           </div>
@@ -315,11 +419,9 @@ function Editor({
                 />
                 <small aria-live="polite">
                   {sample
-                    ? hit
-                      ? 'Matches this rule'
-                      : !comment && command(sample)
-                        ? 'Inbox command takes priority'
-                        : 'No match'
+                    ? !comment && command(sample)
+                      ? 'Inbox command takes priority'
+                      : describe(verdict)
                     : 'Nothing is sent during a test.'}
                 </small>
               </label>
@@ -347,15 +449,29 @@ function Editor({
               <Trash2 size={16} /> Delete
             </button>
           )}
+          {hasDraft && (
+            <button type="button" onClick={discard}>
+              Discard draft
+            </button>
+          )}
           <span>
             {!ready
-              ? 'Connect ' + names[r.channel] + ' before enabling.'
-              : r.enabled
-                ? 'Saving pauses this rule.'
-                : 'Saved rules start off.'}
+              ? 'Connect ' + names[r.channel] + ' before going live.'
+              : live
+                ? 'Live. Edits wait as a draft until you publish.'
+                : 'Off. Nothing is sent until it goes live.'}
           </span>
-          <button className="primary" disabled={bytes > 1000}>
-            Save rule
+          <button disabled={bytes > 1000}>{live ? 'Save draft' : 'Save rule'}</button>
+          <button
+            type="button"
+            className="primary"
+            disabled={bytes > 1000 || !ready || (live && !dirty && !hasDraft)}
+            onClick={(e) => {
+              if (!e.currentTarget.form?.reportValidity()) return
+              save(live ? 'publish' : 'live')
+            }}
+          >
+            {live ? 'Publish changes' : 'Go live'}
           </button>
         </footer>
       </form>
@@ -475,8 +591,18 @@ export default function Rules({
           list.map((r) => (
             <div key={r.id} className="ruleRow">
               <Icon channel={r.channel} />
-              <button className="textButton" onClick={() => set(r)}>
-                <b dir="auto">{r.name}</b>
+              <button className="textButton" onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}>
+                <b dir="auto" className="ruleName">
+                  {r.name}
+                </b>
+                <span className="ruleState">
+                  <span className={'chip' + (r.enabled ? ' on' : '')}>{r.enabled ? 'Live' : 'Off'}</span>
+                  {r.draft && (
+                    <span className="chip draft" title="Unpublished changes">
+                      Draft
+                    </span>
+                  )}
+                </span>
                 <small>
                   {r.trigger === 'dm'
                     ? 'Direct message'
@@ -487,6 +613,7 @@ export default function Rules({
                 </small>
               </button>
               <div className="tags">
+                {r.mode === 'any' && <span>Any {r.trigger === 'dm' ? 'message' : 'comment'}</span>}
                 {r.keywords.slice(0, 3).map((k, i) => (
                   <span key={i} dir="auto">
                     {k}
@@ -494,10 +621,11 @@ export default function Rules({
                 ))}
               </div>
               <small>{r.accepted} accepted</small>
-              <span className={'ruleState' + (r.enabled ? ' on' : '')}>
-                {r.enabled ? 'Live' : 'Off'}
-              </span>
-              <button className="icon" aria-label="Edit" onClick={() => set(r)}>
+              <button
+                className="icon"
+                aria-label="Edit"
+                onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}
+              >
                 <Pencil size={16} />
               </button>
               <button
@@ -535,7 +663,15 @@ export default function Rules({
           ))
         )}
       </section>
-      {edit && <Editor initial={edit} run={run} close={() => set(null)} ws={ws} />}
+      {edit && (
+        <Editor
+          initial={edit}
+          hasDraft={!!ws.rules.find((x) => x.id === edit.id)?.draft}
+          run={run}
+          close={() => set(null)}
+          ws={ws}
+        />
+      )}
     </div>
   )
 }

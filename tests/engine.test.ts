@@ -5,6 +5,7 @@ import {
   choose,
   command,
   day,
+  explain,
   matches,
   parseEvents,
   parseJson,
@@ -71,6 +72,11 @@ test('Most specific media wins, followed by priority then ID', () => {
   )
   assert.equal(choose([rule, { ...rule, priority: 20, id: 'c' }], event).id, 'c')
   assert.equal(choose([{ ...rule, id: 'z' }, rule], event).id, 'a')
+  // An any-comment automation is the fallback on the same media, whatever its priority.
+  const any = { ...rule, id: 'y', mode: 'any' as const, keywords: [], priority: 100 }
+  assert.equal(choose([any, rule], event).id, 'a')
+  assert.equal(choose([any], { ...event, body: 'nice' }).id, 'y')
+  assert.equal(choose([rule, { ...any, media: '66' }], event).id, 'y')
 })
 test('Reject echoes, read receipts, wrong recipients and own messages', () => {
   const msg = {
@@ -499,4 +505,99 @@ test('Meta 100 permission diagnostics expose only static mentions and the parall
       access_mentions,
     })
   }
+})
+
+test('Hebrew prefixes, endings switch, emoji keywords and explanations', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  assert.ok(matches(r(['מדריך']), 'המדריך בבקשה'))
+  assert.ok(matches(r(['מדריך']), 'אשמח למדריך!'))
+  assert.ok(matches(r(['מדריך']), 'ושהמדריך'))
+  assert.ok(!matches(r(['מדריך']), 'תמדריך'))
+  assert.ok(!matches(r(['מעיין']), 'מעיינות'))
+  assert.ok(matches(r(['מעיין'], { endings: true }), 'למעיינות'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'מדריכים'))
+  assert.ok(!matches(r(['מדריך']), 'מדריכים'))
+  assert.ok(matches(r(['link'], { endings: true }), 'links please'))
+  assert.ok(!matches(r(['ab'], { endings: true }), 'abc'))
+  assert.ok(matches(r(['🔥']), '🔥🔥'))
+  assert.ok(matches(r(['🔥']), 'wow🔥'))
+  assert.ok(matches(r(['👍']), '👍🏽'))
+  assert.ok(matches(r(['trail map']), 'the trail map'))
+  assert.ok(matches(r(['מפת שבילים']), 'אשמח למפת שבילים'))
+  assert.ok(!matches(r(['מדריך'], { exclusions: ['מחיר'] }), 'מה המחיר של המדריך'))
+  assert.ok(!matches(r(['מדריך'], { mode: 'exact' }), 'המדריך'))
+  assert.ok(matches(r([], { mode: 'any' }), 'anything'))
+  assert.ok(!matches(r([], { mode: 'any', exclusions: ['spam'] }), 'spam'))
+  assert.ok(!matches(r([], { mode: 'any' }), '   '))
+  assert.deepEqual(explain(r(['מדריך']), 'למדריך'), {
+    matched: true,
+    keyword: 'מדריך',
+    token: 'למדריך',
+    via: 'prefix',
+  })
+  assert.equal(explain(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר למדריך').excludedBy, 'מחיר')
+})
+
+test('Review round 1: emoji never break words, commands or saved rules', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  // Opt-out and takeover words still work with an emoji beside them.
+  assert.equal(command('STOP 🛑'), 'stop')
+  assert.equal(command('עצור 🙏'), 'stop')
+  assert.equal(command('human ❤️'), 'human')
+  // Word keywords ignore emoji in the comment, as before.
+  assert.ok(matches(r(['link'], { mode: 'exact' }), 'LINK 🔥🔥'))
+  assert.ok(matches(r(['send link']), 'send 🔥 link'))
+  assert.ok(matches(r(['link🔥']), 'link'))
+  // Short Hebrew keywords take no prefixes; prefixes follow Hebrew order.
+  assert.ok(!matches(r(['רק']), 'מרק חם'))
+  assert.ok(!matches(r(['כן']), 'לכן'))
+  assert.ok(!matches(r(['מה']), 'במה'))
+  assert.ok(!matches(r(['ספר']), 'המספר'))
+  assert.ok(matches(r(['ספר']), 'והספר'))
+  // Exclusions take prefixes but never endings.
+  assert.ok(matches(r(['מדריך'], { exclusions: ['מחיר'], endings: true }), 'מדריך מחירון'))
+  assert.ok(!matches(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר של המדריך'))
+  // Flags and keycaps are keywords of their own.
+  assert.ok(matches(r(['🇮🇱']), 'עם ישראל 🇮🇱🇮🇱'))
+  assert.ok(!matches(r(['🇮🇱']), 'ישראל'))
+  assert.ok(matches(r(['1️⃣']), 'option 1️⃣'))
+  assert.ok(!matches(r(['1️⃣']), 'option 1'))
+  // Endings: at most four more letters, never for numbers.
+  assert.ok(!matches(r(['info'], { endings: true }), 'information'))
+  assert.ok(!matches(r(['123'], { endings: true }), '1234'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'למדריכים'))
+})
+
+test('Review round 2: bare מ needs a long keyword, long comments stay fast', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  assert.ok(!matches(r(['קום']), 'איזה מקום'))
+  assert.ok(matches(r(['מדריך'], { exclusions: ['ספר'] }), 'למדריך מספר 2'))
+  assert.ok(matches(r(['מדריך']), 'ממדריך'))
+  assert.ok(matches(r(['קום']), 'מהקום'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'וכשהמדריכים'))
+  const long = '🔥 '.repeat(5000)
+  const rules = Array.from({ length: 30 }, (_, i) =>
+    r(
+      Array.from({ length: 100 }, (_, j) => 'מילה' + i + '_' + j),
+      { id: String(i), endings: true },
+    ),
+  )
+  const started = performance.now()
+  choose(rules, { ...event, body: long + ' שלום '.repeat(1000) })
+  assert.ok(performance.now() - started < 1500, 'choose took ' + (performance.now() - started))
 })

@@ -1,6 +1,15 @@
 import postgres from 'postgres'
 import { choose, command, day, windowOpen, type Channel, type Inbound, type Rule } from './engine.ts'
-import { AccessRevoked, Problem, send, renew, type Tokens, type Config } from './providers.ts'
+import {
+  AccessRevoked,
+  Problem,
+  Throttled,
+  Transient,
+  send,
+  renew,
+  type Tokens,
+  type Config,
+} from './providers.ts'
 
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
@@ -44,8 +53,15 @@ export async function renewToken(channel: Channel) {
     await tx`update mychats.channels set token_secret=${ref},expires=${grant.expires},issue=null where channel=${channel}`
   })
 }
+// How late an automated reply may still go out (operator setting, 1 h – 7 d).
+export async function replyWindow(db: DB): Promise<number> {
+  const [row] =
+    await db`select extract(epoch from reply_window)::float8 * 1000 as ms from mychats.settings`
+  return row ? +row.ms : 24 * 3600000
+}
 export async function ingest(events: Inbound[]) {
   await sql.begin(async (tx) => {
+    const lateAfter = await replyWindow(tx)
     for (const ev of events) {
       const [link] =
         await tx`select account from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
@@ -75,7 +91,7 @@ export async function ingest(events: Inbound[]) {
             ? 'Preferences updated'
             : late
               ? 'Older message'
-              : Date.now() - ev.time > 3600000
+              : Date.now() - ev.time > lateAfter
                 ? 'Delayed event'
                 : !ev.body
                   ? 'Non-text message'
@@ -102,10 +118,31 @@ export async function manual(threadId: string, reply: string, requestId: string)
     await tx`insert into mychats.events(thread,external,kind,body,occurred,reply,status) values(${thread.id},${requestId},'manual','',now(),${reply},'queued') on conflict do nothing`
   })
 }
-async function claim() {
+export const LIVE_BUDGET = 740
+export const CATCH_UP_BUDGET = 700
+const BACKOFF = [1, 5, 15].map((m) => m * 60000)
+const MAX_ATTEMPTS = 3
+async function claim(lateAfter: number) {
   return await sql.begin(async (tx) => {
-    const [event] =
-      await tx`select * from mychats.events where status='queued' order by created,id for update skip locked limit 1`
+    // Live replies (lane 0) always go before catch-up (lane 1). A channel near Meta's
+    // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
+    const [event] = await tx`
+      with used as (
+        select t.channel, count(*)::int as n from mychats.events s
+        join mychats.threads t on t.id=s.thread
+        where s.claimed > now() - interval '1 hour' and s.status in ('accepted','sending','unknown')
+        group by t.channel
+      )
+      select e.* from mychats.events e
+      join mychats.threads t on t.id=e.thread
+      join mychats.channels c on c.channel=t.channel
+      left join used u on u.channel=t.channel
+      where e.status='queued'
+        and (e.next_attempt is null or e.next_attempt <= now())
+        and (c.throttled_until is null or c.throttled_until <= now())
+        and coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end
+      order by e.lane, e.created, e.id
+      for update of e skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
     const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
@@ -121,14 +158,14 @@ async function claim() {
       reason = 'Reconnect channel'
     else if (thread.stopped || (automatic && thread.paused)) reason = 'Contact paused'
     else if (
-      Date.now() - event.occurred > 3600000 ||
+      Date.now() - +event.occurred > lateAfter ||
       (!comment && !windowOpen(thread.channel, +thread.last_dm))
     )
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select id from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled for share`
-      if (!live) reason = 'Rule paused or edited'
+        await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
+      if (!live) reason = 'Automation turned off'
     }
     if (!reason && thread.channel === 'tiktok') {
       const [quota] =
@@ -145,8 +182,9 @@ async function claim() {
   })
 }
 export async function drain() {
+  const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
-    const task = await claim()
+    const task = await claim(lateAfter)
     if (task === null) return
     if (!task) continue
     const { event, thread, token } = task
@@ -159,11 +197,35 @@ export async function drain() {
         event.kind === 'comment' ? event.external : null,
         event.reply,
       )
-      await sql`update mychats.events set status='accepted',provider_id=${receipt},finished=now() where id=${event.id}`
+      await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
+      await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)
+      if (e instanceof Throttled) {
+        // Meta refused the call: pause the whole channel, then send this reply again.
+        await sql.begin(async (tx) => {
+          const [link] = await tx`update mychats.channels set throttle_hits=least(throttle_hits+1, 100)
+            where channel=${thread.channel} returning throttle_hits`
+          const wait = e.wait ?? BACKOFF[Math.min(link.throttle_hits, BACKOFF.length) - 1]
+          const until = new Date(Date.now() + wait)
+          await tx`update mychats.channels set throttled_until=${until} where channel=${thread.channel}`
+          await tx`update mychats.events set status='queued',next_attempt=${until},reason=${e.message} where id=${event.id}`
+        })
+        continue
+      }
+      if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
+        const until = new Date(Date.now() + BACKOFF[event.attempts])
+        await sql`update mychats.events set status='queued',attempts=attempts+1,next_attempt=${until},reason=${e.message} where id=${event.id}`
+        continue
+      }
       const known = e instanceof Problem
-      await sql`update mychats.events set finished=now(),status=${known ? 'failed' : 'unknown'},reason=${known ? e.message : 'Check the provider inbox before responding'} where id=${event.id}`
+      const reason =
+        e instanceof Transient
+          ? 'Provider unavailable after ' + MAX_ATTEMPTS + ' tries.'
+          : known
+            ? e.message
+            : 'Check the provider inbox before responding'
+      await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason} where id=${event.id}`
     }
   }
 }

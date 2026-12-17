@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { browserApp, origin, secret } from './browser.mjs'
 
 test('Private workspace in Chromium', async (t) => {
-  const { email, page, seen, handler, request, settle, event, recovery } = await browserApp(t)
+  const { email, page, seen, handler, request, settle, event, recovery, sql } = await browserApp(t)
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const click = async (name) => {
     await btn(name).click()
@@ -24,6 +24,8 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Check your email')
     const reset = origin + 'reset-password'
     await page.goto(reset + '#type=recovery&access_token=bogus')
+    // A hash-only change does not reload the page; an email link always does.
+    await page.reload()
     await visible('Request a new link here')
     assert.equal(page.url(), reset)
     await page.goto(reset + '?code=' + recovery.code)
@@ -40,7 +42,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Password updated')
     assert.equal(recovery.saves, 1)
     assert.equal(recovery.logouts, 1)
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
     await page.goto(reset + '?code=' + recovery.code)
     await visible('Request a new link here')
     assert.equal(recovery.saves, 1)
@@ -68,7 +70,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.goto(origin + '#type=signup&access_token=bogus&refresh_token=bogus')
     await visible('Email confirmed')
     assert.equal(page.url(), origin)
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
     await credentials()
     await click('Sign in')
     await btn('Channels').waitFor()
@@ -226,8 +228,10 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel(/^Private reply/).fill(reply)
     await field('Test input').fill('no')
     await visible('No match')
-    await field('Test input').fill('קישור!')
-    await visible('Matches this rule')
+    await field('Test input').fill('שלחו את הקישור!')
+    await visible('Matched “קישור” in “הקישור” (with a Hebrew prefix)')
+    await field('Test input').fill('🔥')
+    await visible('No match')
     await click('Save rule')
     const toggle = page.getByRole('switch', { name: 'Enable ' + name })
     assert.equal(await toggle.getAttribute('aria-checked'), 'false')
@@ -239,6 +243,20 @@ test('Private workspace in Chromium', async (t) => {
     'Hebrew Reel comment, duplicate webhook, safe follow-up and manual takeover',
     async () => {
       await create('Spring map', 'instagram', 'הנה הקישור')
+      // Editing a live automation saves a draft; it stays live until published.
+      const row = page.locator('.ruleRow', { hasText: 'Spring map' })
+      await row.getByRole('button', { name: 'Edit' }).click()
+      await field('Keywords').fill('link, קישור, לינק')
+      await click('Save draft')
+      await row.getByTitle('Unpublished changes').waitFor()
+      const live = page.getByRole('switch', { name: 'Enable Spring map' })
+      assert.equal(await live.getAttribute('aria-checked'), 'true')
+      await row.getByRole('button', { name: 'Edit' }).click()
+      assert.equal(await field('Keywords').inputValue(), 'link, קישור, לינק')
+      await click('Publish changes')
+      await visible('Changes published')
+      assert.equal(await row.getByTitle('Unpublished changes').count(), 0)
+      assert.equal(await live.getAttribute('aria-checked'), 'true')
       const comment = {
         object: 'instagram',
         entry: [
@@ -362,6 +380,70 @@ test('Private workspace in Chromium', async (t) => {
       messaging_type: 'RESPONSE',
     })
   })
+  await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
+    assert.match((await stored()).refresh, /^browser-refresh-/)
+    // A new tab opens signed in.
+    const tab = await page.context().newPage()
+    await tab.goto(origin)
+    await tab.getByRole('button', { name: 'Channels', exact: true }).waitFor()
+    await tab.close()
+    // An expired access token is renewed silently; the operator stays on the page.
+    const before = seen.refreshes
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('mychats.session'))
+      localStorage.setItem('mychats.session', JSON.stringify({ ...s, access: 'expired.e30.x' }))
+    })
+    // Reopening the app after the access token expired loads the workspace at once,
+    // not the sign-in form and not only at the next background poll.
+    await page.reload()
+    await btn('Channels').waitFor({ timeout: 5000 })
+    assert.equal(await btn('Sign in').count(), 0)
+    assert.equal(seen.refreshes, before + 1)
+    assert.notEqual((await stored()).access, 'expired.e30.x')
+    // A refresh token that no longer works signs out cleanly.
+    await page.evaluate(() => {
+      localStorage.setItem(
+        'mychats.session',
+        JSON.stringify({ access: 'expired.e30.x', refresh: 'revoked', id: 'signin-1' }),
+      )
+    })
+    await btn('Refresh').click()
+    await btn('Sign in').waitFor()
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
+    await credentials()
+    await click('Sign in')
+    await btn('Channels').waitFor()
+  })
+  await t.test('Disconnect warning on every page, reply window in Channels', async () => {
+    const [{ expires }] = await sql`select expires from mychats.channels where channel='instagram'`
+    await sql`update mychats.channels set expires=now()+interval '3 days 2 hours' where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    const warning = page.getByRole('status').filter({ hasText: 'Instagram disconnects in 3 days.' })
+    await warning.waitFor()
+    await click('Inbox')
+    await warning.waitFor()
+    await sql`update mychats.channels set expires=now()-interval '1 hour' where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    await page.getByRole('alert').filter({ hasText: 'Instagram is disconnected' }).waitFor()
+    await sql`update mychats.channels set expires=${expires} where channel='instagram'`
+    await btn('Refresh').click()
+    await settle()
+    assert.equal(await page.locator('.expiry').count(), 0)
+    // The reply window: 24 hours by default, saved from Channels.
+    await click('Channels')
+    const select = page.getByLabel('Answer late comments and messages for up to')
+    assert.equal(await select.inputValue(), '24')
+    await select.selectOption({ label: '3 days' })
+    await visible('Reply window saved.')
+    const [saved] = await sql`select extract(epoch from reply_window)/3600 as h from mychats.settings`
+    assert.equal(+saved.h, 72)
+    assert.equal(await select.inputValue(), '72')
+    await select.selectOption({ label: '24 hours' })
+    await settle()
+  })
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {
@@ -386,6 +468,6 @@ test('Private workspace in Chromium', async (t) => {
     )
     await page.locator('button.account').click()
     await btn('Sign in').waitFor()
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('session')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('mychats.session')), null)
   })
 })

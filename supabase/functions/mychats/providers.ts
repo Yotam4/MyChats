@@ -33,6 +33,41 @@ export class AccessRevoked extends Problem {
     super('Account access expired or was revoked. Reconnect in Channels.', 422)
   }
 }
+// Meta asked us to slow down. The request was refused, so it is safe to send again later.
+export class Throttled extends Problem {
+  constructor(public wait?: number) {
+    super('Provider rate limit reached. Sending resumes automatically.', 429)
+  }
+}
+// Meta failed before handling the request (5xx or is_transient). Safe to try again.
+export class Transient extends Problem {
+  constructor() {
+    super('Provider temporarily unavailable. Retrying automatically.', 503)
+  }
+}
+const THROTTLE_CODES = new Set([4, 17, 32, 613])
+// Minutes until access returns, from Meta's usage headers, in milliseconds.
+function regainAccess(res: Response) {
+  for (const name of ['x-business-use-case-usage', 'x-app-usage']) {
+    let usage
+    try {
+      usage = parseJson(res.headers.get(name) ?? '')
+    } catch {
+      continue
+    }
+    if (!usage || typeof usage !== 'object') continue
+    const entries = Array.isArray(usage) ? usage : Object.values(usage).flat()
+    const minutes = Math.max(
+      0,
+      ...entries.map(
+        (x: { estimated_time_to_regain_access?: unknown }) =>
+          Number(x?.estimated_time_to_regain_access) || 0,
+      ),
+    )
+    if (minutes > 0) return Math.min(minutes, 24 * 60) * 60000
+  }
+  return undefined
+}
 const base = (channel: Channel) =>
   channel === 'tiktok'
     ? 'https://business-api.tiktok.com/open_api/v1.3/'
@@ -179,6 +214,8 @@ async function call(
     status = res.status
     data = parseJson(await res.text())
   } catch (error) {
+    // A 502/503 page from Meta's edge: the request never reached the API.
+    if (!stage && (status === 502 || status === 503)) throw new Transient()
     if (stage) loginFailure(stage, status)
     throw error
   }
@@ -197,6 +234,14 @@ async function call(
       .replace(/[^\d]/g, '')
       .slice(0, 12)
     if (data.error?.code === 190) throw new AccessRevoked()
+    if (res.status === 429 || THROTTLE_CODES.has(Number(data.error?.code)))
+      throw new Throttled(regainAccess(res))
+    // Only answers that say the request was not handled are safe to send again. A 500 or
+    // 504 can arrive after Meta delivered the message, so it stays unknown (no double DMs).
+    if (data.error?.is_transient === true || res.status === 502 || res.status === 503)
+      throw new Transient()
+    // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
+    if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
     throw new Problem(
       'Provider rejected request (' + code + '). Check permissions and account settings.',
       422,

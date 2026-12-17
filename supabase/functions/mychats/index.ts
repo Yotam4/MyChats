@@ -20,6 +20,7 @@ import {
   manual,
   drain,
   recover,
+  replyWindow,
 } from './store.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
@@ -42,19 +43,25 @@ const words = z
       .refine((s) => !!normalize(s), 'Enter a word or phrase'),
   )
   .max(50)
-const ruleSchema = z.object({
-  id: uuid.optional(),
-  revision: uuid.optional(),
-  name: z.string().trim().min(1).max(80),
-  channel: platform,
-  trigger: z.enum(['dm', 'comment']),
-  media: z.string().regex(/^\d{0,40}$/),
-  keywords: words.min(1),
-  exclusions: words,
-  mode: z.enum(['phrase', 'exact']),
-  reply: text,
-  priority: z.number().int().min(0).max(100),
-})
+const ruleSchema = z
+  .object({
+    id: uuid.optional(),
+    revision: uuid.optional(),
+    name: z.string().trim().min(1).max(80),
+    channel: platform,
+    trigger: z.enum(['dm', 'comment']),
+    media: z.string().regex(/^\d{0,40}$/),
+    keywords: words,
+    exclusions: words,
+    mode: z.enum(['phrase', 'exact', 'any']),
+    endings: z.boolean().default(false),
+    reply: text,
+    priority: z.number().int().min(0).max(100),
+  })
+  .refine((r) => r.mode === 'any' || r.keywords.length > 0, {
+    message: 'Add a keyword or choose any comment',
+    path: ['keywords'],
+  })
 const appSchema = z.object({
   configId: z
     .string()
@@ -70,6 +77,25 @@ const appSchema = z.object({
   clientKey: z.string().trim().default(''),
   clientSecret: z.string().trim().default(''),
 })
+type RuleInput = z.infer<typeof ruleSchema>
+function parseRule(value: unknown) {
+  const r = ruleSchema.parse(value)
+  if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
+    throw new Problem('Invalid trigger for this channel.')
+  return r
+}
+// The editable fields of an automation, live or draft.
+function fieldsOf(r: RuleInput) {
+  const { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply } = r
+  return { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply }
+}
+// The connected account a live automation may send from, or null.
+async function liveAccount(db: typeof sql, channel: Channel): Promise<string | null> {
+  const [c] = await db`select account from mychats.channels where channel=${channel}
+    and token_secret is not null and (channel='tiktok' or verified_at is not null or received_at is not null)
+    and issue is null and (expires is null or expires>now()) for share`
+  return c?.account ?? null
+}
 async function auth(path: string, request: RequestInit) {
   const res = await fetch(base + '/auth/v1/' + path, {
     ...request,
@@ -79,21 +105,19 @@ async function auth(path: string, request: RequestInit) {
       ...request.headers,
     },
   })
-  const data = await res.json()
+  const data = await res.json().catch(() => ({}))
   if (!res.ok && data.error_code === 'email_not_confirmed' && path.startsWith('token?'))
     return { confirm: true }
-  if (!res.ok)
-    throw new Problem(
-      res.status === 429
-        ? 'Too many requests. Try again later.'
-        : 'Check your login, email confirmation and workspace access.',
-      401,
-    )
+  // Only a refused login or token is a 401: an Auth rate limit or outage must not sign anyone out.
+  if (res.status === 429) throw new Problem('Too many requests. Try again later.', 429)
+  if (res.status >= 500) throw new Problem('Sign-in service unavailable. Try again shortly.', 503)
+  if (!res.ok) throw new Problem('Check your login, email confirmation and workspace access.', 401)
   return data
 }
 async function allowed(email: string) {
   const rows = await sql`select 1 from mychats.operators where email=${email.toLowerCase()}`
-  if (!rows.length) throw new Problem('Check your login, email confirmation and workspace access.', 403)
+  // Same answer as a wrong password, so the login form never reveals who is an operator.
+  if (!rows.length) throw new Problem('Check your login, email confirmation and workspace access.', 401)
 }
 async function enroll(email: string, code: string) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code))
@@ -215,7 +239,7 @@ async function finishPassword(b: Record<string, unknown>) {
   }
 }
 
-async function workspace(email: string, summary: boolean) {
+async function workspace(email: string, summary: boolean, since?: Date) {
   // Only fetch message bodies on screens that display conversations.
   const [info] = await sql`
     select
@@ -227,8 +251,45 @@ async function workspace(email: string, summary: boolean) {
         select r.*, (select count(*)::int from mychats.events e
           where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
       ) r) as rules`
-  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [] }
+  const base = {
+    email,
+    connections: info.connections ?? [],
+    rules: info.rules ?? [],
+    settings: { reply_window_hours: Math.round((await replyWindow(sql)) / 3600000) },
+  }
   if (summary) return { ...base, threads: [], events: [] }
+  // The next poll asks only for what changed after this point. The overlap covers
+  // transactions that were still open when this one read; the browser merges by id.
+  const [{ cursor }] = await sql`select now() - interval '60 seconds' as cursor`
+  if (since) {
+    const [delta] = await sql`
+      with changed as materialized (
+        select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
+          e.created,e.media,e.outcome,e.review_note
+        from mychats.events e join mychats.threads t on t.id=e.thread
+        join mychats.channels c using(channel,account)
+        where e.changed > ${since}
+        order by e.changed desc limit ${DELTA_LIMIT}
+      )
+      select
+        (select json_agg(e) from changed e) as events,
+        (select json_agg(t) from (
+          select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
+          from mychats.threads t join mychats.channels c using(channel,account)
+          where t.updated > ${since} or t.id in (select thread from changed)
+          limit ${DELTA_LIMIT}
+        ) t) as threads`
+    const events = delta.events ?? []
+    // Too much changed: tell the browser to reload everything instead.
+    return {
+      ...base,
+      since,
+      cursor,
+      full: events.length >= DELTA_LIMIT || (delta.threads ?? []).length >= DELTA_LIMIT,
+      threads: delta.threads ?? [],
+      events,
+    }
+  }
   // Keep contacts for every event in the review queue, including imported history
   // with an older thread timestamp. Never join across disconnected accounts.
   const [activity] = await sql`
@@ -249,8 +310,9 @@ async function workspace(email: string, summary: boolean) {
         select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
         from contacts join mychats.threads t using(id)
       ) detail) as threads`
-  return { ...base, threads: activity.threads ?? [], events: activity.events ?? [] }
+  return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
+const DELTA_LIMIT = 500
 function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
   if (login === 'unified' && !verifiedAt)
     throw new Problem(
@@ -258,6 +320,7 @@ function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
       409,
     )
 }
+const nothingChanged = 'Nothing changed. Refresh and try again.'
 async function api(req: Request, action: string, b: Record<string, unknown>) {
   if (action === 'password-request') return requestPassword(b)
   if (action === 'password-reset') return finishPassword(b)
@@ -270,7 +333,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   }
   if (action === 'login' || action === 'signup') {
     const info = z
-      .object({ email: z.string().trim().email(), password: z.string().min(8).max(150) })
+      .object({
+        email: z.string().trim().email(),
+        password: z
+          .string()
+          .min(action === 'signup' ? 12 : 8)
+          .max(150),
+      })
       .parse(b)
     if (action === 'signup' && b.invite)
       await enroll(info.email, z.string().trim().max(100).parse(b.invite))
@@ -281,58 +350,109 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     })
     if (!data.access_token) return { confirm: true }
     if (!data.user?.email_confirmed_at) throw new Problem('Confirm your email before signing in.')
-    return { access: data.access_token }
+    return { access: data.access_token, refresh: data.refresh_token }
+  }
+  if (action === 'refresh') {
+    // Stay signed in until sign-out: trade the refresh token for a new pair, then run
+    // the same operator, session and non-recovery checks as every other request.
+    const refresh_token = z.string().min(8).max(500).parse(b.refresh)
+    const data = await auth('token?grant_type=refresh_token', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token }),
+    })
+    if (!data.access_token) throw new Problem('Sign in again.', 401)
+    await operator('Bearer ' + data.access_token)
+    return { access: data.access_token, refresh: data.refresh_token }
   }
   const user = await operator(req.headers.get('authorization'))
-  if (action === 'workspace') return workspace(user.email, b.summary === true)
+  if (action === 'workspace')
+    return workspace(
+      user.email,
+      b.summary === true,
+      b.since == null ? undefined : z.coerce.date().parse(b.since),
+    )
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
   }
+  if (action === 'settings') {
+    const hours = z.number().int().min(1).max(168).parse(b.reply_window_hours)
+    await sql`update mychats.settings set reply_window=make_interval(hours => ${hours})`
+    return { ok: true }
+  }
   if (action === 'save') {
-    const r = ruleSchema.parse(b.rule)
-    if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
-      throw new Problem('Invalid trigger for this channel.')
-    await sql.begin(async (tx) => {
+    const r = parseRule(b.rule)
+    return await sql.begin(async (tx) => {
       const [channel] =
         await tx`select account from mychats.channels where channel=${r.channel} for share`
-      const record = {
-        name: r.name,
-        trigger: r.trigger,
-        channel: r.channel,
-        account: channel.account,
-        keywords: r.keywords,
-        exclusions: r.exclusions,
-        media: r.media,
-        mode: r.mode,
-        priority: r.priority,
-        reply: r.reply,
-        enabled: false,
+      const record = { ...fieldsOf(r), account: channel.account }
+      if (!r.id) {
+        const [row] =
+          await tx`insert into mychats.rules ${tx({ ...record, enabled: false })} returning id,revision`
+        return row
       }
-      if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
-      else {
-        const result =
-          await tx`update mychats.rules set ${tx(record)},updated=now(),revision=gen_random_uuid() where id=${r.id} and revision=${uuid.parse(r.revision)} returning id`
-        if (!result.length) throw new Problem('Rule changed. Refresh and try again.')
+      const [row] =
+        await tx`select enabled,channel from mychats.rules where id=${r.id} and revision=${uuid.parse(r.revision)} for update`
+      if (!row) throw new Problem('Rule changed. Refresh and try again.')
+      if (row.enabled && row.channel !== r.channel)
+        throw new Problem('Turn the automation off to change its channel.')
+      // A live automation keeps running; the edit waits as a draft until published.
+      const [saved] = row.enabled
+        ? await tx`update mychats.rules set draft=${tx.json(fieldsOf(r))},revision=gen_random_uuid() where id=${r.id} returning id,revision`
+        : await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid() where id=${r.id} returning id,revision`
+      return saved
+    })
+  } else if (action === 'publish' || action === 'discard') {
+    const id = uuid.parse(b.id)
+    await sql.begin(async (tx) => {
+      const [row] =
+        await tx`select * from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} and draft is not null for update`
+      if (!row) throw new Problem('Rule changed. Refresh and try again.')
+      if (action === 'discard') {
+        await tx`update mychats.rules set draft=null,revision=gen_random_uuid() where id=${id}`
+        return
       }
+      let d: RuleInput
+      try {
+        d = parseRule(row.draft)
+      } catch {
+        throw new Problem('This draft is out of date. Discard it and edit the automation again.')
+      }
+      const account = await liveAccount(tx, d.channel)
+      if (row.enabled && (!account || (row.account && row.account !== account)))
+        throw new Problem('Check the connection and save this rule for the current account first.')
+      // `updated` marks when the automation went live; publishing keeps it, so a
+      // comment made just before the publish still matches the new version.
+      await tx`update mychats.rules set ${tx({ ...fieldsOf(d), account: account ?? row.account })},draft=null,revision=gen_random_uuid() where id=${id}`
     })
   } else if (action === 'toggle') {
     const active = z.boolean().parse(b.enabled)
-    const result =
-      await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
-   from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
-   and (not ${active}::boolean or (c.token_secret is not null and (c.channel='tiktok' or c.verified_at is not null or c.received_at is not null) and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
-    if (!result.length)
-      throw new Problem('Check the connection and save this rule for the current account first.')
+    const id = uuid.parse(b.id)
+    await sql.begin(async (tx) => {
+      const [rule] =
+        await tx`select channel,account from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
+      if (!rule) throw new Problem('Rule changed. Refresh and try again.')
+      const account = active ? await liveAccount(tx, rule.channel) : null
+      if (active && (!account || (rule.account && rule.account !== account)))
+        throw new Problem('Check the connection and save this rule for the current account first.')
+      await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
+      if (!active)
+        await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
+    })
   } else if (action === 'delete') {
-    await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+    const gone =
+      await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
+    if (!gone.count) throw new Problem(nothingChanged)
   } else if (action === 'pause') {
-    await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)} where id=${uuid.parse(b.id)}`
+    const changed =
+      await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)},updated=now() where id=${uuid.parse(b.id)}`
+    if (!changed.count) throw new Problem(nothingChanged)
   } else if (action === 'manual') {
     await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request))
     EdgeRuntime.waitUntil(drain())
   } else if (action === 'erase') {
-    await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+    const gone = await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
+    if (!gone.count) throw new Problem(nothingChanged)
   } else if (action === 'review') {
     const outcome = z.enum(['open', 'resolved', 'dismissed']).parse(b.outcome)
     const note = z.string().trim().max(500).parse(b.note)

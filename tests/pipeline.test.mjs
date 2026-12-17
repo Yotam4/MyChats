@@ -196,13 +196,13 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const first = (await api('workspace')).rules[0]
   assert.equal(first.enabled, false)
   await api('toggle', { ...first, enabled: true })
-  async function event(mid, body, dm = false) {
+  async function event(mid, body, dm = false, from = '22', at = Date.now() + 1000) {
     const obj = {
       object: 'instagram',
       entry: [
         {
           id: '11',
-          time: Date.now() + 1000,
+          time: at,
           ...(dm
             ? {
                 messaging: [
@@ -218,7 +218,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
                 changes: [
                   {
                     field: 'comments',
-                    value: { id: mid, from: { id: '22' }, media: { id: '25' }, text: body },
+                    value: { id: mid, from: { id: from }, media: { id: '25' }, text: body },
                   },
                 ],
               }),
@@ -275,14 +275,156 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(full.threads.length, 7)
   assert.equal(full.events.filter((e) => e.reason === 'Imported for review').length, 101)
   assert.equal(sends.length, 2)
+  // Draft → publish: editing a live automation keeps it live.
+  const fields = (r) => ({
+    id: r.id,
+    revision: r.revision,
+    name: r.name,
+    channel: r.channel,
+    trigger: r.trigger,
+    media: r.media,
+    mode: r.mode,
+    endings: r.endings,
+    keywords: r.keywords,
+    exclusions: r.exclusions,
+    reply: r.reply,
+    priority: r.priority,
+  })
+  const reason = async (mid) =>
+    (await sql`select reason from mychats.events where external=${mid}`)[0].reason
+  const live = (await api('workspace')).rules.find((r) => r.name === 'QA test')
+  assert.equal(live.enabled, true)
+  const savedDraft = await api('save', { rule: { ...fields(live), keywords: ['מפה'], reply: 'Map' } })
+  assert.equal(savedDraft.id, live.id)
+  assert.notEqual(savedDraft.revision, live.revision)
+  let edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(edited.enabled, true)
+  assert.deepEqual(edited.keywords, ['link', 'קישור'])
+  assert.deepEqual(edited.draft.keywords, ['מפה'])
+  await event('comment-d1', 'הקישור', false, '44')
+  assert.equal(sends.at(-1).message.text, 'Test')
+  await event('comment-d2', 'מפה', false, '55')
+  assert.equal(await reason('comment-d2'), 'No matching rule')
+  // A reply queued by the live version.
+  const [thread44] = await sql`select id from mychats.threads where person='44'`
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread44.id},'queued-old','comment','77','link',now(),${live.id},${live.revision},'Queued before publish','queued')`
+  assert.equal((await request('publish', { id: live.id, revision: live.revision })).status, 400)
+  const liveSince = (await sql`select updated from mychats.rules where id=${live.id}`)[0].updated
+  await api('publish', { id: edited.id, revision: edited.revision })
+  // Publishing never moves the live-since time: a comment made just before still matches.
+  assert.equal(
+    +(await sql`select updated from mychats.rules where id=${live.id}`)[0].updated,
+    +liveSince,
+  )
+  const published = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(published.enabled, true)
+  assert.equal(published.draft, null)
+  assert.deepEqual(published.keywords, ['מפה'])
+  const { drain } = await import('../supabase/functions/mychats/store.ts')
+  await drain()
+  assert.equal(sends.at(-1).message.text, 'Queued before publish')
+  await event('comment-d3', 'המפה', false, '66')
+  assert.equal(sends.at(-1).message.text, 'Map')
+  // Discard keeps the live version; turning off cancels queued replies.
+  await api('save', { rule: { ...fields(published), reply: 'Discard me' } })
+  edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await api('discard', { id: edited.id, revision: edited.revision })
+  edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(edited.draft, null)
+  assert.equal(edited.reply, 'Map')
+  // A live automation keeps its channel; changing it needs the automation off.
+  const onIg = (await api('workspace')).rules.find((r) => r.id === live.id)
+  const moved = await request('save', {
+    rule: { ...fields(onIg), channel: 'facebook', trigger: 'dm', media: '' },
+  })
+  assert.match((await moved.json()).error, /Turn the automation off/)
+  // A stale revision when turning off says the rule changed, not that the channel is broken.
+  const stale = await request('toggle', { id: edited.id, revision: live.revision, enabled: false })
+  assert.match((await stale.json()).error, /Rule changed/)
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread44.id},'queued-off','comment','78','link',now(),${live.id},${edited.revision},'Never','queued')`
+  await api('toggle', { id: edited.id, revision: edited.revision, enabled: false })
+  assert.equal(await reason('queued-off'), 'Automation turned off')
+  // A draft from an older format asks to be discarded instead of failing.
+  const legacy = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await sql`update mychats.rules set draft='{"name":"old"}'::jsonb where id=${live.id}`
+  const broken = await request('publish', { id: legacy.id, revision: legacy.revision })
+  assert.match((await broken.json()).error, /out of date/)
+  await sql`update mychats.rules set draft=null where id=${live.id}`
+  // Saving an automation that is off edits it directly.
+  const off = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await api('save', { rule: { ...fields(off), reply: 'Direct' } })
+  const direct = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(direct.reply, 'Direct')
+  assert.equal(direct.draft, null)
+  await api('toggle', { id: direct.id, revision: direct.revision, enabled: true })
+  assert.equal(sends.length, 5)
+  // Reply lateness is an operator setting: 24 h by default, 1 h to 7 days.
+  assert.equal((await api('workspace')).settings.reply_window_hours, 24)
+  assert.equal((await request('settings', { reply_window_hours: 0 })).status, 400)
+  assert.equal((await request('settings', { reply_window_hours: 169 })).status, 400)
+  await sql`update mychats.rules set updated=now()-interval '3 hours' where id=${live.id}`
+  const twoHoursAgo = Date.now() - 2 * 3600000
+  await event('late-24h', 'מפה', false, '77', twoHoursAgo)
+  assert.equal(sends.length, 6)
+  assert.equal(sends.at(-1).message.text, 'Direct')
+  await api('settings', { reply_window_hours: 1 })
+  assert.equal((await api('workspace')).settings.reply_window_hours, 1)
+  await event('late-1h', 'מפה', false, '88', twoHoursAgo)
+  assert.equal(await reason('late-1h'), 'Delayed event')
+  // A reply queued under a longer window expires once the window shrinks.
+  const [thread88] = await sql`select id from mychats.threads where person='88'`
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread88.id},'queued-late','comment','79','link',now()-interval '2 hours',${live.id},${direct.revision},'Late','queued')`
+  await drain()
+  assert.equal(await reason('queued-late'), 'Reply expired')
+  await api('settings', { reply_window_hours: 24 })
+  assert.equal(sends.length, 6)
+  // The poll asks only for what changed since its last answer.
+  const loaded = await api('workspace')
+  assert.ok(loaded.cursor)
+  const since = new Date()
+  await new Promise((r) => setTimeout(r, 20))
+  const quiet = await api('workspace', { since })
+  assert.deepEqual([quiet.events.length, quiet.threads.length, !!quiet.full], [0, 0, false])
+  const [touched] = await sql`select id,thread from mychats.events where external='late-1h'`
+  await api('review', { id: touched.id, outcome: 'resolved', note: 'Answered by hand' })
+  await api('pause', { id: thread44.id, paused: true })
+  const delta = await api('workspace', { since })
+  assert.deepEqual(
+    delta.events.map((e) => [e.id, e.outcome]),
+    [[touched.id, 'resolved']],
+  )
+  assert.deepEqual(delta.threads.map((x) => x.id).sort(), [touched.thread, thread44.id].sort())
+  assert.equal(delta.threads.find((x) => x.id === thread44.id).paused, true)
+  // Too much changed at once: the answer asks for a full reload instead.
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,status)
+    select ${thread44.id},'bulk-'||i,'manual','',now(),'accepted' from generate_series(1,500) i`
+  assert.equal((await api('workspace', { since })).full, true)
+  assert.equal((await request('workspace', { since: 'yesterday-ish' })).status, 400)
   revoked = true
   assert.equal((await request('media')).status, 422)
   assert.match(
     (await api('workspace')).connections.find((x) => x.channel === 'instagram').issue,
     /Reconnect/,
   )
+  const draft = {
+    name: 'Any',
+    channel: 'instagram',
+    trigger: 'comment',
+    media: '',
+    exclusions: [],
+    reply: 'Hi',
+    priority: 1,
+  }
+  assert.equal((await request('save', { rule: { ...draft, mode: 'phrase', keywords: [] } })).status, 400)
+  await api('save', { rule: { ...draft, mode: 'any', keywords: [], endings: true } })
+  const saved = (await api('workspace')).rules.find((r) => r.name === 'Any')
+  assert.equal(saved.mode, 'any')
+  assert.equal(saved.endings, true)
   await api('disconnect', { channel: 'instagram' })
   const final = await api('workspace')
-  assert.equal(final.rules[0].enabled, false)
+  assert.ok(final.rules.every((r) => !r.enabled))
   assert.equal(final.threads.length, 0)
 })

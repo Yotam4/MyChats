@@ -8,7 +8,8 @@ export type Rule = {
   media: string
   name: string
   priority: number
-  mode: 'exact' | 'phrase'
+  mode: 'exact' | 'phrase' | 'any'
+  endings?: boolean
   keywords: string[]
   exclusions: string[]
   reply: string
@@ -27,29 +28,131 @@ export type Inbound = {
   time: number
 }
 export const day = 86400000
-export function normalize(text: string) {
-  return text
+// Emoji tokens: flag pairs, keycaps (1️⃣) and pictographs. Everything else is words.
+const EMOJI_RUN = /\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}/gu
+const EMOJI = /^(?:\p{Regional_Indicator}{2}|[0-9#*]\u20E3|\p{Extended_Pictographic})$/u
+const HEBREW = /^[\u05d0-\u05ea]/
+// Hebrew prefixes in their written order: ו, then ש or כש, then one of ב ל כ מ, then ה.
+// (ב/ל/כ absorb the article, so הַ only follows ו, ש or מ.) Keywords under 3 letters take none.
+const PREFIX = /^(?=.)ו?(?:ש|כש)?(?:[בלכ]|מ?ה?)$/
+const plain = (text: string) =>
+  text
     .normalize('NFKD')
     .toLowerCase()
     .replace(/[\p{M}\p{Cf}]/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
+// A canonical emoji: no skin tone, variation selector or joiner.
+const glyph = (e: string) => e.replace(/[\u{1F3FB}-\u{1F3FF}\uFE0F\u200D]/gu, '')
+export function normalize(text: string) {
+  const parts: string[] = []
+  let last = 0
+  for (const m of text.matchAll(EMOJI_RUN)) {
+    parts.push(plain(text.slice(last, m.index)), ' ' + glyph(m[0]) + ' ')
+    last = m.index + m[0].length
+  }
+  parts.push(plain(text.slice(last)))
+  return parts.join(' ').split(/\s+/).filter(Boolean).join(' ')
+}
+const isEmoji = (t: string) => EMOJI.test(t)
+// Split once per text: a comment is read for every keyword of every rule.
+type Split = { all: string[]; words: string[]; allText: string; wordText: string }
+const memo = new Map<string, Split>()
+function split(text: string): Split {
+  let hit = memo.get(text)
+  if (!hit) {
+    const all = normalize(text).split(' ').filter(Boolean)
+    const words = all.filter((t) => !isEmoji(t))
+    hit = { all, words, allText: ' ' + all.join(' '), wordText: ' ' + words.join(' ') }
+    if (memo.size > 5000) memo.clear()
+    memo.set(text, hit)
+  }
+  return hit
+}
+const tokens = (text: string) => split(text).all
+const words = (text: string) => split(text).words
+type Via = 'whole' | 'prefix' | 'ending'
+// Final letters take their regular form inside a longer word (מעיין → מעיינות).
+const FINALS: Record<string, string> = { ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' }
+const stem = (kw: string) => kw.replace(/[ךםןףץ]$/, (c) => FINALS[c])
+// A comment word matches a keyword word whole, behind Hebrew prefixes (first
+// word only) or, with endings, followed by up to four letters (last word only).
+function tokenHit(
+  word: string,
+  kw: string,
+  first: boolean,
+  last: boolean,
+  endings: boolean,
+): Via | undefined {
+  if (word === kw) return 'whole'
+  if (isEmoji(kw)) return
+  const size = [...kw].length
+  const hebrew = first && size >= 3 && HEBREW.test(kw)
+  // A bare מ ("from") before a short word is usually part of another word (מקום, מספר).
+  const prefix = (head: string) => PREFIX.test(head) && (size >= 4 || !head.endsWith('מ'))
+  if (hebrew && word.endsWith(kw) && prefix(word.slice(0, -kw.length))) return 'prefix'
+  if (!last || !endings || size < 3 || /^\p{N}+$/u.test(kw)) return
+  for (let i = 0; i <= 4 && i < word.length; i++) {
+    if (i && !(hebrew && prefix(word.slice(0, i)))) continue
+    const rest = word.slice(i)
+    const extra = [...rest].length - size
+    if (extra > 0 && extra <= 4 && (rest.startsWith(kw) || rest.startsWith(stem(kw)))) return 'ending'
+  }
+}
+function find(comment: string, phrase: string, endings: boolean) {
+  // Emoji-only keywords match emoji; any other keyword ignores emoji on both sides.
+  const all = tokens(phrase)
+  const emoji = all.length > 0 && all.every(isEmoji)
+  const kw = emoji ? all : all.filter((t) => !isEmoji(t))
+  const text = split(comment)
+  const list = emoji ? text.all : text.words
+  if (!kw.length) return
+  // Cheap reject: every match contains the first keyword word (or its stem) as text.
+  const hay = emoji ? text.allText : text.wordText
+  if (!hay.includes(kw[0]) && !hay.includes(stem(kw[0]))) return
+  for (let i = 0; i + kw.length <= list.length; i++) {
+    let via: Via = 'whole'
+    const ok = kw.every((k, j) => {
+      const hit = tokenHit(list[i + j], k, j === 0, j === kw.length - 1, endings)
+      if (hit && hit !== 'whole') via = hit
+      return !!hit
+    })
+    if (ok) return { token: list.slice(i, i + kw.length).join(' '), via }
+  }
+}
+export type Verdict = {
+  matched: boolean
+  keyword?: string
+  token?: string
+  via?: Via | 'exact' | 'any'
+  excludedBy?: string
+}
+export function explain(rule: Rule, body: string): Verdict {
+  if (!tokens(body).length) return { matched: false }
+  // Exclusions take Hebrew prefixes but never endings.
+  for (const x of rule.exclusions) if (find(body, x, false)) return { matched: false, excludedBy: x }
+  if (rule.mode === 'any') return { matched: true, via: 'any' }
+  const endings = !!rule.endings
+  for (const k of rule.keywords) {
+    if (rule.mode === 'exact') {
+      const kw = tokens(k)
+      const emoji = kw.every(isEmoji)
+      const text = (emoji ? tokens(body) : words(body)).join(' ')
+      const want = (emoji ? kw : kw.filter((t) => !isEmoji(t))).join(' ')
+      if (want && want === text) return { matched: true, keyword: k, token: text, via: 'exact' }
+    } else {
+      const hit = find(body, k, endings)
+      if (hit) return { matched: true, keyword: k, ...hit }
+    }
+  }
+  return { matched: false }
 }
 export function command(text: string) {
-  const value = normalize(text)
+  const value = words(text).join(' ')
   if (['stop', 'unsubscribe', 'הסר', 'הסרה', 'עצור'].includes(value)) return 'stop'
   if (['start', 'הרשמה'].includes(value)) return 'start'
   if (['human', 'agent', 'נציג', 'נציג אנושי'].includes(value)) return 'human'
 }
-export function matches(rule: Rule, body: string) {
-  const text = normalize(body)
-  const includes = (word: string) => (' ' + text + ' ').includes(' ' + normalize(word) + ' ')
-  return (
-    Boolean(text) &&
-    !rule.exclusions.some(includes) &&
-    rule.keywords.some((k) => (rule.mode === 'exact' ? normalize(k) === text : includes(k)))
-  )
-}
+export const matches = (rule: Rule, body: string) => explain(rule, body).matched
 export function choose(rules: Rule[], event: Inbound) {
   return rules
     .filter(
@@ -63,6 +166,7 @@ export function choose(rules: Rule[], event: Inbound) {
     .sort(
       (a, b) =>
         Number(!!b.media) - Number(!!a.media) ||
+        Number(a.mode === 'any') - Number(b.mode === 'any') ||
         b.priority - a.priority ||
         String(a.id).localeCompare(String(b.id)),
     )[0]

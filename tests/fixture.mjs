@@ -31,6 +31,11 @@ export async function schema() {
     f.endsWith('_instagram_unified_login.sql'),
   )
   await db.exec('begin;' + readFileSync('supabase/migrations/' + unified, 'utf8') + 'commit;')
+  // Later migrations apply in filename order, each in its own transaction.
+  for (const file of readdirSync('supabase/migrations')
+    .sort()
+    .filter((f) => f >= '20261217'))
+    await db.exec('begin;' + readFileSync('supabase/migrations/' + file, 'utf8') + 'commit;')
   return db
 }
 export async function start(t) {
