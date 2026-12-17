@@ -53,9 +53,23 @@ export function normalize(text: string) {
   parts.push(plain(text.slice(last)))
   return parts.join(' ').split(/\s+/).filter(Boolean).join(' ')
 }
-const tokens = (text: string) => normalize(text).split(' ').filter(Boolean)
 const isEmoji = (t: string) => EMOJI.test(t)
-const words = (text: string) => tokens(text).filter((t) => !isEmoji(t))
+// Split once per text: a comment is read for every keyword of every rule.
+type Split = { all: string[]; words: string[]; allText: string; wordText: string }
+const memo = new Map<string, Split>()
+function split(text: string): Split {
+  let hit = memo.get(text)
+  if (!hit) {
+    const all = normalize(text).split(' ').filter(Boolean)
+    const words = all.filter((t) => !isEmoji(t))
+    hit = { all, words, allText: ' ' + all.join(' '), wordText: ' ' + words.join(' ') }
+    if (memo.size > 5000) memo.clear()
+    memo.set(text, hit)
+  }
+  return hit
+}
+const tokens = (text: string) => split(text).all
+const words = (text: string) => split(text).words
 type Via = 'whole' | 'prefix' | 'ending'
 // Final letters take their regular form inside a longer word (מעיין → מעיינות).
 const FINALS: Record<string, string> = { ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' }
@@ -73,10 +87,12 @@ function tokenHit(
   if (isEmoji(kw)) return
   const size = [...kw].length
   const hebrew = first && size >= 3 && HEBREW.test(kw)
-  if (hebrew && word.endsWith(kw) && PREFIX.test(word.slice(0, -kw.length))) return 'prefix'
+  // A bare מ ("from") before a short word is usually part of another word (מקום, מספר).
+  const prefix = (head: string) => PREFIX.test(head) && (size >= 4 || !head.endsWith('מ'))
+  if (hebrew && word.endsWith(kw) && prefix(word.slice(0, -kw.length))) return 'prefix'
   if (!last || !endings || size < 3 || /^\p{N}+$/u.test(kw)) return
-  for (let i = 0; i <= 3 && i < word.length; i++) {
-    if (i && !(hebrew && PREFIX.test(word.slice(0, i)))) continue
+  for (let i = 0; i <= 4 && i < word.length; i++) {
+    if (i && !(hebrew && prefix(word.slice(0, i)))) continue
     const rest = word.slice(i)
     const extra = [...rest].length - size
     if (extra > 0 && extra <= 4 && (rest.startsWith(kw) || rest.startsWith(stem(kw)))) return 'ending'
@@ -87,8 +103,12 @@ function find(comment: string, phrase: string, endings: boolean) {
   const all = tokens(phrase)
   const emoji = all.length > 0 && all.every(isEmoji)
   const kw = emoji ? all : all.filter((t) => !isEmoji(t))
-  const list = emoji ? tokens(comment) : words(comment)
+  const text = split(comment)
+  const list = emoji ? text.all : text.words
   if (!kw.length) return
+  // Cheap reject: every match contains the first keyword word (or its stem) as text.
+  const hay = emoji ? text.allText : text.wordText
+  if (!hay.includes(kw[0]) && !hay.includes(stem(kw[0]))) return
   for (let i = 0; i + kw.length <= list.length; i++) {
     let via: Via = 'whole'
     const ok = kw.every((k, j) => {

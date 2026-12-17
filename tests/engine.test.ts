@@ -577,3 +577,27 @@ test('Review round 1: emoji never break words, commands or saved rules', () => {
   assert.ok(!matches(r(['123'], { endings: true }), '1234'))
   assert.ok(matches(r(['מדריך'], { endings: true }), 'למדריכים'))
 })
+
+test('Review round 2: bare מ needs a long keyword, long comments stay fast', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  assert.ok(!matches(r(['קום']), 'איזה מקום'))
+  assert.ok(matches(r(['מדריך'], { exclusions: ['ספר'] }), 'למדריך מספר 2'))
+  assert.ok(matches(r(['מדריך']), 'ממדריך'))
+  assert.ok(matches(r(['קום']), 'מהקום'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'וכשהמדריכים'))
+  const long = '🔥 '.repeat(5000)
+  const rules = Array.from({ length: 30 }, (_, i) =>
+    r(
+      Array.from({ length: 100 }, (_, j) => 'מילה' + i + '_' + j),
+      { id: String(i), endings: true },
+    ),
+  )
+  const started = performance.now()
+  choose(rules, { ...event, body: long + ' שלום '.repeat(1000) })
+  assert.ok(performance.now() - started < 1500, 'choose took ' + (performance.now() - started))
+})
