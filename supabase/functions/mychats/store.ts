@@ -150,6 +150,11 @@ export async function startFlow(db: DB, thread: string, rule: string) {
   // the lock must count as older than these steps.
   await db`insert into mychats.flows(thread,rule_id,stage,started) values(${thread},${rule},'opened',clock_timestamp())
     on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
+  // A follow check still waiting from before belongs to the old steps: it would only hold
+  // up the first tap on the new opening.
+  await db`update mychats.events set status='skipped',reason='Steps started over',outcome='resolved',
+    review_note='Tap: Steps started over',finished=now()
+    where thread=${thread} and rule_id=${rule} and status='queued' and step in ('gate','follow','again')`
 }
 // How many taps on "I followed" get an answer. A new comment starts over.
 export const GATE_TAPS = 5
@@ -487,10 +492,17 @@ async function send20() {
     } catch (e) {
       await markRevoked(task.ref, e)
       // A follow check sent again later chooses its message again.
-      const recheck = () =>
+      // Send this again later, in one statement. A follow check chooses its message again,
+      // unless the steps started over meanwhile: then it is no longer wanted.
+      const later = (db: DB, until: Date, reason: string, attempt: number) =>
         event.step === 'gate'
-          ? sql`update mychats.events set step='gate',reply=null,message=null where id=${event.id}`
-          : null
+          ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
+              attempts=e.attempts+${attempt}::int,
+              status=case when f.started > e.created then 'skipped' else 'queued' end,
+              reason=case when f.started > e.created then 'Steps started over' else ${reason}::text end
+              from mychats.flows f where e.id=${event.id} and f.thread=e.thread and f.rule_id=e.rule_id`
+          : db`update mychats.events set status='queued',attempts=attempts+${attempt}::int,
+              next_attempt=${until},reason=${reason} where id=${event.id}`
       if (e instanceof Throttled) {
         // Meta refused the call: pause the whole channel, then send this reply again.
         await sql.begin(async (tx) => {
@@ -499,15 +511,13 @@ async function send20() {
           const wait = e.wait ?? BACKOFF[Math.min(link.throttle_hits, BACKOFF.length) - 1]
           const until = new Date(Date.now() + wait)
           await tx`update mychats.channels set throttled_until=${until} where channel=${thread.channel}`
-          await tx`update mychats.events set status='queued',next_attempt=${until},reason=${e.message} where id=${event.id}`
+          await later(tx, until, e.message, 0)
         })
-        await recheck()
         continue
       }
       if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
         const until = new Date(Date.now() + BACKOFF[event.attempts])
-        await sql`update mychats.events set status='queued',attempts=attempts+1,next_attempt=${until},reason=${e.message} where id=${event.id}`
-        await recheck()
+        await later(sql, until, e.message, 1)
         continue
       }
       const known = e instanceof Problem
