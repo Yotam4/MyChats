@@ -16,6 +16,9 @@ export type Link = {
   signed_at: string | null
   verified_at: string | null
   received_at: string | null
+  fields: string | null
+  buttons_rejected: string | null
+  follow_issue: string | null
 }
 export type Thread = {
   id: string
@@ -40,7 +43,19 @@ export type Item = {
   media: string
   outcome: string
   review_note: string | null
+  step: 'open' | 'follow' | 'again' | 'final' | 'gate' | null
 }
+// The step a reply belongs to, in the person's path through an automation.
+export const stepNames: Record<NonNullable<Item['step']>, string> = {
+  open: 'Opening message',
+  follow: 'Follow message',
+  again: 'Follow message again',
+  final: 'Link sent',
+  gate: 'Checking follow',
+}
+// What came in: a button tap reads as the tap, anything else as its kind.
+export const inbound = (e: Item) =>
+  e.kind === 'tap' ? (e.body ? 'Tapped “' + e.body + '”' : 'Tapped a button') : e.kind
 export type Batch = {
   id: string
   media: string

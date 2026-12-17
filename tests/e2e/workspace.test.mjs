@@ -401,6 +401,151 @@ test('Private workspace in Chromium', async (t) => {
       messaging_type: 'RESPONSE',
     })
   })
+  await t.test('Steps: a follow gate built in the editor, walked in the preview, live', async () => {
+    await click('Automations')
+    await click('New automation')
+    await field('Automation name').fill('Spring guide')
+    await page.getByLabel(/^Channel/).selectOption('instagram')
+    await click('Choose Hidden spring')
+    await field('Keywords').fill('guide')
+    // Asking to follow turns the opening message on and keeps it on.
+    await page.getByRole('switch', { name: 'Ask to follow first' }).click()
+    const opening = page.getByRole('switch', { name: 'Opening message' })
+    assert.equal(await opening.getAttribute('aria-checked'), 'true')
+    assert.ok(await opening.isDisabled())
+    await field('Opening message text').fill('Tap below for the guide')
+    await field('Opening button').fill('Send me the guide')
+    await field('Follow message').fill('Follow @ela.maayan, then tap')
+    await field('Follow button').fill('I followed')
+    await field('If they tap but don’t follow yet').fill('Not yet! Follow and tap again')
+    await field('Opening button').fill('x'.repeat(21))
+    await visible('21 / 20')
+    assert.ok(await btn('Save rule').isDisabled())
+    await field('Opening button').fill('Send me the guide')
+    await click('+ Add a link button')
+    await field('Button 1 label').fill('Guide')
+    await field('Button 1 link').fill('https://example.com/guide')
+    await page.getByLabel(/^Private reply/).fill('Here is the guide')
+    // A message of only spaces would be refused: it cannot be saved.
+    await field('Follow message').fill('   ')
+    assert.ok(await btn('Save rule').isDisabled())
+    await visible('Write every message before saving.')
+    await field('Follow message').fill('Follow @ela.maayan, then tap')
+    // Only Instagram shows who follows you: on Facebook the follow step steps aside, and
+    // comes back with Instagram.
+    await page.getByLabel(/^Channel/).selectOption('facebook')
+    assert.equal(await page.getByRole('switch', { name: 'Ask to follow first' }).count(), 0)
+    assert.ok(!(await page.getByRole('switch', { name: 'Opening message' }).isDisabled()))
+    await page.getByLabel(/^Channel/).selectOption('instagram')
+    await click('Choose Hidden spring')
+    const gate = page.getByRole('switch', { name: 'Ask to follow first' })
+    assert.equal(await gate.getAttribute('aria-checked'), 'true')
+    // The preview: tap through as someone who doesn't follow, then does.
+    await field('Test input').fill('guide please')
+    const card = (name) => page.locator('.msgCard button:enabled', { hasText: name })
+    await card('Send me the guide').click()
+    await card('I followed').click()
+    await visible('Not yet! Follow and tap again')
+    await btn('follows').click()
+    await card('I followed').click()
+    await page.locator('.msgCard a', { hasText: 'Guide' }).waitFor()
+    // Someone who already follows gets the link right after the opening.
+    await click('Start over')
+    await card('Send me the guide').click()
+    await page.locator('.msgCard a', { hasText: 'Guide' }).waitFor()
+    assert.equal(await page.locator('.msgCard', { hasText: 'Follow @ela.maayan' }).count(), 0)
+    await click('Start over')
+    await btn('doesn’t follow').click()
+    await card('Send me the guide').click()
+    await card('I followed').click()
+    await btn('follows').click()
+    await card('I followed').click()
+    await page.locator('.msgCard a', { hasText: 'Guide' }).waitFor()
+    if (process.env.SCREENSHOTS) {
+      // Let the last bubble finish its entrance.
+      await page.waitForTimeout(300)
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.screenshot({
+          path: process.env.SCREENSHOTS + '/editor-' + width + '.png',
+          fullPage: true,
+        })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    }
+    await click('Save rule')
+    const toggle = page.getByRole('switch', { name: 'Enable Spring guide' })
+    await toggle.click()
+    await settle()
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+    const rule = (await (await request('workspace')).json()).rules.find((r) => r.name === 'Spring guide')
+    assert.deepEqual(rule.steps, {
+      open: { text: 'Tap below for the guide', button: 'Send me the guide' },
+      gate: {
+        text: 'Follow @ela.maayan, then tap',
+        button: 'I followed',
+        again: 'Not yet! Follow and tap again',
+      },
+      final: { links: [{ label: 'Guide', url: 'https://example.com/guide' }] },
+    })
+    // Live: the comment gets the opening; taps go through the follow check.
+    await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
+    await event('instagram', {
+      object: 'instagram',
+      entry: [
+        {
+          id: '11',
+          time: Date.now(),
+          changes: [
+            {
+              field: 'comments',
+              value: {
+                id: 'c-guide',
+                from: { id: '77', username: 'noa.hikes' },
+                media: { id: '25' },
+                text: 'guide',
+              },
+            },
+          ],
+        },
+      ],
+    })
+    assert.equal(seen.sends.at(-1).message.attachment.payload.buttons[0].payload, 'mc:open:' + rule.id)
+    const tap = (mid, title, payload) =>
+      event('instagram', {
+        object: 'instagram',
+        entry: [
+          {
+            id: '11',
+            messaging: [
+              {
+                sender: { id: '77' },
+                recipient: { id: '11' },
+                timestamp: Date.now(),
+                postback: { mid, title, payload },
+              },
+            ],
+          },
+        ],
+      })
+    await tap('pb-1', 'Send me the guide', 'mc:open:' + rule.id)
+    assert.equal(seen.sends.at(-1).message.attachment.payload.text, 'Follow @ela.maayan, then tap')
+    seen.following = true
+    await tap('pb-2', 'I followed', 'mc:followed:' + rule.id)
+    assert.deepEqual(seen.sends.at(-1).message.attachment.payload.buttons, [
+      { type: 'web_url', title: 'Guide', url: 'https://example.com/guide' },
+    ])
+    // Activity and the Inbox show the person's path.
+    await click('Refresh')
+    await click('Activity')
+    await visible('noa.hikes · Tapped “I followed”')
+    await visible('Link sent · Spring guide')
+    await visible('Follow message · Spring guide')
+    await click('Inbox')
+    await page.locator('.contacts button').filter({ hasText: 'noa.hikes' }).first().click()
+    await visible('Opening message · accepted')
+    await visible('Tapped “Send me the guide”')
+  })
   await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
     assert.match((await stored()).refresh, /^browser-refresh-/)

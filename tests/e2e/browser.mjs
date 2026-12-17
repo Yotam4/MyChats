@@ -29,6 +29,7 @@ export async function browserApp(t) {
   const page = await context.newPage()
   page.setDefaultTimeout(5500)
   const seen = {
+    following: false,
     refreshes: 0,
     sends: [],
     publicReplies: [],
@@ -112,6 +113,9 @@ export async function browserApp(t) {
       if (url === auth + 'logout?scope=local') return json({})
     }
     if (host === 'https://graph.facebook.com' && pathname.startsWith('/v27.0/')) {
+      // The follow gate reads whether the person follows the account.
+      if (searchParams.get('fields') === 'is_user_follow_business')
+        return json({ is_user_follow_business: seen.following })
       if (pathname.endsWith('/oauth/access_token') && searchParams.get('client_id') === '111') {
         seen.exchanges.push([searchParams.get('code'), searchParams.get('redirect_uri')])
         return json({ access_token: 'synthetic-system-user', expires_in: 5184000 })

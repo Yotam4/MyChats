@@ -44,6 +44,13 @@ export function finalOf(rule: Rule): Message {
     ? { text: rule.reply, buttons: links.map((l) => ({ title: l.label, url: l.url })) }
     : { text: rule.reply }
 }
+// A message without buttons: a tap button becomes "Reply …", links go into the text.
+export function plainText(m: Message) {
+  const lines = (m.buttons ?? []).map((b) =>
+    'url' in b ? b.title + ': ' + b.url : 'Reply "' + b.title + '" to get it',
+  )
+  return lines.length ? m.text + '\n\n' + lines.join('\n') : m.text
+}
 export type Inbound = {
   channel: Channel
   account: string

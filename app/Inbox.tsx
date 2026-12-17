@@ -1,6 +1,17 @@
 import { useState } from 'react'
 import { Inbox as Tray, Pause, Play, Send, Trash2, Activity as Chart } from 'lucide-react'
-import { api, date, Empty, Icon, names, Status, type Workspace, type Task } from './shared'
+import {
+  api,
+  date,
+  Empty,
+  Icon,
+  inbound,
+  names,
+  Status,
+  stepNames,
+  type Workspace,
+  type Task,
+} from './shared'
 import { windowOpen } from '../supabase/functions/mychats/engine'
 export function Activity({ ws }: { ws: Workspace }) {
   const [state, filter] = useState('')
@@ -30,10 +41,14 @@ export function Activity({ ws }: { ws: Workspace }) {
                   {thread && <Icon channel={thread.channel} />}
                   <div className="grow">
                     <b>
-                      {thread?.label || 'Contact'} · {e.kind}
+                      {thread?.label || 'Contact'} · {inbound(e)}
                     </b>
                     <small>
-                      {e.reason || ws.rules.find((r) => r.id === e.rule_id)?.name || 'Manual response'}
+                      {e.reason ||
+                        [e.step && stepNames[e.step], ws.rules.find((r) => r.id === e.rule_id)?.name]
+                          .filter(Boolean)
+                          .join(' · ') ||
+                        'Manual response'}
                     </small>
                   </div>
                   <small>{date(e.occurred)}</small>
@@ -179,9 +194,9 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               .map((e) => (
                 <div key={e.id} className="entry">
                   <small>
-                    {date(e.occurred)} · {e.kind}
+                    {date(e.occurred)} · {inbound(e)}
                   </small>
-                  {e.kind !== 'manual' && (
+                  {e.kind !== 'manual' && e.kind !== 'tap' && (
                     <div className="bubble" dir="auto">
                       {e.body || 'Non-text message'}
                     </div>
@@ -192,8 +207,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                     </div>
                   )}
                   <small>
-                    {e.status}
-                    {e.reason ? ' · ' + e.reason : ''}
+                    {[e.step && stepNames[e.step], e.status, e.reason].filter(Boolean).join(' · ')}
                   </small>
                 </div>
               ))}
