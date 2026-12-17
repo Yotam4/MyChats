@@ -188,6 +188,10 @@ test('follow gate: 300 commenters, one link per follower, none for the rest', as
     assert.equal(count(p, 'link'), 0)
   }
   assert.equal(await reasons(never, 'Stopped after 5 taps'), 30 * 2)
+  // Capped and repeated taps need nothing from the owner: none waits in review.
+  const [review] = await sql`select count(*)::int as n from mychats.events
+    where kind='tap' and status='skipped' and outcome='open'`
+  assert.equal(review.n, 0)
   for (const p of optedOut) assert.equal(sent.get(p), undefined)
   // Their STOP message and their comment.
   assert.equal(await reasons(optedOut, 'Opted out'), 20)

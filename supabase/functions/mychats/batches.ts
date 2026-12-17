@@ -356,10 +356,10 @@ export async function confirm(id: string, options: Options, actor: string) {
         where e.id=p.id and e.batch=${id} and e.status='held'`
       // Each person who gets the opening message starts the steps over.
       if (step === 'open')
-        await tx`insert into mychats.flows(thread,rule_id,stage)
-          select distinct thread,${rule!.id}::uuid,'opened' from mychats.events
+        await tx`insert into mychats.flows(thread,rule_id,stage,started)
+          select distinct thread,${rule!.id}::uuid,'opened',clock_timestamp() from mychats.events
           where batch=${id} and status='queued' and action='private'
-          on conflict(thread,rule_id) do update set stage='opened',taps=0,started=now(),updated=now()`
+          on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
       await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
         custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
         public_texts=${options.public_texts} where id=${id}`

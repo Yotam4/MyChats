@@ -6,7 +6,7 @@ import { start } from './fixture.mjs'
 // and starts each person's steps. A custom reply stays plain text.
 test('steps: catch-up sends the opening message and starts the steps', async (t) => {
   const { sql, user } = await start(t)
-  const { drain, saveSecret } = await import('../supabase/functions/mychats/store.ts')
+  const { drain, ingest, saveSecret } = await import('../supabase/functions/mychats/store.ts')
   const { confirm } = await import('../supabase/functions/mychats/batches.ts')
   const ref = await saveSecret(sql, { access: 'token' })
   await sql`update mychats.channels set token_secret=${ref},account='11',label='@ela.maayan',
@@ -67,6 +67,26 @@ test('steps: catch-up sends the opening message and starts the steps', async (t)
   assert.ok(flows.every((f) => f.stage === 'opened' && f.taps === 0))
   const queued = await sql`select step,message from mychats.events where batch=${first}`
   assert.ok(queued.every((e) => e.step === 'open' && e.message.buttons.length === 1))
+  // The comments are older than the confirm, but the opening went out after it: typing the
+  // button's words still gets the link.
+  await ingest([
+    {
+      channel: 'instagram',
+      account: '11',
+      person: '301',
+      destination: '301',
+      label: '',
+      kind: 'dm',
+      external: 'typed-301',
+      media: '',
+      body: 'send me the link',
+      time: Date.now(),
+    },
+  ])
+  await drain()
+  assert.equal(sends.length, 4)
+  assert.deepEqual(sends.at(-1).recipient, { id: '301' })
+  assert.equal(sends.at(-1).message.attachment.payload.text, 'Here')
 
   // A custom reply: plain text, no steps started.
   const second = await batch('41', ['304'])
