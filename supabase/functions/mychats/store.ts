@@ -153,28 +153,36 @@ export const GATE_TAPS = 5
 // Instagram needs a moment to show a new follow: check a few seconds after the tap.
 export const GATE_WAIT = 5000
 type Reply = { step: 'final'; message: Message } | { step: 'gate'; due: Date } | { reason: string }
+// Lock this person's steps in an automation, so taps that arrive together are answered in turn.
+async function lockFlow(db: DB, thread: string, rule: string) {
+  await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule},'opened')
+    on conflict do nothing`
+  const [flow] =
+    await db`select * from mychats.flows where thread=${thread} and rule_id=${rule} for update`
+  return flow
+}
+// The link is out, or on its way, since the steps last started.
+async function linkSent(db: DB, thread: string, rule: string, since: Date) {
+  const [sent] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule}
+    and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since} limit 1`
+  return !!sent
+}
 // What a tap on an automation's button gets. Taps follow the live version of the automation.
 async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Promise<Reply> {
   if (!rule?.enabled || !rule.id) return { reason: 'Automation turned off' }
-  // Lock this person's steps: two taps at once are answered one after the other.
-  await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule.id},'opened')
-    on conflict do nothing`
-  const [flow] =
-    await db`select * from mychats.flows where thread=${thread} and rule_id=${rule.id} for update`
+  const flow = await lockFlow(db, thread, rule.id)
   const gate = rule.steps?.gate
   const set = (stage: string, taps = flow.taps) =>
     db`update mychats.flows set stage=${stage},taps=${taps},updated=now() where thread=${thread} and rule_id=${rule.id!}`
   if (step === 'open' ? !rule.steps?.open : !gate)
     return { reason: 'Button no longer in this automation' }
-  if (flow.stage === 'done') return { reason: 'Link already sent' }
+  // A link that was skipped or failed does not count: the next tap sends it.
+  if (await linkSent(db, thread, rule.id, flow.started)) return { reason: 'Link already sent' }
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
     and step='gate' and status in ('queued','sending') limit 1`
   // The first tap on the opening message; a later tap on it counts like "I followed".
   if (step === 'open' && (flow.stage === 'opened' || !gate)) {
-    if (!gate) {
-      await set('done')
-      return { step: 'final', message: finalOf(rule) }
-    }
+    if (!gate) return { step: 'final', message: finalOf(rule) }
     if (checking) return { reason: 'Already checking' }
     await set('gating')
     return { step: 'gate', due: new Date() }
@@ -215,11 +223,15 @@ async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
       : await answerTap(db, thread, button.step, rule as Rule | undefined)
   await queueTap(db, thread, ev, 'tap', rule as Rule | undefined, out)
 }
-// A DM that spells out the button this person is waiting on counts as tapping it.
+// A DM that spells out the button this person is waiting on counts as tapping it: only
+// after their opening message went out, and within the 7 days a private reply allows.
 async function typedTap(db: DB, ev: Inbound, thread: string) {
   const waiting =
     await db`select r.*, f.stage as flow_stage from mychats.flows f join mychats.rules r on r.id=f.rule_id
     where f.thread=${thread} and f.stage in ('opened','gating') and r.enabled and r.steps is not null
+      and f.started > now() - interval '7 days'
+      and exists(select 1 from mychats.events o where o.thread=f.thread and o.rule_id=f.rule_id
+        and o.step='open' and o.status='accepted' and o.created>=f.started)
     order by f.updated desc limit 5`
   for (const row of waiting as unknown as (Rule & { flow_stage: string })[]) {
     const step = row.flow_stage === 'opened' ? 'open' : 'followed'
@@ -378,6 +390,8 @@ async function gateMessage(event: Record<string, any>, thread: Record<string, an
     },
   }
 }
+// Instagram refused buttons in a private reply in the last week: send text, then try again.
+const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
 // A message without buttons: a tap button becomes "Reply …", links go into the text.
 export function plainText(m: Message) {
   const lines = (m.buttons ?? []).map((b) =>
@@ -416,7 +430,8 @@ async function send20() {
       let receipt: string
       if (event.action === 'public')
         receipt = await publicReply(thread.account, token, event.external, event.reply)
-      else if (privateReply && message.buttons && link.buttons_rejected) receipt = await asText(message)
+      else if (privateReply && message.buttons && recently(link.buttons_rejected))
+        receipt = await asText(message)
       else
         try {
           receipt = await deliver(message)
@@ -433,6 +448,8 @@ async function send20() {
           where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet'`
       }
       await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
+      if (event.step === 'final' && event.rule_id)
+        await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}`
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)
