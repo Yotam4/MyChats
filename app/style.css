@@ -880,7 +880,6 @@ footer {
   .ruleRow {
     padding: 16px 12px;
     gap: 9px;
-    flex-wrap: wrap;
   }
   .ruleRow > .tags,
   .ruleRow > small {
@@ -1067,16 +1066,35 @@ footer {
 .toolbar .search {
   max-width: 275px;
 }
+/* Name block: the name clamps to two lines, status chips sit under it. */
+.ruleName {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .ruleState {
-  color: var(--sub);
-  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 2px;
 }
-.ruleState.on {
-  color: #0b775b;
-}
-.ruleState b {
-  color: #9a5b00;
+.chip {
+  font-size: 12px;
   font-weight: 560;
+  line-height: 18px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--sub);
+  background: color-mix(in srgb, var(--sub) 12%, transparent);
+}
+.chip.on {
+  color: #0b775b;
+  background: #e3f4ee;
+}
+.chip.draft {
+  color: #8a5200;
+  background: #fdf0d9;
 }
 footer {
   flex-wrap: wrap;

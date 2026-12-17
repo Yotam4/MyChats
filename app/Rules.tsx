@@ -592,7 +592,17 @@ export default function Rules({
             <div key={r.id} className="ruleRow">
               <Icon channel={r.channel} />
               <button className="textButton" onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}>
-                <b dir="auto">{r.name}</b>
+                <b dir="auto" className="ruleName">
+                  {r.name}
+                </b>
+                <span className="ruleState">
+                  <span className={'chip' + (r.enabled ? ' on' : '')}>{r.enabled ? 'Live' : 'Off'}</span>
+                  {r.draft && (
+                    <span className="chip draft" title="Unpublished changes">
+                      Draft
+                    </span>
+                  )}
+                </span>
                 <small>
                   {r.trigger === 'dm'
                     ? 'Direct message'
@@ -611,10 +621,6 @@ export default function Rules({
                 ))}
               </div>
               <small>{r.accepted} accepted</small>
-              <span className={'ruleState' + (r.enabled ? ' on' : '')}>
-                {r.enabled ? 'Live' : 'Off'}
-                {r.draft && <b title="Unpublished changes"> · Draft</b>}
-              </span>
               <button
                 className="icon"
                 aria-label="Edit"
