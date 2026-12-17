@@ -37,9 +37,7 @@ export function stepsOf(f: Flow, channel: Channel): Steps | null {
   if (!open && !links.length) return null
   return {
     open: open ? { text: f.openText, button: f.openButton.trim() } : null,
-    gate: gate
-      ? { text: f.followText, button: f.followButton.trim(), again: f.again }
-      : null,
+    gate: gate ? { text: f.followText, button: f.followButton.trim(), again: f.again } : null,
     final: { links },
   }
 }
@@ -58,7 +56,7 @@ export function tooLong(steps: Steps | null, reply: string) {
     : ''
   return bytes(final) > 1000 || bytes(open) > 1000
 }
-export function overLimit(f: Flow, steps: Steps | null, reply: string) {
+export function overLimit(steps: Steps | null, reply: string) {
   const texts = [
     ...(steps?.open ? [steps.open.text] : []),
     ...(steps?.gate ? [steps.gate.text, steps.gate.again] : []),
@@ -116,8 +114,7 @@ function Issue({ children }: { children: React.ReactNode }) {
     </p>
   )
 }
-const recently = (at: string | null | undefined) =>
-  !!at && Date.now() - Date.parse(at) < 7 * 86400000
+const recently = (at: string | null | undefined) => !!at && Date.now() - Date.parse(at) < 7 * 86400000
 // "They will get" and "Then they get": the automation's messages.
 export function StepsEditor({
   flow,
@@ -148,16 +145,16 @@ export function StepsEditor({
     <>
       {reconnect && (
         <Issue>
-          <b>Button taps need one more permission.</b> Reconnect {channel === 'facebook' ? 'Facebook' : 'Instagram'}{' '}
-          once in Channels so MyChats hears the taps.
+          <b>Button taps need one more permission.</b> Reconnect{' '}
+          {channel === 'facebook' ? 'Facebook' : 'Instagram'} once in Channels so MyChats hears the taps.
         </Issue>
       )}
       <section className="step">
         <h3>They will get</h3>
         {tiktok ? (
           <p className="note">
-            TikTok has no buttons and no follow check, so this automation sends one message. Link
-            buttons are added to the text.
+            TikTok has no buttons and no follow check, so this automation sends one message. Link buttons
+            are added to the text.
           </p>
         ) : (
           <>
@@ -180,9 +177,8 @@ export function StepsEditor({
               </div>
               {open && recently(account?.buttons_rejected) && (
                 <Issue>
-                  <b>Instagram didn’t accept buttons in a private reply.</b> We sent the opening
-                  message with “Reply “{flow.openButton || 'the button'}” to get it” instead, so it
-                  still works.
+                  <b>Instagram didn’t accept buttons in a private reply.</b> We sent the opening message
+                  with “Reply “{flow.openButton || 'the button'}” to get it” instead, so it still works.
                 </Issue>
               )}
               {open && (
@@ -193,6 +189,7 @@ export function StepsEditor({
                       required
                       rows={3}
                       dir="auto"
+                      aria-label="Opening message text"
                       aria-describedby="open-text-count"
                       value={flow.openText}
                       onChange={(e) => change({ openText: e.target.value })}
@@ -205,6 +202,7 @@ export function StepsEditor({
                     <input
                       required
                       dir="auto"
+                      aria-label="Opening button"
                       aria-describedby="open-button-count"
                       value={flow.openButton}
                       onChange={(e) => change({ openButton: e.target.value })}
@@ -230,8 +228,8 @@ export function StepsEditor({
                 </div>
                 {gate && account?.follow_issue && (
                   <Issue>
-                    <b>We can’t read who follows you right now</b> ({account.follow_issue}). Until
-                    it’s fixed, everyone gets the follow message. Reconnect Instagram in Channels.
+                    <b>We can’t read who follows you right now</b> ({account.follow_issue}). Until it’s
+                    fixed, everyone gets the follow message. Reconnect Instagram in Channels.
                   </Issue>
                 )}
                 {gate && (
@@ -242,6 +240,7 @@ export function StepsEditor({
                         required
                         rows={3}
                         dir="auto"
+                        aria-label="Follow message"
                         aria-describedby="follow-text-count"
                         value={flow.followText}
                         onChange={(e) => change({ followText: e.target.value })}
@@ -254,6 +253,7 @@ export function StepsEditor({
                       <input
                         required
                         dir="auto"
+                        aria-label="Follow button"
                         aria-describedby="follow-button-count"
                         value={flow.followButton}
                         onChange={(e) => change({ followButton: e.target.value })}
@@ -267,6 +267,7 @@ export function StepsEditor({
                         required
                         rows={2}
                         dir="auto"
+                        aria-label="If they tap but don’t follow yet"
                         aria-describedby="again-count"
                         value={flow.again}
                         onChange={(e) => change({ again: e.target.value })}
@@ -275,8 +276,7 @@ export function StepsEditor({
                       <Count id="again-count" value={flow.again} max={MESSAGE_MAX} />
                     </label>
                     <p className="note">
-                      Each tap checks again. After 5 taps we stop answering; a new comment starts
-                      over.
+                      Each tap checks again. After 5 taps we stop answering; a new comment starts over.
                     </p>
                   </div>
                 )}
@@ -393,12 +393,13 @@ export function StepsPreview({
   const open = !tiktok && (flow.open || gate)
   const [follows, setFollows] = useState(false)
   const [opened, setOpened] = useState(false)
-  const [taps, setTaps] = useState(0)
+  // Each "I followed" tap, with whether they followed at that moment.
+  const [taps, setTaps] = useState<boolean[]>([])
   const restart = () => {
     setOpened(false)
-    setTaps(0)
+    setTaps([])
   }
-  useEffect(restart, [open, gate, sample, hit, follows])
+  useEffect(restart, [open, gate, sample, hit])
   const final: Line = tiktok
     ? {
         kind: 'bot',
@@ -412,7 +413,8 @@ export function StepsPreview({
     { kind: 'meta', text: comment ? 'Comment' : 'Incoming DM' },
     { kind: 'them', text: sample || 'Add a keyword to try a message' },
   ]
-  if (!hit) lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
+  if (!hit)
+    lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
   else {
     if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
     if (!open) lines.push(final)
@@ -430,22 +432,25 @@ export function StepsPreview({
           lines.push({
             kind: 'card',
             text: flow.followText || 'Write the follow message',
-            tap: { title: button, act: 'followed', live: taps === 0 },
+            tap: { title: button, act: 'followed', live: !taps.length },
           })
-          for (let i = 1; i <= taps; i++) {
+          for (let i = 1; i <= taps.length; i++) {
             lines.push({ kind: 'me', text: button })
             if (i > 5) {
-              lines.push({ kind: 'quiet', text: 'No reply: stopped after 5 taps. A new comment starts over.' })
+              lines.push({
+                kind: 'quiet',
+                text: 'No reply: stopped after 5 taps. A new comment starts over.',
+              })
               break
             }
-            if (follows) {
+            if (taps[i - 1]) {
               lines.push(final)
               break
             }
             lines.push({
               kind: 'card',
               text: flow.again || 'Write what they get if they don’t follow yet',
-              tap: { title: button, act: 'followed', live: i === taps },
+              tap: { title: button, act: 'followed', live: i === taps.length },
               note: i === 5 ? '5th tap: the next tap gets no reply' : undefined,
             })
           }
@@ -474,7 +479,9 @@ export function StepsPreview({
                     type="button"
                     dir="auto"
                     disabled={!m.tap.live}
-                    onClick={() => (m.tap!.act === 'open' ? setOpened(true) : setTaps((n) => n + 1))}
+                    onClick={() =>
+                      m.tap!.act === 'open' ? setOpened(true) : setTaps((t) => [...t, follows])
+                    }
                   >
                     {m.tap.title}
                   </button>

@@ -20,6 +20,7 @@ import {
   type Verdict,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
+import { flowOf, overLimit, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -65,6 +66,7 @@ function Editor({
   run: Task
 }) {
   const [r, set] = useState(initial)
+  const [flow, setFlow] = useState(() => flowOf(initial.steps))
   const [keys, setKeys] = useState(initial.keywords.join(', '))
   const [exclude, setExclude] = useState(initial.exclusions.join(', '))
   const [test, setTest] = useState('')
@@ -93,10 +95,15 @@ function Editor({
   function patch(d: Partial<Rule>) {
     set({ ...r, ...d })
   }
-  const rule = { ...r, keywords: r.mode === 'any' ? [] : split(keys), exclusions: split(exclude) }
+  const rule = {
+    ...r,
+    keywords: r.mode === 'any' ? [] : split(keys),
+    exclusions: split(exclude),
+    steps: stepsOf(flow, r.channel),
+  }
   const any = r.mode === 'any'
-  const characters = [...r.reply].length
   const bytes = new TextEncoder().encode(r.reply).length
+  const invalid = rule.steps ? overLimit(rule.steps, r.reply) : bytes > 1000
   const sample = test || rule.keywords[0] || ''
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
@@ -112,6 +119,8 @@ function Editor({
       x.exclusions,
       x.reply,
       x.priority,
+      // Saved steps come back with their keys reordered: compare them as the editor builds them.
+      stepsOf(flowOf(x.steps), x.channel),
     ])
   const dirty = editable(rule) !== editable(initial)
   const live = !!r.enabled
@@ -350,26 +359,14 @@ function Editor({
                 </label>
               </details>
             </section>
-            <section className="step">
-              <h3>Send a private reply</h3>
-              <label>
-                <span className="srOnly">Private reply</span>
-                <textarea
-                  aria-label="Private reply"
-                  required
-                  rows={4}
-                  dir="auto"
-                  placeholder="Write the message to send"
-                  value={r.reply}
-                  onChange={(e) => patch({ reply: e.target.value })}
-                />
-                <small className={bytes > 1000 ? 'error' : ''}>
-                  {bytes > 1000
-                    ? 'Too long for Instagram. Shorten the message.'
-                    : characters + (characters === 1 ? ' character' : ' characters')}
-                </small>
-              </label>
-            </section>
+            <StepsEditor
+              flow={flow}
+              change={(d: Partial<Flow>) => setFlow({ ...flow, ...d })}
+              channel={r.channel}
+              reply={r.reply}
+              setReply={(reply) => patch({ reply })}
+              account={account}
+            />
           </div>
           <aside className="preview">
             <div className="testPanel stack">
@@ -391,22 +388,14 @@ function Editor({
                     </small>
                   </div>
                 </header>
-                <div className="exchange">
-                  <small>{comment ? 'Comment' : 'Incoming DM'}</small>
-                  <div className="bubble" dir="auto">
-                    {sample || 'Add a keyword to try a message'}
-                  </div>
-                  <small className="right">Private reply</small>
-                  {hit ? (
-                    <div className="bubble sent" dir="auto">
-                      {r.reply || 'Write your private reply'}
-                    </div>
-                  ) : (
-                    <p className="right note">
-                      {sample ? 'No reply for this message' : 'Waiting for a match'}
-                    </p>
-                  )}
-                </div>
+                <StepsPreview
+                  flow={flow}
+                  channel={r.channel}
+                  reply={r.reply}
+                  sample={sample}
+                  hit={hit}
+                  comment={comment}
+                />
               </div>
               <label>
                 Test this rule
@@ -461,11 +450,11 @@ function Editor({
                 ? 'Live. Edits wait as a draft until you publish.'
                 : 'Off. Nothing is sent until it goes live.'}
           </span>
-          <button disabled={bytes > 1000}>{live ? 'Save draft' : 'Save rule'}</button>
+          <button disabled={invalid}>{live ? 'Save draft' : 'Save rule'}</button>
           <button
             type="button"
             className="primary"
-            disabled={bytes > 1000 || !ready || (live && !dirty && !hasDraft)}
+            disabled={invalid || !ready || (live && !dirty && !hasDraft)}
             onClick={(e) => {
               if (!e.currentTarget.form?.reportValidity()) return
               save(live ? 'publish' : 'live')
