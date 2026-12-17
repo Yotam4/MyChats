@@ -31,6 +31,7 @@ export async function browserApp(t) {
   const seen = {
     refreshes: 0,
     sends: [],
+    publicReplies: [],
     registered: [],
     errors: [],
     emails: [],
@@ -146,8 +147,19 @@ export async function browserApp(t) {
               text: 'Old question',
               timestamp: new Date(Date.now() - 86400000),
             },
+            {
+              id: '124',
+              from: { id: '304', username: 'older_reader' },
+              text: 'Where is this?',
+              timestamp: new Date(Date.now() - 8 * 86400000),
+            },
           ],
         })
+      if (pathname.endsWith('/11/conversations')) return json({ data: [] })
+      if (pathname.endsWith('/124/replies') && init.method === 'POST') {
+        seen.publicReplies.push(JSON.parse(init.body).message)
+        return json({ id: 'public-receipt' })
+      }
       if (pathname.endsWith('/11/messages')) {
         seen.sends.push(JSON.parse(init.body))
         return json({ message_id: 'receipt' })
@@ -252,7 +264,7 @@ export async function browserApp(t) {
       await route.abort().catch(() => {})
     }
   })
-  const idle = () => page.getByRole('progressbar').waitFor({ state: 'hidden' })
+  const idle = () => page.locator('.busy').waitFor({ state: 'hidden' })
   const settle = async () => {
     await idle()
     await Promise.all(pending.splice(0))

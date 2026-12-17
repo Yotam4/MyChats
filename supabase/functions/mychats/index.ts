@@ -22,6 +22,7 @@ import {
   recover,
   replyWindow,
 } from './store.ts'
+import { advance, confirm, control, preview, startBatch, step } from './batches.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -256,6 +257,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
     connections: info.connections ?? [],
     rules: info.rules ?? [],
     settings: { reply_window_hours: Math.round((await replyWindow(sql)) / 3600000) },
+    batches: await batches(),
   }
   if (summary) return { ...base, threads: [], events: [] }
   // The next poll asks only for what changed after this point. The overlap covers
@@ -268,7 +270,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
           e.created,e.media,e.outcome,e.review_note
         from mychats.events e join mychats.threads t on t.id=e.thread
         join mychats.channels c using(channel,account)
-        where e.changed > ${since}
+        where e.changed > ${since} and not (e.batch is not null and e.status in ('held','skipped'))
         order by e.changed desc limit ${DELTA_LIMIT}
       )
       select
@@ -298,6 +300,8 @@ async function workspace(email: string, summary: boolean, since?: Date) {
         e.created,e.media,e.outcome,e.review_note
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
+      -- Catch-up rows waiting for confirm, or skipped by it, live on the catch-up screen.
+      where true and not (e.batch is not null and e.status in ('held','skipped'))
       order by e.created desc,e.id desc limit 500
     ), contacts as (
       (select t.id from mychats.threads t join mychats.channels c using(channel,account)
@@ -313,6 +317,27 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 const DELTA_LIMIT = 500
+// Open catch-ups and those that ended in the last week, with a tally of their replies.
+async function batches() {
+  return await sql`
+    select b.id,b.media,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,b.unreadable,b.issue,b.public_enabled,
+      b.public_texts,b.custom_reply,b.rule_id,b.since,b.created,b.finished,
+      coalesce((select json_object_agg(k, n) from (
+        select e.status || ':' || e.action as k, count(*)::int as n from mychats.events e
+        where e.batch=b.id group by 1) x), '{}') as counts
+    from mychats.batches b
+    where b.finished is null or b.finished > now() - interval '7 days'
+    order by b.created desc limit 20`
+}
+const catchUp = z
+  .object({
+    rule_id: uuid.nullable(),
+    custom_reply: text.nullable(),
+    since: z.iso.datetime({ offset: true }).nullable(),
+    public_enabled: z.boolean(),
+    public_texts: z.array(text.max(300)).max(4),
+  })
+  .refine((o) => !!o.rule_id !== !!o.custom_reply, 'Choose an automation or write a reply.')
 function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
   if (login === 'unified' && !verifiedAt)
     throw new Problem(
@@ -463,6 +488,20 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
  where e.thread=t.id and e.id=${uuid.parse(b.id)} and e.kind<>'manual'
  and e.status not in ('queued','sending') returning e.id`
     if (!updated.length) throw new Problem('Case unavailable or still sending. Refresh the workspace.')
+  } else if (action === 'batch-start') {
+    const id = await startBatch(z.string().regex(/^\d+$/).parse(b.media), user.id)
+    EdgeRuntime.waitUntil(step(id))
+    return { id }
+  } else if (action === 'batch-preview') {
+    return await preview(uuid.parse(b.id), catchUp.parse(b.options))
+  } else if (action === 'batch-confirm') {
+    const result = await confirm(uuid.parse(b.id), catchUp.parse(b.options), user.id)
+    EdgeRuntime.waitUntil(drain())
+    return result
+  } else if (action === 'batch-pause' || action === 'batch-resume' || action === 'batch-cancel') {
+    const to = action.slice(6) as 'pause' | 'resume' | 'cancel'
+    await control(uuid.parse(b.id), to)
+    if (to === 'resume') EdgeRuntime.waitUntil(drain())
   } else if (action === 'discover' || action === 'media') {
     const [link] =
       await sql`select account,token_secret from mychats.channels where channel='instagram' and token_secret is not null and issue is null and (expires is null or expires>now())`
@@ -605,7 +644,7 @@ Deno.serve(async (req) => {
       const [valid] =
         await sql`select 1 from mychats.runtime r join vault.decrypted_secrets s on r.worker_secret=s.id where s.decrypted_secret=${req.headers.get('x-worker-secret')}`
       if (!valid) throw new Problem('Unauthorized.', 401)
-      EdgeRuntime.waitUntil(recover())
+      EdgeRuntime.waitUntil(Promise.allSettled([advance(), recover()]))
       return new Response('OK')
     }
     if (req.headers.get('origin') !== origin) throw new Problem('Invalid origin.', 403)

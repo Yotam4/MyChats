@@ -328,6 +328,14 @@ Tests `tests/catchup.test.mjs`: 2,500 synthetic comments over 3 posts, 40 people
 publicly answered, 20 opted out, 200 older than 7 days → preview counts exact; confirm → drain under a fake clock: no
 duplicates per person/post, live comment injected mid-run sends first, pause stops, cancel skips remainder. Prints table.
 
+**As built (2026-12-17):** `answeredIn` became `lastMessageTo` (returns the time of the account's last message,
+compared per comment). No separate `one_public_per_comment` index: a comment is one event row, so
+`unique(thread,kind,external)` already allows one reply of either kind per comment. Added: `batches.lease` (one worker
+per step), `batches.total` (Instagram's comment count, for progress), `events.answered`, a 60-per-hour public reply
+budget (anti-spam; not in the spec), catch-up skipping the rule-live check (the owner confirmed), and `events_due`
+re-keyed to `(lane, action, occurred, id)` so catch-up sends private replies oldest-first before they expire.
+Comments skipped earlier (e.g. "Reply expired" during an outage) join a new catch-up.
+
 ### Task 4.3: UI `app/CatchUp.tsx`
 
 Per approved mock; Recovery's scan button routes here. E2E journey: scan → preview → toggle public → confirm → progress.

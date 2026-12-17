@@ -41,6 +41,27 @@ export type Item = {
   outcome: string
   review_note: string | null
 }
+export type Batch = {
+  id: string
+  media: string
+  status: 'scanning' | 'checking' | 'ready' | 'sending' | 'paused' | 'cancelled' | 'done' | 'failed'
+  total: number
+  scanned: number
+  people: number
+  checked: number
+  dm_check: 'ok' | 'unavailable'
+  unreadable: number
+  issue: string | null
+  public_enabled: boolean
+  public_texts: string[]
+  custom_reply: string | null
+  rule_id: string | null
+  since: string | null
+  created: string
+  finished: string | null
+  // "status:action" → number of comments, e.g. "accepted:private".
+  counts: Record<string, number>
+}
 export type Workspace = {
   email: string
   rules: (Rule & { accepted: number; draft?: Rule | null })[]
@@ -49,6 +70,7 @@ export type Workspace = {
   events: Item[]
   // Missing while the server is older than this app.
   settings?: { reply_window_hours: number }
+  batches?: Batch[]
   // Where the next poll picks up; `full` asks for a complete reload.
   cursor?: string
   full?: boolean

@@ -45,6 +45,12 @@ export class Transient extends Problem {
     super('Provider temporarily unavailable. Retrying automatically.', 503)
   }
 }
+// Meta refused the request for a reason other than limits or outages; `code` is Graph's.
+export class Rejected extends Problem {
+  constructor(public code: string) {
+    super('Provider rejected request (' + code + '). Check permissions and account settings.', 422)
+  }
+}
 const THROTTLE_CODES = new Set([4, 17, 32, 613])
 // Minutes until access returns, from Meta's usage headers, in milliseconds.
 function regainAccess(res: Response) {
@@ -242,10 +248,7 @@ async function call(
       throw new Transient()
     // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
     if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
-    throw new Problem(
-      'Provider rejected request (' + code + '). Check permissions and account settings.',
-      422,
-    )
+    throw new Rejected(code)
   }
   if (stage === 'account_subscription' && data.success !== true) loginFailure(stage, status)
   return data
@@ -534,7 +537,7 @@ export async function media(account: string, token: Tokens) {
   const { data } = await call(
     graphFor('instagram', token, account) +
       account +
-      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url&limit=50',
+      '/media?fields=id,caption,permalink,timestamp,media_product_type,media_type,media_url,thumbnail_url,comments_count&limit=50',
     { headers: bearer(token.access) },
   )
   return data.map((item: Record<string, string>) => ({
@@ -543,6 +546,7 @@ export async function media(account: string, token: Tokens) {
     date: item.timestamp,
     url: item.permalink,
     thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
+    comments: Number(item.comments_count) || 0,
   }))
 }
 export async function send(
@@ -580,4 +584,79 @@ export async function comments(account: string, token: Tokens, post: string) {
   )
   if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')
   return { items: page.data.slice(0, 100), more: !!page.paging?.next }
+}
+
+// Catch-up reads one page of top-level comments, with who replied under each one.
+export type CommentItem = {
+  id: string
+  from?: { id?: string; username?: string }
+  text?: string
+  timestamp?: string
+  replies?: { data?: { from?: { id?: string } }[] }
+}
+export async function commentPage(account: string, token: Tokens, post: string, after?: string) {
+  const page = await call(
+    query(graphFor('instagram', token, account) + post + '/comments', {
+      fields: 'id,from,text,timestamp,replies.limit(100){from}',
+      limit: '100',
+      ...(after ? { after } : {}),
+    }),
+    { headers: bearer(token.access) },
+  )
+  if (!Array.isArray(page.data)) throw new Problem('Instagram did not return a comment page.')
+  const next = page.paging?.next ? page.paging?.cursors?.after : undefined
+  return { items: page.data as CommentItem[], after: next ? String(next) : undefined }
+}
+// Meta writes "+0000"; make it a time Date.parse reads everywhere.
+const graphTime = (s: unknown) => Date.parse(String(s ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'))
+// When the account last messaged this person after `since` (from any tool: MyChats, ManyChat,
+// by hand), or null. Newest first: pages back until a reply from the account or a message
+// older than `since`, at most 6 pages.
+export async function lastMessageTo(account: string, token: Tokens, person: string, since: number) {
+  const api = graphFor('instagram', token, account)
+  const page = await call(
+    query(api + account + '/conversations', {
+      platform: 'instagram',
+      user_id: person,
+      fields: 'id,messages.limit(100){from,created_time}',
+    }),
+    { headers: bearer(token.access) },
+  )
+  let last: number | null = null
+  for (const conversation of Array.isArray(page.data) ? page.data : []) {
+    let messages = conversation?.messages
+    for (let pages = 0; messages && pages < 6; pages++) {
+      let older = false
+      for (const message of messages.data ?? []) {
+        const at = graphTime(message?.created_time)
+        if (!Number.isFinite(at)) continue
+        if (at < since) older = true
+        else if (String(message?.from?.id) === account) {
+          if (last === null || at > last) last = at
+          older = true
+          break
+        }
+      }
+      const after = messages.paging?.next && messages.paging?.cursors?.after
+      if (older || !after || !conversation.id) break
+      messages = await call(
+        query(api + conversation.id + '/messages', {
+          fields: 'from,created_time',
+          limit: '100',
+          after: String(after),
+        }),
+        { headers: bearer(token.access) },
+      )
+    }
+  }
+  return last
+}
+// A public reply under a comment.
+export async function publicReply(account: string, token: Tokens, comment: string, text: string) {
+  const result = await call(
+    graphFor('instagram', token, account) + comment + '/replies',
+    post({ message: text }, bearer(token.access)),
+  )
+  if (!result.id) throw Error('No receipt')
+  return String(result.id)
 }
