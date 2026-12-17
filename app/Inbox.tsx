@@ -75,8 +75,8 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
   const [channel, change] = useState('')
   const latest = new Map<string, string>()
   for (const item of ws.events)
-    // A follow-up still waiting has nothing to show yet.
-    if (!latest.has(item.thread) && !(item.kind === 'followup' && item.status === 'queued'))
+    // A follow-up that is waiting or was skipped has nothing to show.
+    if (!latest.has(item.thread) && !(item.kind === 'followup' && !item.reply))
       latest.set(item.thread, item.body || item.reply || 'Non-text message')
   const [filter, find] = useState('')
   const list = ws.threads.filter(
