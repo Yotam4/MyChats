@@ -49,6 +49,8 @@ After step 5, use Meta's webhook test for the Instagram object. Refresh **Channe
 
 **Troubleshooting a failed return**
 
+If the workspace read fails after authorization, choose **Reload workspace**. This reads the saved accounts again without repeating the one-time token exchange. If Meta did not confirm the webhook subscription, check the callback, messages and comments permissions before reconnecting. A failed reconnect preserves the previous saved grant.
+
 Meta's consent screen can finish before MyChats has the information required to save a connection. A Meta error number alone cannot identify the failing request. Check the step shown in MyChats before trying again.
 
 On Android, open MyChats directly in Chrome and start under **Channels → Instagram**. If the return opens in another browser with no pending login, sign in there and start a new connection. Never copy a return URL between browsers. Each login works once in the initiating tab for ten minutes.

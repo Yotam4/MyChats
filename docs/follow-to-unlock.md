@@ -1,10 +1,17 @@
 # Instagram follow-to-unlock review
 
-In **Automations → New automation**, select an Instagram comment trigger. Choose a post or Reel, enter keywords and switch on **Require a follow** (שליחה לעוקבים בלבד). Choose Hebrew or English for the prompts. Write the final text or link in **Message after verification**. Select the three simulated follow states in the preview. Saving a rule always leaves it off.
+## Set up a post or Reel
 
-The switch starts off for new and existing rules. With it off, eligible comments still receive the configured reply directly. Changing channel or trigger clears the gate. The Inbox badge is a separate read-only feature. Its displayed value never authorizes delivery.
+1. Open **Automations → Browse posts**, select the post or Reel and choose **New automation**. You can also pick the post from an Instagram comment rule. Enter the name and keywords.
+2. Turn on **Require a follow** (שליחה לעוקבים בלבד). Choose Hebrew or English for the automatic prompts. **Everyone gets the same neutral opening DM first**, including existing followers and previous DM contacts. The conversation waits for their reply. There is no follower lookup before this reply.
+3. Write **A** for verified followers and **B** for the request to follow. Use **Link format** in A to share one destination across A and C. With **Text only**, a URL pasted inside the text belongs only to that text.
+4. Leave **Reuse message A** and **Reuse request B** checked to repeat those messages after a recheck. Uncheck either to write **C** or **D** independently. Changing prompt language preserves authored text. Translate custom copy yourself.
+5. In **Live preview**, test the opening, the first two outcomes, both recheck paths and **Unknown** with a matching comment. The preview shows a sample code and the opening button only when available. It uses the same message renderer as the worker, without reading a real profile or sending anything.
+6. **Save rule** pauses the rule, including an edit to a live rule. Reopen it after refresh to verify the text. [Duplicate to another post](post-workspace.md) copies the reuse choices, custom messages and link into a separate paused rule for another post. Activation requires separate approval and account verification.
 
-**Non-follower prompt** edits the first line shown after a verified false. **Reset prompt** restores the selected language's default. Keep it to 160 characters and 600 UTF-8 bytes. MyChats checks for links, handles, line breaks and copies of the final message. Keep sensitive material out of this line. The verified profile, recheck instructions and code come from the system. **Use map example** fills the final body and button label. In Hebrew these are “הנה המפה של אל המעיין! 🗺️” and “לפתיחת המפה”. Supply the authorized HTTPS destination. [Duplicating to another post](post-workspace.md) copies the text and link into a paused draft.
+The follow requirement defaults to off. Ordinary rules keep sending their configured reply directly on eligible events. Turning the gate off or changing the trigger clears B, C, D and the separate link settings. The main reply stays in place.
+
+B and D are limited to one line, 160 characters and 600 UTF-8 bytes each. Keep links, handles and the final messages out of these requests. MyChats checks both requests against A and C and adds the verified profile and recheck instructions. **Reset prompt** restores B in the selected language. **Use map example** fills the A message and button label. In Hebrew these are “הנה המפה של אל המעיין! 🗺️” and “לפתיחת המפה”. Supply your approved HTTPS destination.
 
 ## Choose how to share the destination
 
@@ -20,19 +27,23 @@ Meta documents a 640-character template body limit. MyChats also limits the mess
 
 Meta documents that the Button Template is unavailable on Instagram web. MyChats does not guess the recipient's device. Website taps open the destination and never count as inbound consent, follow verification or a new reply window. The opening and recheck Quick Replies have separate typed alternatives. A website button cannot replace either action.
 
-## Conversation
+## Conversation and eligibility
 
-1. A qualifying comment can send one private invitation addressed to the comment ID. The invitation contains a short typed response and, when separately allowed, an Instagram Quick Reply. It never includes the promised content. This step does not read the user's profile.
-2. The recipient must send a matching reply. The desktop fallback is the exact phrase shown in the invitation, such as `YES A27B50E1` or `כן A27B50E1`. Each accepted prompt has its own random code. A new check replaces the code. Buttons carry the full opaque value in `message.quick_reply.payload`. A button title alone, a Generic Template postback, a link click and an unrelated keyword do not authorize a check.
-3. A fresh read of `is_user_follow_business` on the sender's Instagram-scoped ID determines the response.
-
-| Result | Response |
+| Input and evidence | What happens |
 | --- | --- |
-| Boolean true | Send the saved message to that sender once. |
-| Boolean false | Show the @ela.maayan profile URL and a separate **עקבתי, בדקו שוב** or **I followed, recheck** reply plus a new typed code. |
-| Missing, malformed, denied or unavailable | Explain that verification failed. Offer another check. Keep the saved message private. |
+| Eligible matching comment | One private invitation addressed to the comment ID. Identical text, typed code and any button title across the current campaign. No profile read, request to follow or destination. |
+| Previous DM, Inbox badge, prior follow check, app authorization, profile or website visit | None of these advances the flow. No reminders. |
+| Accepted invitation plus an eligible signed inbound reply | Read `is_user_follow_business` on this sender’s Instagram-scoped ID using the same account and current grant. |
+| Fresh true before a follow request, even after unknown | **A** once. No follow request. |
+| First verified false | **B** with the @ela.maayan profile URL, **I followed, recheck** (עקבתי, בדקו שוב) and a typed alternative. Wait for the recipient. |
+| Requested recheck after B or D, fresh true | **C** once. Use A by default, or the custom text with the same structured destination. |
+| Requested recheck after B or D, fresh false | **D** with a new code and profile link. Reuse B by default, or use the separate request. Following may take time to register. |
+| Missing, null, malformed or wrong-sender answer, profile permission denial, timeout or 429 | Unknown. If sending remains eligible, offer **Check again** (בדקו שוב) with a new code. No assertion, profile URL or destination. An earlier accepted B still counts after unknown. |
+| Revoked token, generation change, rule edit, pause, opt-out, human takeover or expired window | Withhold the response. A revoked grant requires reconnecting. Revalidate after the lookup. |
 
-The preview uses sample codes. Copying a preview code into Instagram grants no access.
+The first text response must match the invitation, for example `YES A27B50E1` or `כן A27B50E1`. The eight visible hexadecimal characters are a campaign reference scoped to the rule revision and connection generation. They are never a credential. The signed sender must have their own unconsumed accepted prompt in the current thread. The hidden Quick Reply payload is unique per prompt and must match in full. A button title alone, a link, a generic postback, a malformed button and an unrelated keyword cannot advance a prompt. Desktop users can type the exact current phrase. Rechecks use a new `CHECK` or `בדיקה` code each time. A code for another campaign cannot select the most recent conversation by accident.
+
+This review allows four checks in a rolling minute, up to eight per conversation and campaign revision, including the initial check. The fourth rapid negative or unknown answer asks the recipient to wait a minute. Earlier retries are skipped without consuming that code. The last eligible true still releases the message once. An eighth negative or unknown ends with a neutral limit notice and no further control. There is no timer or automated retry. These limits are MyChats choices.
 
 ## Delivery boundaries
 
@@ -44,12 +55,14 @@ Only a fresh true may attach the website button. The worker sends one request to
 
 ## Review and controlled proof
 
-The review is based on the read-only badge revision `bc9ee64`. The branch-specific rule in `vercel.json` disables Git deployments for `review/instagram-follow-to-unlock` only. Run `npm run verify` locally. The tests use a disposable database, signed synthetic webhooks, mocked Unified Login and intercepted API requests. Only the fixture sets the review flags. No production changes are part of this review.
+The four editable outcomes build on review revision `22ba229`. The branch-specific rule in `vercel.json` disables Git deployments for `review/instagram-follow-to-unlock` only. The tests use a disposable database, signed synthetic webhooks, mocked Unified Login and intercepted API requests. Only the fixture sets the review flags. No production changes are part of this review.
+
+The operator can test every path locally with `npm run verify`. The run for this change passed 45 unit and integration tests, 43 Chromium tests, the Deno check and the TypeScript and Vite build. It compared identical opening text across three recipients with different histories, checked zero profile reads before consent and exercised both languages, two campaigns, distinct rechecks, limits, revoked access, ambiguous receipts, edits, duplication, recovery and deep links. The database and provider responses were synthetic.
 
 The combined branch requires the full [migration sequence and rollback precautions](post-workspace.md#release-and-rollback). Keep all three server settings below unset during ordinary review. No additional Meta permissions, subscriptions or Page tokens are assumed.
 
 1. **Live account proof.** After separate authorization, confirm the exact intended professional account remains connected after reload through Unified Login. Confirm messaging access. With automated replies off, have two consenting testers, one known follower and one known non-follower, send separate new DMs. Check that the read-only badge returns explicit true and false respectively. A comment alone must remain unknown. Stop if either result is missing or wrong.
-2. **Typed control.** In an independently approved, isolated pilot with only a designated test post and testers, pin `MYCHATS_FOLLOW_UNLOCK_ACCOUNT` to the verified account privately. Leave `MYCHATS_FOLLOW_OPENING_BUTTON` unset. Check one invitation per comment and no promised content before opt-in. Have each tester type the exact current code. Verify the follower receives the final message once. For the non-follower, opening the profile URL must do nothing. After following, a new typed check or real recheck reply must obtain fresh true before delivery. Repeated taps must not deliver twice.
+2. **Typed control.** In an independently approved, isolated pilot with only a designated test post and testers, pin `MYCHATS_FOLLOW_UNLOCK_ACCOUNT` to the verified account privately. Leave `MYCHATS_FOLLOW_OPENING_BUTTON` unset. Compare the exact opening text for a first-time commenter, a previous DM contact and a known follower in the same campaign. Verify zero automatic profile reads before a qualifying reply. Have each tester type the exact current code. Verify the follower receives the final message once. For the non-follower, opening the profile URL must do nothing. Use a recheck before following to verify D. After following, use the latest code or recheck button and require fresh true for C. Repeat with both reuse settings and with custom C and D. Repeated taps must not deliver twice.
 3. **First mobile button proof.** Use a separate eligible test post and fresh interaction. Only in an authorized pilot, set `MYCHATS_FOLLOW_OPENING_BUTTON` to `true`. Verify Meta accepts Quick Replies specifically on the first private reply to a comment, the app displays the button, and tapping it produces a signed inbound `messages` event with the expected payload, sender and recipient. Confirm the follow-up is eligible under Meta's window. Success with typed replies or later buttons does not establish this. If unsupported, keep the opening button off. Never send a second invitation to compensate for uncertain delivery.
 4. **Finish the pilot.** Pause the test automation and remove the pilot settings. Record only outcomes, times and counts, without credentials, identifiers, webhook bodies or message text. Keep general activation locked pending review.
 
@@ -64,9 +77,12 @@ All boxes require separate live authorization. Run each journey on a fresh, elig
 - [ ] Check the same conversations on Instagram web and document what is visible. Treat the button as unsupported there. Do not trigger a compensating DM. Test the separate mobile opening Quick Reply as described above. Recheck the Hebrew and English label, destination and Inbox outcome.
 - [ ] Confirm the two testers' observed results against the provider receipts. On rejection, timeout, missing receipt or unexpected behavior, stop and review. Pause both pilot campaigns, clear pilot settings and obtain approval before any broader use.
 
-## References
+## Evidence and limits
 
-- [Manychat's comment automation](https://help.manychat.com/en/articles/17742050-quick-automation-grow-followers-from-comments) describes the opening DM, opt-in, follow request and final message.
+[Manychat’s quick automation](https://help.manychat.com/en/articles/17742050-quick-automation-grow-followers-from-comments) puts the Opening DM and opt-in before the follow check. Its [advanced trigger](https://help.manychat.com/en/articles/17741897-instagram-post-and-reel-comments-trigger) describes an optional condition before a private reply. That example supplies no evidence of a fresh read for first-time commenters under this connection. MyChats always uses the opening first. A comment does not grant profile consent. Meta permits one private reply within seven days for eligible post and Reel comments and requires a response before follow-up within 24 hours. MyChats uses the tighter limits above.
+
+The [Mobbin trigger flow](https://mobbin.com/flows/d553aa32-0b01-48c9-813f-dbb72f03b2aa?tab=screens) and [preview flow](https://mobbin.com/flows/abae47e8-fde6-465f-afc3-acae22a6a109?tab=screens) informed the step cards and adjacent preview. The controls and copy are implemented locally.
+
 - [Meta Quick Replies](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/features/quick-replies) documents the message payload and desktop limitation. [Private replies](https://developers.facebook.com/documentation/instagram-platform/private-replies) have separate constraints.
 - [Instagram Messaging changelog](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/changelog/) lists `web_url`. The [Button Template reference](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/button-template/) describes the payload and web limitation. Its Page-token example does not establish compatibility with this account's saved Unified Login grant.
 - [User Profile API](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/features/user-profile) shows a Page-token example. [Unified Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication) uses a business integration system-user token. The field's availability on the exact grant remains a live test.
