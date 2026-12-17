@@ -25,6 +25,8 @@ const rules: Record<string, Rule> = {
   exact: { ...base, mode: 'exact', keywords: ['כן'] },
   any: { ...base, mode: 'any', exclusions: ['ספאם', 'spam'] },
   family: { ...base, keywords: ['👨'] },
+  short: { ...base, keywords: ['רק'] },
+  flag: { ...base, keywords: ['🇮🇱'] },
 }
 const rows: { rule: string; text: string; expect: boolean }[] = JSON.parse(
   readFileSync('tests/fixtures/comments.json', 'utf8'),

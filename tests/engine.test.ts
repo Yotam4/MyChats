@@ -542,3 +542,38 @@ test('Hebrew prefixes, endings switch, emoji keywords and explanations', () => {
   })
   assert.equal(explain(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר למדריך').excludedBy, 'מחיר')
 })
+
+test('Review round 1: emoji never break words, commands or saved rules', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  // Opt-out and takeover words still work with an emoji beside them.
+  assert.equal(command('STOP 🛑'), 'stop')
+  assert.equal(command('עצור 🙏'), 'stop')
+  assert.equal(command('human ❤️'), 'human')
+  // Word keywords ignore emoji in the comment, as before.
+  assert.ok(matches(r(['link'], { mode: 'exact' }), 'LINK 🔥🔥'))
+  assert.ok(matches(r(['send link']), 'send 🔥 link'))
+  assert.ok(matches(r(['link🔥']), 'link'))
+  // Short Hebrew keywords take no prefixes; prefixes follow Hebrew order.
+  assert.ok(!matches(r(['רק']), 'מרק חם'))
+  assert.ok(!matches(r(['כן']), 'לכן'))
+  assert.ok(!matches(r(['מה']), 'במה'))
+  assert.ok(!matches(r(['ספר']), 'המספר'))
+  assert.ok(matches(r(['ספר']), 'והספר'))
+  // Exclusions take prefixes but never endings.
+  assert.ok(matches(r(['מדריך'], { exclusions: ['מחיר'], endings: true }), 'מדריך מחירון'))
+  assert.ok(!matches(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר של המדריך'))
+  // Flags and keycaps are keywords of their own.
+  assert.ok(matches(r(['🇮🇱']), 'עם ישראל 🇮🇱🇮🇱'))
+  assert.ok(!matches(r(['🇮🇱']), 'ישראל'))
+  assert.ok(matches(r(['1️⃣']), 'option 1️⃣'))
+  assert.ok(!matches(r(['1️⃣']), 'option 1'))
+  // Endings: at most four more letters, never for numbers.
+  assert.ok(!matches(r(['info'], { endings: true }), 'information'))
+  assert.ok(!matches(r(['123'], { endings: true }), '1234'))
+  assert.ok(matches(r(['מדריך'], { endings: true }), 'למדריכים'))
+})

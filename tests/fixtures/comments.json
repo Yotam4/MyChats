@@ -523,5 +523,75 @@
 "rule": "family",
 "text": "👩",
 "expect": false
+},
+{
+"rule": "link",
+"text": "LINK 🔥🔥",
+"expect": true
+},
+{
+"rule": "link",
+"text": "הלינק 🔥",
+"expect": true
+},
+{
+"rule": "link",
+"text": "send 🔗 link",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כן 🙏",
+"expect": true
+},
+{
+"rule": "exact",
+"text": "כן!! ❤️",
+"expect": true
+},
+{
+"rule": "short",
+"text": "רק",
+"expect": true
+},
+{
+"rule": "short",
+"text": "מרק חם",
+"expect": false
+},
+{
+"rule": "short",
+"text": "לכן",
+"expect": false
+},
+{
+"rule": "short",
+"text": "רק תשלחו",
+"expect": true
+},
+{
+"rule": "flag",
+"text": "🇮🇱",
+"expect": true
+},
+{
+"rule": "flag",
+"text": "עם ישראל חי 🇮🇱🇮🇱",
+"expect": true
+},
+{
+"rule": "flag",
+"text": "ישראל",
+"expect": false
+},
+{
+"rule": "guideEndings",
+"text": "מדריכונים",
+"expect": true
+},
+{
+"rule": "guideEndings",
+"text": "guidelines",
+"expect": false
 }
 ]

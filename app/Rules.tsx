@@ -91,7 +91,7 @@ function Editor({
   function patch(d: Partial<Rule>) {
     set({ ...r, ...d })
   }
-  const rule = { ...r, keywords: split(keys), exclusions: split(exclude) }
+  const rule = { ...r, keywords: r.mode === 'any' ? [] : split(keys), exclusions: split(exclude) }
   const any = r.mode === 'any'
   const characters = [...r.reply].length
   const bytes = new TextEncoder().encode(r.reply).length
@@ -224,7 +224,7 @@ function Editor({
               <label>
                 Reply to
                 <select
-                  aria-label="Reply to"
+                  aria-describedby={r.mode === 'any' ? 'any-hint' : undefined}
                   value={r.mode}
                   onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
                 >
@@ -235,7 +235,7 @@ function Editor({
                   <option value="exact">{comment ? 'Exact comment' : 'Exact message'}</option>
                 </select>
                 {any && (
-                  <small>
+                  <small id="any-hint">
                     Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
                   </small>
                 )}
@@ -245,13 +245,16 @@ function Editor({
                   Keywords
                   <input
                     aria-label="Keywords"
+                    aria-describedby="keyword-hint"
                     required
                     dir="auto"
                     value={keys}
                     onChange={(e) => setKeys(e.target.value)}
                     placeholder="Separate words or phrases with commas"
                   />
-                  <small>Hebrew prefixes count: מדריך also matches המדריך and למדריך.</small>
+                  <small id="keyword-hint">
+                    Hebrew prefixes count: מדריך also matches המדריך and למדריך.
+                  </small>
                 </label>
               )}
               {r.mode === 'phrase' && (
