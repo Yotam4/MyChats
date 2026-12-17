@@ -72,6 +72,11 @@ test('Most specific media wins, followed by priority then ID', () => {
   )
   assert.equal(choose([rule, { ...rule, priority: 20, id: 'c' }], event).id, 'c')
   assert.equal(choose([{ ...rule, id: 'z' }, rule], event).id, 'a')
+  // An any-comment automation is the fallback on the same media, whatever its priority.
+  const any = { ...rule, id: 'y', mode: 'any' as const, keywords: [], priority: 100 }
+  assert.equal(choose([any, rule], event).id, 'a')
+  assert.equal(choose([any], { ...event, body: 'nice' }).id, 'y')
+  assert.equal(choose([rule, { ...any, media: '66' }], event).id, 'y')
 })
 test('Reject echoes, read receipts, wrong recipients and own messages', () => {
   const msg = {

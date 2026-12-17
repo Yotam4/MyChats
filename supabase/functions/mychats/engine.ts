@@ -126,6 +126,7 @@ export function choose(rules: Rule[], event: Inbound) {
     .sort(
       (a, b) =>
         Number(!!b.media) - Number(!!a.media) ||
+        Number(a.mode === 'any') - Number(b.mode === 'any') ||
         b.priority - a.priority ||
         String(a.id).localeCompare(String(b.id)),
     )[0]

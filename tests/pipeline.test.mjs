@@ -281,8 +281,22 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
     (await api('workspace')).connections.find((x) => x.channel === 'instagram').issue,
     /Reconnect/,
   )
+  const draft = {
+    name: 'Any',
+    channel: 'instagram',
+    trigger: 'comment',
+    media: '',
+    exclusions: [],
+    reply: 'Hi',
+    priority: 1,
+  }
+  assert.equal((await request('save', { rule: { ...draft, mode: 'phrase', keywords: [] } })).status, 400)
+  await api('save', { rule: { ...draft, mode: 'any', keywords: [], endings: true } })
+  const saved = (await api('workspace')).rules.find((r) => r.name === 'Any')
+  assert.equal(saved.mode, 'any')
+  assert.equal(saved.endings, true)
   await api('disconnect', { channel: 'instagram' })
   const final = await api('workspace')
-  assert.equal(final.rules[0].enabled, false)
+  assert.ok(final.rules.every((r) => !r.enabled))
   assert.equal(final.threads.length, 0)
 })

@@ -42,19 +42,25 @@ const words = z
       .refine((s) => !!normalize(s), 'Enter a word or phrase'),
   )
   .max(50)
-const ruleSchema = z.object({
-  id: uuid.optional(),
-  revision: uuid.optional(),
-  name: z.string().trim().min(1).max(80),
-  channel: platform,
-  trigger: z.enum(['dm', 'comment']),
-  media: z.string().regex(/^\d{0,40}$/),
-  keywords: words.min(1),
-  exclusions: words,
-  mode: z.enum(['phrase', 'exact']),
-  reply: text,
-  priority: z.number().int().min(0).max(100),
-})
+const ruleSchema = z
+  .object({
+    id: uuid.optional(),
+    revision: uuid.optional(),
+    name: z.string().trim().min(1).max(80),
+    channel: platform,
+    trigger: z.enum(['dm', 'comment']),
+    media: z.string().regex(/^\d{0,40}$/),
+    keywords: words,
+    exclusions: words,
+    mode: z.enum(['phrase', 'exact', 'any']),
+    endings: z.boolean().default(false),
+    reply: text,
+    priority: z.number().int().min(0).max(100),
+  })
+  .refine((r) => r.mode === 'any' || r.keywords.length > 0, {
+    message: 'Add a keyword or choose any comment',
+    path: ['keywords'],
+  })
 const appSchema = z.object({
   configId: z
     .string()
@@ -305,6 +311,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         exclusions: r.exclusions,
         media: r.media,
         mode: r.mode,
+        endings: r.endings,
         priority: r.priority,
         reply: r.reply,
         enabled: false,
