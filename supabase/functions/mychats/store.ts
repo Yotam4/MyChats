@@ -143,8 +143,10 @@ export function firstMessage(rule: Rule) {
 }
 // An opening message (re)starts the person's steps: a new comment starts over.
 export async function startFlow(db: DB, thread: string, rule: string) {
-  await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule},'opened')
-    on conflict(thread,rule_id) do update set stage='opened',taps=0,started=now(),updated=now()`
+  // The real time, not the transaction's start: a tap's link queued while this waited on
+  // the lock must count as older than these steps.
+  await db`insert into mychats.flows(thread,rule_id,stage,started) values(${thread},${rule},'opened',clock_timestamp())
+    on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
 }
 type Reply = { step: 'final'; message: Message } | { reason: string }
 // Lock this person's steps in an automation, so taps that arrive together are answered in turn.
@@ -171,6 +173,8 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
   if (rule.steps.gate) return { reason: 'Follow check not available yet' }
   return { step: 'final', message: finalOf(rule) }
 }
+// Taps that are answered by design with nothing.
+export const QUIET_TAPS = new Set(['Link already sent'])
 async function queueTap(
   db: DB,
   thread: string,
@@ -180,11 +184,14 @@ async function queueTap(
   out: Reply | { reason: string },
 ) {
   const queued = 'step' in out
-  // A tap that gets no answer (a second tap, a stale button) needs nothing from the owner.
-  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason,outcome)
+  // A tap that is meant to get no answer (they already have the link) needs nothing from
+  // the owner. Any other unanswered tap waits in review.
+  const quiet = !queued && QUIET_TAPS.has(out.reason)
+  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason,outcome,review_note)
     values(${thread},${ev.external},${kind},'',${ev.body},${new Date(ev.time)},${rule?.id ?? null},${rule?.revision ?? null},
       ${queued ? out.message.text : null},${queued ? out.step : null},${queued && out.message.buttons ? db.json(out.message) : null},
-      ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason},${queued ? 'open' : 'resolved'})`
+      ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason},${quiet ? 'resolved' : 'open'},
+      ${quiet ? 'Tap: ' + out.reason : null})`
 }
 async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
   const button = parseTap(ev.payload)

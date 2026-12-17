@@ -213,10 +213,12 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await drain()
   assert.equal(sends.length, 2)
   assert.equal((await last('201')).reason, 'Link already sent')
-  // A tap that gets no answer needs nothing from the owner: it stays out of review.
-  const open =
-    await sql`select count(*)::int as n from mychats.events where kind='tap' and status='skipped' and outcome='open'`
-  assert.equal(open[0].n, 0)
+  // A tap after the link needs nothing from the owner: it stays out of review.
+  const quiet =
+    await sql`select outcome,review_note from mychats.events where kind='tap' and reason='Link already sent'`
+  assert.ok(quiet.length)
+  for (const e of quiet)
+    assert.deepEqual(e, { outcome: 'resolved', review_note: 'Tap: Link already sent' })
   await note('tap again', '201')
 
   // A link that failed does not count as sent: the next tap sends it.
@@ -274,6 +276,11 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await tap('204')
   await drain()
   assert.equal((await last('204')).reason, 'Automation turned off')
+  // The person asked and got nothing: the owner sees it in review.
+  const [missed] =
+    await sql`select e.outcome from mychats.events e join mychats.threads t on t.id=e.thread
+    where t.person='204' and e.kind='tap'`
+  assert.equal(missed.outcome, 'open')
   await note('tap, automation off', '204')
   const off = (await api('workspace')).rules.find((r) => r.id === rule.id)
   await api('toggle', { id: off.id, revision: off.revision, enabled: true })
