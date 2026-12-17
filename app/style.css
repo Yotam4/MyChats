@@ -1231,6 +1231,85 @@ footer {
 .gatePreview small {
   text-align: end;
 }
+.gateCard {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+}
+.gateCard h3,
+.gateCard .reuse {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.gateCard h3 {
+  font-size: 15px;
+}
+.gateCard h3 b {
+  display: grid;
+  place-items: center;
+  background: #eeedff;
+  color: var(--accent);
+  border-radius: 7px;
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.gateCard .link {
+  justify-self: start;
+  font-size: 13px;
+}
+.gateCard .reuse {
+  cursor: pointer;
+}
+.reuse input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.gateStep {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 620;
+  margin-top: 8px;
+}
+.gatePaths {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block: 6px;
+}
+.gatePaths button {
+  padding: 8px 5px;
+  gap: 6px;
+  white-space: normal;
+}
+.gatePaths b {
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--accent);
+}
+.gatePreview .gateCaption {
+  text-align: center;
+  font-weight: 560;
+}
+.pathSteps .gateCaption {
+  margin: 6px 0;
+}
+.pathSteps:empty {
+  display: none;
+}
+.testPanel:has(.gated) {
+  max-height: calc(94dvh - 210px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.testPanel .gated {
+  flex: none;
+}
 .followCopy,
 .finalLink {
   display: grid;
@@ -1378,6 +1457,9 @@ footer {
   }
   .wide .builder {
     display: block;
+  }
+  .testPanel:has(.gated) {
+    max-height: none;
   }
   .wide .builder > .stack,
   .preview {

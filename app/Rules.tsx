@@ -21,15 +21,7 @@ import {
   type Rule,
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
-import {
-  FinalLinkSettings,
-  FollowCopy,
-  GateSettings,
-  GatePreview,
-  gateLocked,
-  gateTitle,
-  hebrew,
-} from './FollowGate'
+import { FollowCopy, GateSettings, GatePreview, gateLocked, gateTitle, hebrew } from './FollowGate'
 import { finalIssue, finalText } from '../supabase/functions/mychats/unlock'
 const fresh: Rule = {
   name: '',
@@ -74,7 +66,13 @@ function Editor({
     set({
       ...r,
       ...d,
-      ...(d.follow_gate === 'off' && { follow_prompt: null, unlock_title: null, unlock_url: null }),
+      ...(d.follow_gate === 'off' && {
+        follow_prompt: null,
+        after_follow_reply: null,
+        still_not_following_prompt: null,
+        unlock_title: null,
+        unlock_url: null,
+      }),
     })
   }
   const rule = { ...r, follow_gate: gate, keywords: split(keys), exclusions: split(exclude) }
@@ -253,34 +251,32 @@ function Editor({
                   available={ws.followUnlock}
                 />
               )}
-              {gate !== 'off' && <FollowCopy lang={gate} rule={rule} change={patch} />}
-              <h3 dir="auto">
-                {gate === 'off'
-                  ? 'Send a private reply'
-                  : hebrew
-                    ? 'הודעה אחרי אימות המעקב'
-                    : 'Message after verification'}
-              </h3>
-              <label>
-                <span className="srOnly">Private reply</span>
-                <textarea
-                  aria-label="Private reply"
-                  required
-                  rows={4}
-                  dir="auto"
-                  placeholder="Write the message to send"
-                  value={r.reply}
-                  onChange={(e) => patch({ reply: e.target.value })}
-                />
-                <small className={bytes > 1000 ? 'error' : ''}>{bytes} / 1,000 UTF-8 bytes</small>
-              </label>
-              {gate !== 'off' && typeof ws.followWebsiteButton === 'boolean' && (
-                <FinalLinkSettings
+              {gate !== 'off' ? (
+                <FollowCopy
+                  lang={gate}
                   rule={rule}
                   change={patch}
-                  available={ws.followWebsiteButton}
+                  bytes={bytes}
                   issue={issue}
+                  available={!!ws.followWebsiteButton}
                 />
+              ) : (
+                <>
+                  <h3>Send a private reply</h3>
+                  <label>
+                    <span className="srOnly">Private reply</span>
+                    <textarea
+                      aria-label="Private reply"
+                      required
+                      rows={4}
+                      dir="auto"
+                      placeholder="Write the message to send"
+                      value={r.reply}
+                      onChange={(e) => patch({ reply: e.target.value })}
+                    />
+                    <small className={bytes > 1000 ? 'error' : ''}>{bytes} / 1,000 UTF-8 bytes</small>
+                  </label>
+                </>
               )}
             </section>
           </div>
@@ -311,7 +307,12 @@ function Editor({
                   </div>
                   {gate === 'off' && <small className="right">Private reply</small>}
                   {hit && gate !== 'off' ? (
-                    <GatePreview key={gate} language={gate} reward={rule} />
+                    <GatePreview
+                      key={gate}
+                      language={gate}
+                      reward={rule}
+                      openingButton={!!ws.followOpeningButton}
+                    />
                   ) : hit ? (
                     <div className="bubble sent" dir="auto">
                       {r.reply || 'Write your private reply'}

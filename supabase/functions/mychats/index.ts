@@ -247,6 +247,7 @@ async function dashboard(email: string, view: unknown) {
     email,
     connections,
     followUnlock,
+    followOpeningButton: followUnlock && Deno.env.get('MYCHATS_FOLLOW_OPENING_BUTTON') === 'true',
     followWebsiteButton: followUnlock && Deno.env.get('MYCHATS_FOLLOW_WEBSITE_BUTTON') === 'true',
     view,
     ...(await browse({ view })),

@@ -70,6 +70,12 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
   await page.getByLabel('Non-follower prompt').fill('One last step!')
   await click('Use map example')
   await page.getByLabel('Website URL').fill('https://example.test/map')
+  await page.getByRole('checkbox', { name: 'Reuse message A' }).uncheck()
+  await page.getByRole('checkbox', { name: 'Reuse request B' }).uncheck()
+  const after = 'Thanks for following the trail!'
+  const again = 'Give it a moment and check again.'
+  await page.getByLabel('Message after following').fill(after)
+  await page.getByLabel('Repeat follow request').fill(again)
   await click('Save rule')
   await settle()
   await click('Edit')
@@ -78,6 +84,8 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
   assert.match(ruleUrl, /\?automation=[a-f0-9-]{36}$/)
   await page.reload()
   assert.equal(await page.getByLabel('Non-follower prompt').inputValue(), 'One last step!')
+  assert.equal(await page.getByLabel('Message after following').inputValue(), after)
+  assert.equal(await page.getByLabel('Repeat follow request').inputValue(), again)
   assert.equal(await picker.inputValue(), '10051')
   await page.goBack()
   await page
@@ -93,7 +101,7 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
   await click('Save rule')
   await settle()
   const saved =
-    await sql`select name,enabled,media,follow_gate,follow_prompt,unlock_title,unlock_url from mychats.rules order by name`
+    await sql`select name,enabled,media,follow_gate,follow_prompt,after_follow_reply,still_not_following_prompt,unlock_title,unlock_url from mychats.rules order by name`
   assert.equal(saved.length, 2)
   assert.deepEqual(
     saved.map((row) => row.media),
@@ -102,6 +110,8 @@ test('Post workspace, saved gate, duplicate, sign-in and browser history', async
   for (const row of saved) {
     assert.equal(row.enabled, false)
     assert.equal(row.follow_prompt, 'One last step!')
+    assert.equal(row.after_follow_reply, after)
+    assert.equal(row.still_not_following_prompt, again)
     assert.equal(row.unlock_title, 'Open the map')
     assert.equal(row.unlock_url, 'https://example.test/map')
   }

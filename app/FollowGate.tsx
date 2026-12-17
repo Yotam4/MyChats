@@ -3,7 +3,7 @@ import { ExternalLink, LockKeyhole } from 'lucide-react'
 import type { GateLanguage, Rule } from '../supabase/functions/mychats/engine'
 import {
   defaultPrompt,
-  finalText,
+  replyAfterCheck,
   promptIssue,
   promptFor,
   type FinalMessage,
@@ -13,45 +13,111 @@ import type { Workspace } from './shared'
 export const hebrew = /^he\b/i.test(navigator.language)
 export const gateTitle = hebrew ? 'שליחה לעוקבים בלבד' : 'Require a follow'
 
+const direction = hebrew ? 'rtl' : 'ltr'
+const labels = hebrew
+  ? { A: 'כבר עוקבים', B: 'בקשה לעקוב', C: 'התחילו לעקוב', D: 'עדיין לא עוקבים' }
+  : {
+      A: 'Already follows',
+      B: 'Ask to follow',
+      C: 'Followed after the request',
+      D: 'Still not following',
+    }
+
+type Branch = keyof typeof labels
+function BranchCard({ branch, children }: { branch: Branch; children: React.ReactNode }) {
+  return (
+    <section className="gateCard" aria-label={labels[branch]}>
+      <h3>
+        <b dir="ltr">{branch}</b>
+        {labels[branch]}
+      </h3>
+      {children}
+    </section>
+  )
+}
+
+function Reuse({
+  source,
+  value,
+  original,
+  change,
+}: {
+  source: 'A' | 'B'
+  value: string | null | undefined
+  original: string
+  change: (text: string | null) => void
+}) {
+  const [draft, remember] = useState(value)
+  const label =
+    source === 'A'
+      ? hebrew
+        ? 'שימוש חוזר בהודעה A'
+        : 'Reuse message A'
+      : hebrew
+        ? 'שימוש חוזר בבקשה B'
+        : 'Reuse request B'
+  return (
+    <label className="reuse">
+      <input
+        type="checkbox"
+        checked={value == null}
+        onChange={(e) => {
+          if (e.target.checked) remember(value)
+          change(e.target.checked ? null : (draft ?? original))
+        }}
+      />
+      {label}
+    </label>
+  )
+}
+
 export function FollowCopy({
   lang,
   rule,
   change,
+  available,
+  issue,
+  bytes,
 }: {
   lang: GateLanguage
   rule: Rule
   change: (r: Partial<Rule>) => void
+  available: boolean
+  issue?: string
+  bytes: number
 }) {
-  const issue = promptIssue(rule, hebrew)
-  const label = hebrew ? 'בקשה למי שעדיין לא עוקב' : 'Non-follower prompt'
+  const prompt = rule.follow_prompt ?? defaultPrompt(lang)
+  const promptLabel = hebrew ? 'בקשה למי שעדיין לא עוקב' : 'Non-follower prompt'
+  const after = rule.after_follow_reply
+  const again = rule.still_not_following_prompt
+  const afterLabel = hebrew ? 'הודעה אחרי שהתחילו לעקוב' : 'Message after following'
+  const againLabel = hebrew ? 'בקשה חוזרת לעקוב' : 'Repeat follow request'
   return (
-    <div className="followCopy" dir={hebrew ? 'rtl' : 'ltr'}>
-      <label>
-        {label}
-        <input
-          dir="auto"
-          aria-label={label}
-          value={rule.follow_prompt ?? defaultPrompt(lang)}
-          onChange={(e) => change({ follow_prompt: e.target.value })}
-          aria-invalid={!!issue}
-        />
-      </label>
-      {issue && (
-        <small role="alert" className="error">
-          {issue}
-        </small>
-      )}
-      <small>
-        {hebrew
-          ? 'נוסיף את הפרופיל ואת הוראות הבדיקה. אם אי אפשר לאמת מעקב, הקישור נשאר חסוי.'
-          : 'The profile and recheck instructions are added automatically. If verification fails, the link stays private.'}
-      </small>
-      <div className="line wrap">
-        <button type="button" onClick={() => change({ follow_prompt: null })}>
-          {hebrew ? 'איפוס הבקשה' : 'Reset prompt'}
-        </button>
+    <div className="followCopy" dir={direction} lang={hebrew ? 'he' : 'en'}>
+      <div className="gateStep">
+        {hebrew ? 'אחרי תשובה להודעת הפתיחה' : 'After they reply to the opening DM'}
+      </div>
+      <BranchCard branch="A">
+        <label>
+          {hebrew ? 'הודעה אחרי אימות המעקב' : 'Message after verification'}
+          <textarea
+            aria-label="Private reply"
+            required
+            rows={3}
+            dir="auto"
+            placeholder={hebrew ? 'כתבו מה לשלוח לעוקבים' : 'Write the message to send'}
+            value={rule.reply}
+            onChange={(e) => change({ reply: e.target.value })}
+          />
+          <span className="line spread wrap">
+            <small dir="ltr" className={bytes > 1000 ? 'error' : ''}>
+              {bytes} / 1,000 UTF-8 bytes
+            </small>
+          </span>
+        </label>
         <button
           type="button"
+          className="link"
           onClick={() =>
             change({
               reply: lang === 'he' ? 'הנה המפה של אל המעיין! 🗺️' : 'Here’s the El Hamaayan map! 🗺️',
@@ -62,7 +128,99 @@ export function FollowCopy({
         >
           {hebrew ? 'דוגמת מפה' : 'Use map example'}
         </button>
+        <FinalLinkSettings rule={rule} change={change} available={available} />
+      </BranchCard>
+      <BranchCard branch="B">
+        <label>
+          {promptLabel}
+          <input
+            required
+            dir="auto"
+            aria-label={promptLabel}
+            value={prompt}
+            onChange={(e) => change({ follow_prompt: e.target.value })}
+            aria-invalid={!!promptIssue(rule, hebrew)}
+          />
+        </label>
+        <small>
+          {hebrew ? (
+            <>
+              נוסיף קישור אל <bdi>@ela.maayan</bdi> והוראות לבדיקה חוזרת. פתיחת הפרופיל לבדה לא מפעילה
+              בדיקה.
+            </>
+          ) : (
+            'We add the @ela.maayan profile link and recheck instructions. Visiting the profile alone does nothing.'
+          )}
+        </small>
+        <button type="button" className="link" onClick={() => change({ follow_prompt: null })}>
+          {hebrew ? 'איפוס הבקשה' : 'Reset prompt'}
+        </button>
+      </BranchCard>
+      <div className="gateStep">
+        {hebrew ? 'אחרי בקשה לבדיקה חוזרת' : 'After they ask to check again'}
       </div>
+      <BranchCard branch="C">
+        <Reuse
+          source="A"
+          value={after}
+          original={rule.reply}
+          change={(text) => change({ after_follow_reply: text })}
+        />
+        {after != null && (
+          <label>
+            {afterLabel}
+            <textarea
+              aria-label={afterLabel}
+              rows={3}
+              required
+              dir="auto"
+              value={after}
+              onChange={(e) => change({ after_follow_reply: e.target.value })}
+            />
+          </label>
+        )}
+        <small>
+          {hebrew
+            ? 'הקישור וכותרת הכפתור משותפים להודעות A ו־C.'
+            : 'A and C share the same link format, destination and button label.'}
+        </small>
+      </BranchCard>
+      <BranchCard branch="D">
+        <Reuse
+          source="B"
+          value={again}
+          original={prompt}
+          change={(text) => change({ still_not_following_prompt: text })}
+        />
+        {again != null && (
+          <label>
+            {againLabel}
+            <input
+              aria-label={againLabel}
+              dir="auto"
+              value={again}
+              required
+              aria-invalid={!!promptIssue(rule, hebrew, again)}
+              onChange={(e) => change({ still_not_following_prompt: e.target.value })}
+            />
+          </label>
+        )}
+        <small>
+          {hebrew
+            ? 'נוסיף שוב את הפרופיל וקוד בדיקה חדש.'
+            : 'Includes the profile link and a new recheck code.'}
+        </small>
+      </BranchCard>
+      <small>
+        {hebrew
+          ? 'אם לא מתקבלת תשובה מאינסטגרם, נציע בדיקה נוספת בלי לחשוף את הקישור.'
+          : 'If Instagram can’t verify a follow, we offer another check and keep the destination private.'}
+      </small>
+      {issue && (
+        <small className="error" role="alert">
+          {issue}
+        </small>
+      )}
     </div>
   )
 }
@@ -98,8 +256,8 @@ export function GateSettings({
         <>
           <small>
             {hebrew
-              ? 'נבקש אישור בהודעה פרטית. ההודעה הסופית תישלח פעם אחת רק אחרי שאינסטגרם תאשר את המעקב.'
-              : 'Ask for a reply first. Send the final message once, only after Instagram confirms the follow.'}
+              ? 'כולם יקבלו אותה הודעת פתיחה, גם עוקבים קיימים. נבדוק מעקב רק אחרי תשובה.'
+              : 'Everyone gets the same opening DM, including existing followers. We check only after they reply.'}
           </small>
           <div className="line spread">
             <span>{hebrew ? 'שפת ההודעות' : 'Prompt language'}</span>
@@ -133,16 +291,14 @@ export function gateLocked(r: Rule, ws: Workspace) {
   )
 }
 
-export function FinalLinkSettings({
+function FinalLinkSettings({
   rule,
   change,
   available,
-  issue,
 }: {
   rule: FinalMessage
   change: (value: Partial<FinalMessage>) => void
   available: boolean
-  issue?: string
 }) {
   const mode = rule.unlock_title != null ? 'button' : rule.unlock_url != null ? 'url' : 'text'
   const format = hebrew ? 'אופן הצגת הקישור' : 'Link format'
@@ -217,67 +373,121 @@ export function FinalLinkSettings({
             : 'The URL appears on a new line in the same message, including on desktop.'}
         </small>
       )}
-      {issue && (
-        <small className="error" aria-live="polite">
-          {issue}
-        </small>
-      )}
     </div>
   )
 }
 
-export function GatePreview({ language, reward }: { language: GateLanguage; reward: FinalMessage }) {
-  const [result, select] = useState<'follow' | 'unknown' | 'unlock'>('follow')
+const paths = hebrew
+  ? {
+      open: 'הודעת פתיחה',
+      A: 'עוקב',
+      B: 'לא עוקב',
+      C: 'התחיל לעקוב',
+      D: 'עדיין לא עוקב',
+      unknown: 'לא ניתן לאמת',
+    }
+  : {
+      open: 'Opening DM',
+      A: 'Follows',
+      B: 'Not following',
+      C: 'Now follows',
+      D: 'Still not following',
+      unknown: 'Unknown',
+    }
+type Path = keyof typeof paths
+
+export function GatePreview({
+  language,
+  reward,
+  openingButton,
+}: {
+  language: GateLanguage
+  reward: FinalMessage
+  openingButton: boolean
+}) {
+  const [path, select] = useState<Path>('open')
   const opening = promptFor(language, 'open', 'A27B50E1')
-  const next =
-    result === 'unlock'
-      ? null
-      : promptFor(language, result, '1B93F48A', promptIssue(reward) ? null : reward.follow_prompt)
-  const labels = hebrew
-    ? { follow: 'לא עוקב', unknown: 'לא ניתן לאמת', unlock: 'עוקב' }
-    : { follow: 'Not following', unknown: 'Unknown', unlock: 'Follows' }
+  const recheck = path === 'C' || path === 'D'
+  const outcome = path === 'unknown' ? null : path === 'A' || path === 'C'
+  const steps =
+    path === 'open'
+      ? []
+      : [
+          ...(recheck ? [replyAfterCheck(language, reward, false, false, '1B93F48A')] : []),
+          replyAfterCheck(language, reward, outcome, recheck, recheck ? '8E12F35C' : '1B93F48A'),
+        ]
   return (
     <div className="gatePreview">
-      <small>{hebrew ? 'הודעת פתיחה' : 'Opening DM'}</small>
-      <div className="bubble sent" dir="auto">
-        {opening.text}
-      </div>
-      <span className="quickExample" dir="auto">
-        {opening.button.title}
-      </span>
-      <small>{hebrew ? 'מצב המעקב אחרי תשובה' : 'Follow status after a reply'}</small>
-      <div className="gateChoices" dir={hebrew ? 'rtl' : 'ltr'}>
-        {(['follow', 'unknown', 'unlock'] as const).map((state) => (
+      <div
+        className="gateChoices gatePaths"
+        dir={direction}
+        role="group"
+        aria-label={hebrew ? 'הדמיית שיחה' : 'Simulate a conversation'}
+      >
+        {(['open', 'unknown', 'A', 'B', 'C', 'D'] as const).map((state) => (
           <button
             type="button"
             key={state}
+            aria-label={paths[state]}
+            aria-pressed={path === state}
             onClick={() => select(state)}
-            aria-pressed={result === state}
           >
-            {labels[state]}
+            {state !== 'open' && state !== 'unknown' && (
+              <b dir="ltr">
+                {state === 'C' || state === 'D' ? 'B → ' : ''}
+                {state}
+              </b>
+            )}
+            {paths[state]}
           </button>
         ))}
       </div>
-      <div aria-live="polite">
-        <div className="bubble sent" dir="auto">
-          {next?.text ?? (finalText(reward) || (hebrew ? 'ההודעה הסופית' : 'Your final message'))}
-        </div>
-        {!next && reward.unlock_title != null && (
-          <div className="websiteExample">
-            <ExternalLink size={15} aria-hidden />
-            <bdi>{reward.unlock_title || (hebrew ? 'כותרת הכפתור' : 'Button label')}</bdi>
-          </div>
-        )}
-        {next && (
-          <span className="quickExample" dir="auto">
-            {next.button.title}
-          </span>
-        )}
+      <small className="gateCaption" dir={direction}>
+        {hebrew ? 'אותה הודעת פתיחה לכולם' : 'Everyone gets the same opening DM'}
+      </small>
+      <div className="gateOpening bubble sent" dir="auto">
+        {opening.text}
       </div>
-      <small>
+      {openingButton && (
+        <span className="quickExample" dir="auto">
+          {opening.button.title}
+        </span>
+      )}
+      <div aria-live="polite" className="pathSteps">
+        {steps.map((step, i) => (
+          <div key={step.branch}>
+            <small className="gateCaption" dir={direction}>
+              {i === 0
+                ? hebrew
+                  ? 'אחרי תשובה'
+                  : 'After their reply'
+                : hebrew
+                  ? 'אחרי בדיקה חוזרת'
+                  : 'After their recheck'}
+              {' · '}
+              <bdi>{step.branch === 'unknown' ? paths.unknown : step.branch}</bdi>
+            </small>
+            <div className="bubble sent" dir="auto">
+              {step.text || (hebrew ? 'ההודעה הסופית' : 'Your final message')}
+            </div>
+            {step.action &&
+              ('payload' in step.action ? (
+                <span className="quickExample" dir="auto">
+                  {step.action.title}
+                </span>
+              ) : (
+                <div className="websiteExample">
+                  <ExternalLink size={15} aria-hidden />
+                  <bdi>{step.action.title || (hebrew ? 'כותרת הכפתור' : 'Button label')}</bdi>
+                </div>
+              ))}
+          </div>
+        ))}
+      </div>
+      <small dir={direction}>
         {hebrew
-          ? 'הכפתורים להמחשה. במחשב אפשר להשיב לבקשת האימות עם הקוד.'
-          : 'Sample buttons. On desktop, type the code to request verification.'}
+          ? 'בדיקה מתחילה רק אחרי תשובה. במחשב אפשר להקליד את הקוד.'
+          : 'Checks start only after a reply. On desktop, type the code.'}
       </small>
     </div>
   )

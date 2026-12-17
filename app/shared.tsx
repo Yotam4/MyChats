@@ -50,6 +50,7 @@ export type Workspace = {
   view?: string
   next?: Boundary | null
   followUnlock?: boolean
+  followOpeningButton?: boolean
   followWebsiteButton?: boolean
   email: string
   rules: (Rule & { accepted: number })[]
