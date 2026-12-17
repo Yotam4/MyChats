@@ -9,6 +9,7 @@ import {
   finalOf,
   type Channel,
   type Rule,
+  plainText,
 } from './engine.ts'
 import {
   origin,
@@ -33,7 +34,6 @@ import {
   drainSoon,
   recover,
   replyWindow,
-  plainText,
 } from './store.ts'
 import { advance, confirm, control, preview, startBatch, step } from './batches.ts'
 

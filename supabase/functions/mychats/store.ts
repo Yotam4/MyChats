@@ -5,6 +5,7 @@ import {
   day,
   finalOf,
   openingOf,
+  plainText,
   parseTap,
   sameWords,
   tapPayload,
@@ -392,13 +393,6 @@ async function gateMessage(event: Record<string, any>, thread: Record<string, an
 }
 // Instagram refused buttons in a private reply in the last week: send text, then try again.
 const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
-// A message without buttons: a tap button becomes "Reply …", links go into the text.
-export function plainText(m: Message) {
-  const lines = (m.buttons ?? []).map((b) =>
-    'url' in b ? b.title + ': ' + b.url : 'Reply "' + b.title + '" to get it',
-  )
-  return lines.length ? m.text + '\n\n' + lines.join('\n') : m.text
-}
 async function send20() {
   const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
