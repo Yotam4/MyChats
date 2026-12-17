@@ -3,6 +3,9 @@ import { CheckCircle2, X } from 'lucide-react'
 import type { Rule, Channel } from '../supabase/functions/mychats/engine.ts'
 
 export const endpoint = 'https://dvjqnqmxkwhqnqtoihkd.supabase.co/functions/v1/mychats'
+// Webhooks run next to the database (Mumbai), not wherever Meta's servers are.
+export const hookUrl = (channel: string) =>
+  endpoint + '/hooks/' + channel + '?forceFunctionRegion=ap-south-1'
 export const names = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }
 export type Link = {
   channel: Channel

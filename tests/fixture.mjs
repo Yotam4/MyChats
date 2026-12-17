@@ -80,5 +80,17 @@ export async function start(t) {
     )
   await sql`insert into auth.users(id,email,email_confirmed_at) values(${user},${email},now())`
   await sql`insert into auth.sessions values(${session},${user})`
-  return { request, handler, email, user, session, bearer, sql, db, pending, saveSecret }
+  return {
+    env,
+    request,
+    handler,
+    email,
+    user,
+    session,
+    bearer,
+    sql,
+    db,
+    pending,
+    saveSecret,
+  }
 }
