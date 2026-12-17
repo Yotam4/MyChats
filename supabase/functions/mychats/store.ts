@@ -181,7 +181,7 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
   // A link that was skipped or failed does not count: the next tap sends it.
   if (await linkSent(db, thread, rule.id, flow.started)) return { reason: 'Link already sent' }
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
-    and step='gate' and status in ('queued','sending') limit 1`
+    and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
   // The first tap on the opening message; a later tap on it counts like "I followed".
   if (step === 'open' && (flow.stage === 'opened' || !gate)) {
     if (!gate) return { step: 'final', message: finalOf(rule) }
@@ -373,10 +373,21 @@ export async function drain() {
   }
 }
 // A follow check that is due: the link for a follower, otherwise the follow message again.
-async function gateMessage(event: Record<string, any>, thread: Record<string, any>, token: Tokens) {
+// Instagram's answers that mean we may not read follow status (spec §6): the owner is warned.
+const FOLLOW_BLOCKED = new Set(['3', '10', '200', '230', 'no_follow_status'])
+type Gated = { step: 'final' | 'follow' | 'again'; message: Message } | { skip: string }
+async function gateMessage(
+  event: Record<string, any>,
+  thread: Record<string, any>,
+  token: Tokens,
+): Promise<Gated> {
   const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
   if (!rule) throw new Problem('Automation turned off')
   const r = rule as unknown as Rule
+  const [flow] =
+    await sql`select taps,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+  // A check from before a newer comment belongs to steps that started over.
+  if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
   const gate = r.steps?.gate
   const link = { step: 'final' as const, message: finalOf(r) }
   // The owner removed the follow step meanwhile: send the link.
@@ -386,13 +397,16 @@ async function gateMessage(event: Record<string, any>, thread: Record<string, an
     following = await follows(thread.account, token, thread.person)
     await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
   } catch (e) {
-    // We never send the link on a guess: they get the follow message, and the owner a warning.
+    // A read that timed out or met a Meta outage is safe to repeat: check again shortly.
+    if (!(e instanceof Problem) || (e instanceof Rejected && e.http >= 500)) throw new Transient()
+    // We never send the link on a guess: they get the follow message. Only a permission
+    // answer warns the owner; anything else (say, a deleted account) is this person alone.
     if (!(e instanceof Rejected)) throw e
-    await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
-      where channel=${thread.channel}`
+    if (FOLLOW_BLOCKED.has(e.code))
+      await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
+        where channel=${thread.channel}`
   }
   if (following) return link
-  const [flow] = await sql`select taps from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   const again = (flow?.taps ?? 0) > 0
   return {
     step: again ? ('again' as const) : ('follow' as const),
@@ -432,7 +446,17 @@ async function send20() {
         )
       // A follow check picks its message now; it is recorded once Instagram took it.
       const gated = event.step === 'gate' ? await gateMessage(event, thread, token) : null
-      if (gated) Object.assign(message, gated.message)
+      if (gated && 'skip' in gated) {
+        await sql`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
+          review_note=${'Tap: ' + gated.skip},finished=now() where id=${event.id}`
+        continue
+      }
+      if (gated) {
+        Object.assign(message, gated.message)
+        // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
+        await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
+          message=${sql.json(gated.message)} where id=${event.id}`
+      }
       const asText = async (m: Message) => {
         const text = plainText(m)
         const id = await deliver({ text })
@@ -457,8 +481,6 @@ async function send20() {
             await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
         }
       if (gated) {
-        await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
-          message=${sql.json(gated.message)} where id=${event.id}`
         await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
           where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`
       }
@@ -470,6 +492,11 @@ async function send20() {
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)
+      // A follow check sent again later chooses its message again.
+      const recheck = () =>
+        event.step === 'gate'
+          ? sql`update mychats.events set step='gate',reply=null,message=null where id=${event.id}`
+          : null
       if (e instanceof Throttled) {
         // Meta refused the call: pause the whole channel, then send this reply again.
         await sql.begin(async (tx) => {
@@ -480,11 +507,13 @@ async function send20() {
           await tx`update mychats.channels set throttled_until=${until} where channel=${thread.channel}`
           await tx`update mychats.events set status='queued',next_attempt=${until},reason=${e.message} where id=${event.id}`
         })
+        await recheck()
         continue
       }
       if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
         const until = new Date(Date.now() + BACKOFF[event.attempts])
         await sql`update mychats.events set status='queued',attempts=attempts+1,next_attempt=${until},reason=${e.message} where id=${event.id}`
+        await recheck()
         continue
       }
       const known = e instanceof Problem
@@ -498,7 +527,17 @@ async function send20() {
     }
   }
 }
+// A send stuck mid-way (the worker stopped) must not hold a person's steps forever: a
+// follow check that chose no message failed; anything that may have gone out is unknown.
+export async function sweepStalled() {
+  await sql`update mychats.events set finished=now(),
+    status=case when step='gate' then 'failed' else 'unknown' end,
+    reason=case when step='gate' then 'Follow check stopped before it finished'
+      else 'Check the provider inbox before responding' end
+    where status='sending' and step is not null and claimed < now() - interval '2 minutes'`
+}
 export async function recover() {
+  await sweepStalled()
   const expiring =
     await sql`select channel,generation from mychats.channels where token_secret is not null and instagram_login is distinct from 'unified' and expires<now()+interval '8 hours'`
   for (const { channel, generation } of expiring) {

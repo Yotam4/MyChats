@@ -53,7 +53,11 @@ export class Transient extends Problem {
 }
 // Meta refused the request for a reason other than limits or outages; `code` is Graph's.
 export class Rejected extends Problem {
-  constructor(public code: string) {
+  constructor(
+    public code: string,
+    // The HTTP status, when the provider answered: a 5xx is its own failure, not a refusal.
+    public http = 0,
+  ) {
     super('Provider rejected request (' + code + '). Check permissions and account settings.', 422)
   }
 }
@@ -254,7 +258,7 @@ async function call(
       throw new Transient()
     // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
     if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
-    throw new Rejected(code)
+    throw new Rejected(code, res.status)
   }
   if (stage === 'account_subscription' && data.success !== true) loginFailure(stage, status)
   return data
