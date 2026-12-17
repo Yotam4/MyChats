@@ -240,22 +240,16 @@ test('follow-ups: settings, turned off mid-wait, refusals, retries past the wind
   assert.equal((await followUps('805')).length, 0)
   results.push({ case: 'failed send: none queued', status: 0 })
 
-  // 8. The same follow message accepted twice cannot queue two reminders.
+  // 8. Each "Not yet" is accepted and queues the reminder again: still one reminder.
   await stuck('806')
-  const [again] =
-    await sql`select e.* from mychats.events e join mychats.threads t on t.id=e.thread where t.person='806' and e.step='follow'`
-  const [{ count }] =
-    await sql`select count(*)::int from mychats.events where thread=${again.thread} and kind='followup'`
-  assert.equal(count, 1)
-  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt)
-    select thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt from mychats.events
-    where thread=${again.thread} and kind='followup' on conflict do nothing`
-  assert.equal(
-    (
-      await sql`select count(*)::int as c from mychats.events where thread=${again.thread} and kind='followup'`
-    )[0].c,
-    1,
-  )
+  for (let i = 0; i < 2; i++) {
+    await ingest([ev('806', 'tap', { payload: 'mc:followed:' + saved.id })])
+    await run()
+  }
+  f = await followUps('806')
+  assert.equal(f.length, 1)
+  assert.equal(f[0].status, 'queued')
+  results.push({ case: '"not yet" twice: one reminder', status: f.length })
 
   console.table(results)
 })
