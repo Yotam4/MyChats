@@ -27,6 +27,7 @@ test('follow gate: stalled checks, failed reads, unknown links, steps that start
   // How Instagram answers each person's follow read, and which DMs to them fail.
   const reads = new Map()
   const failSends = new Set()
+  const throttleOnce = new Set()
   const byComment = new Map()
   const sent = new Map()
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
@@ -38,6 +39,13 @@ test('follow gate: stalled checks, failed reads, unknown links, steps that start
         ? byComment.get(body.recipient.comment_id)
         : body.recipient.id
       if (failSends.has(person)) return new Response('upstream', { status: 500 })
+      if (throttleOnce.has(person) && !body.recipient.comment_id) {
+        throttleOnce.delete(person)
+        // A new comment arrives while this send is in flight.
+        await sql`update mychats.flows f set started=clock_timestamp()
+          from mychats.threads t where t.id=f.thread and t.person=${person}`
+        return Response.json({ error: { code: 4 } }, { status: 400 })
+      }
       const p = body.message.attachment?.payload
       const kind = p?.buttons[0].url ? 'link' : (p?.text ?? body.message.text)
       if (!sent.has(person)) sent.set(person, [])
@@ -64,13 +72,13 @@ test('follow gate: stalled checks, failed reads, unknown links, steps that start
     label: 'p' + person,
     kind,
     external: kind + ++n,
-    media: kind === 'comment' ? '77' : '',
+    media: kind === 'comment' ? (extra.media ?? '77') : '',
     body,
     time: Date.now(),
     ...extra,
   })
-  const comment = async (person) => {
-    const e = ev(person, 'comment', 'guide')
+  const comment = async (person, media) => {
+    const e = ev(person, 'comment', 'guide', media ? { media } : {})
     byComment.set(e.external, person)
     await ingest([e])
   }
@@ -170,6 +178,32 @@ test('follow gate: stalled checks, failed reads, unknown links, steps that start
     where t.person='407'`
   assert.equal(flow.stage, 'gating')
   results.push({ case: 'check older than a new comment', after: 'skipped' })
+
+  // 6. A check waiting to retry when they comment again: the new opening's first tap counts.
+  reads.set('408', 'network')
+  await opened('408')
+  await drain()
+  assert.equal((await checks('408'))[0].status, 'queued')
+  await comment('408', '78')
+  await drain()
+  assert.equal((await checks('408'))[0].reason, 'Steps started over')
+  reads.set('408', 'yes')
+  await tap('408', OPEN, 'Send me the guide')
+  await drain()
+  assert.deepEqual(sent.get('408'), ['Tap for the guide', 'Tap for the guide', 'link'])
+  results.push({ case: 'retry pending, new comment', after: 'new tap gets the link' })
+
+  // 7. The link's send is throttled while a new comment restarts the steps: not sent later.
+  reads.set('409', 'yes')
+  await opened('409')
+  throttleOnce.add('409')
+  await drain()
+  const [late] = await checks('409')
+  assert.equal(late.status, 'skipped')
+  assert.equal(late.step, 'gate')
+  assert.equal(late.reason, 'Steps started over')
+  await sql`update mychats.channels set throttled_until=null,throttle_hits=0 where channel='instagram'`
+  results.push({ case: 'throttled link, steps restarted', after: 'skipped, not resent' })
 
   if (process.env.GATE_TABLE) console.table(results)
 })
