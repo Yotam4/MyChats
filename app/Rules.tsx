@@ -21,6 +21,7 @@ import {
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
+import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -67,6 +68,7 @@ function Editor({
 }) {
   const [r, set] = useState(initial)
   const [flow, setFlow] = useState(() => flowOf(initial.steps))
+  const [pub, setPub] = useState<Public>(() => publicOf(initial.public_replies))
   const [keys, setKeys] = useState(initial.keywords.join(', '))
   const [exclude, setExclude] = useState(initial.exclusions.join(', '))
   const [test, setTest] = useState('')
@@ -100,14 +102,16 @@ function Editor({
     keywords: r.mode === 'any' ? [] : split(keys),
     exclusions: split(exclude),
     steps: stepsOf(flow, r.channel),
+    public_replies: publicReplies(pub, comment),
   }
   const any = r.mode === 'any'
   const bytes = new TextEncoder().encode(r.reply).length
-  const invalid = rule.steps
-    ? stepsProblem(rule.steps, r.reply)
-    : bytes > 1000
-      ? 'The message is too long to send. Shorten it.'
-      : ''
+  const invalid =
+    (rule.steps
+      ? stepsProblem(rule.steps, r.reply)
+      : bytes > 1000
+        ? 'The message is too long to send. Shorten it.'
+        : '') || publicProblem(pub, comment)
   const sample = test || rule.keywords[0] || ''
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
@@ -125,6 +129,7 @@ function Editor({
       x.priority,
       // Saved steps come back with their keys reordered: compare them as the editor builds them.
       stepsOf(flowOf(x.steps), x.channel),
+      x.trigger === 'comment' ? (x.public_replies ?? []) : [],
     ])
   const dirty = editable(rule) !== editable(initial)
   const live = !!r.enabled
@@ -372,6 +377,7 @@ function Editor({
               account={account}
               comment={comment}
             />
+            {comment && <PublicReplyCard value={pub} set={setPub} />}
           </div>
           <aside className="preview">
             <div className="testPanel stack">
@@ -400,6 +406,7 @@ function Editor({
                   sample={sample}
                   hit={hit}
                   comment={comment}
+                  publicReply={rule.public_replies[0]}
                 />
               </div>
               <label>

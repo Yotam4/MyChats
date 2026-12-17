@@ -13,7 +13,7 @@ const words = ['link', 'לינק', 'קישור בבקשה', 'LINK 🙏', 'אפש
 test('catch-up answers a viral post once per person, after live replies', async (t) => {
   const { sql, request, email, user, pending } = await start(t)
   const settle = () => Promise.allSettled(pending.splice(0))
-  const { drain, ingest } = await import('../supabase/functions/mychats/store.ts')
+  const { drain, ingest, PUBLIC_BUDGET } = await import('../supabase/functions/mychats/store.ts')
   const { step, advance } = await import('../supabase/functions/mychats/batches.ts')
   const { saveSecret } = await import('../supabase/functions/mychats/store.ts')
   await sql`insert into mychats.operators(email) values(${email})`
@@ -285,7 +285,7 @@ test('catch-up answers a viral post once per person, after live replies', async 
   const privateHours = perHour(privateSent)
   const publicHours = perHour(publicSent)
   for (const n of Object.values(privateHours)) assert.ok(n <= 741)
-  for (const n of Object.values(publicHours)) assert.ok(n <= 60)
+  for (const n of Object.values(publicHours)) assert.ok(n <= PUBLIC_BUDGET)
   const [done] = await sql`select status from mychats.batches where id=${id}`
   assert.equal(done.status, 'done')
   const after = await api('workspace', {})

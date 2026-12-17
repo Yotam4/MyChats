@@ -15,6 +15,8 @@ export type Rule = {
   reply: string
   enabled?: boolean
   steps?: Steps | null
+  // Replies under the comment, next to the DM: one picked at random. Empty: none.
+  public_replies?: string[]
 }
 // An automation's messages. The final text is `Rule.reply`.
 // One later message for people who did not act: sent once, `after` minutes later.
@@ -65,6 +67,11 @@ export function nudgeOf(rule: Rule): Message | null {
   const final = rule.steps?.final
   if (!final?.nudge || !rule.steps?.open || !final.links.length) return null
   return { text: final.nudge.text, buttons: final.links.map((l) => ({ title: l.label, url: l.url })) }
+}
+// The public reply for one comment: any of the automation's versions.
+export function publicReplyOf(rule: Rule, random = Math.random()) {
+  const list = rule.public_replies ?? []
+  return list.length ? list[Math.min(Math.floor(random * list.length), list.length - 1)] : null
 }
 // A message without buttons: a tap button becomes "Reply …", links go into the text.
 export function plainText(m: Message) {

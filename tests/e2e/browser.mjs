@@ -177,6 +177,10 @@ export async function browserApp(t) {
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })
       }
+      if (pathname.endsWith('/c-guide/replies') && init.method === 'POST') {
+        seen.publicReplies.push(JSON.parse(init.body).message)
+        return json({ id: 'public-guide' })
+      }
       if (pathname.endsWith('/33/messages')) {
         seen.sends.push(JSON.parse(init.body))
         return json({ message_id: 'fb-receipt' })

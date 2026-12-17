@@ -27,6 +27,7 @@ function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
       (other) =>
         other.thread === event.thread &&
         other.id !== event.id &&
+        other.kind !== 'public' &&
         other.reply &&
         ['queued', 'sending', 'accepted', 'unknown'].includes(other.status) &&
         (Date.parse(other.occurred) >= Date.parse(event.occurred) ||
@@ -71,6 +72,7 @@ export default function Recovery({
         // Follow-ups are never answered by hand: one that did not go out is simply not sent.
         // But a reminder that became the link and may not have gone out, or failed, needs a look.
         e.kind !== 'manual' &&
+        e.kind !== 'public' &&
         (e.kind !== 'followup' || (e.step === 'final' && ['unknown', 'failed'].includes(e.status))) &&
         !['queued', 'sending'].includes(e.status) &&
         (!post || e.media === post) &&

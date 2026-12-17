@@ -9,6 +9,7 @@ import {
   openingOf,
   remindOf,
   plainText,
+  publicReplyOf,
   parseTap,
   sameWords,
   tapPayload,
@@ -138,6 +139,12 @@ export async function ingest(events: Inbound[]) {
       await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason)
     values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${send?.message.text ?? null},${send?.step ?? null},${send?.message.buttons ? tx.json(send.message) : null},${reason ? 'skipped' : 'queued'},${reason})`
       if (send?.step === 'open') await startFlow(tx, thread.id, match.id!)
+      // Reply publicly too: only next to a DM that is going out, so never on a repeat comment.
+      const out = send && !dm ? publicReplyOf(match) : null
+      if (out)
+        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,action)
+          values(${thread.id},${ev.external},'public',${ev.media},'',${new Date(ev.time)},${match.id!},${match.revision ?? null},${out},'queued','public')
+          on conflict do nothing`
     }
   })
 }
@@ -278,8 +285,9 @@ export async function manual(threadId: string, reply: string, requestId: string)
 }
 export const LIVE_BUDGET = 740
 export const CATCH_UP_BUDGET = 700
-// Public replies under old comments: few enough an hour not to look like spam.
-export const PUBLIC_BUDGET = 60
+// Public replies under comments (live and catch-up share it). Meta documents no separate cap for
+// them, so this matches its 750 private replies an hour; a throttle from Meta still pauses sending.
+export const PUBLIC_BUDGET = 750
 // Messages in an open conversation (taps, DMs): Meta's Send API allows 100 a second, so
 // this cap only guards against runaway loops. It never takes from the private-reply budget.
 export const DM_BUDGET = 6000
@@ -291,8 +299,21 @@ async function claim(lateAfter: number) {
   return await sql.begin(async (tx) => {
     // Live replies (lane 0) always go before catch-up (lane 1). A channel near Meta's
     // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
+    // A public reply whose DM will not go out would say something untrue, and one past the
+    // reply window is too late (this claim never picks it while it waits): drop both quietly.
+    // Neither can be picked below: a public reply needs its DM accepted, and a late one expires.
+    const cutoff = new Date(Date.now() - lateAfter)
     const [event] = await tx`
-      with used as (
+      with dropped as (
+        update mychats.events p set status='skipped',outcome='resolved',finished=now(),
+          reason=case when p.occurred < ${cutoff} then 'Reply expired' else 'No DM sent' end,
+          review_note=case when p.occurred < ${cutoff} then 'Public reply: Reply expired'
+            else 'Public reply: the DM was not sent' end
+        where p.kind='public' and p.status='queued' and (p.occurred < ${cutoff}
+          or not exists(select 1 from mychats.events d where d.thread=p.thread and d.kind='comment'
+            and d.external=p.external and d.status in ('queued','sending','accepted')))
+        returning p.id
+      ), used as (
         select t.channel, count(*) filter (where s.action='private' and s.kind='comment')::int as n,
           count(*) filter (where s.action='private' and s.kind<>'comment')::int as d,
           count(*) filter (where s.action='public')::int as p
@@ -306,10 +327,14 @@ async function claim(lateAfter: number) {
       join mychats.channels c on c.channel=t.channel
       left join used u on u.channel=t.channel
       left join mychats.batches b on b.id=e.batch
-      where e.status='queued'
+      where e.status='queued' and e.id not in (select id from dropped)
         and (e.batch is null or b.status='sending')
         and (e.next_attempt is null or e.next_attempt <= now())
         and (c.throttled_until is null or c.throttled_until <= now())
+        and (e.action <> 'public' or c.public_throttled_until is null or c.public_throttled_until <= now())
+        -- A public reply ("we sent you a DM") waits until its DM is accepted.
+        and (e.kind <> 'public' or exists(select 1 from mychats.events d where d.thread=e.thread
+          and d.kind='comment' and d.external=e.external and d.status='accepted'))
         and case when e.action = 'public' then coalesce(u.p, 0) < ${PUBLIC_BUDGET}::int
           when e.kind <> 'comment' then coalesce(u.d, 0) < ${DM_BUDGET}::int
           else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
@@ -321,7 +346,8 @@ async function claim(lateAfter: number) {
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
     const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
     const automatic = event.kind !== 'manual'
-    const comment = event.kind === 'comment'
+    // A public reply answers a comment: no DM window applies.
+    const comment = event.kind === 'comment' || event.kind === 'public'
     let reason: string | null = null
     if (
       !link.token_secret ||
@@ -357,10 +383,10 @@ async function claim(lateAfter: number) {
       if (+quota.count >= 10) reason = 'TikTok reply limit'
     }
     if (reason) {
-      // A follow-up that is not sent needs no review: it was only ever a maybe.
-      if (event.kind === 'followup')
+      // A follow-up or public reply that is not sent needs no review: it was only ever a maybe.
+      if (event.kind === 'followup' || event.kind === 'public')
         await tx`update mychats.events set status='skipped',reason=${reason},outcome='resolved',
-          review_note=${'Follow-up: ' + reason},finished=now() where id=${event.id}`
+          review_note=${(event.kind === 'public' ? 'Public reply: ' : 'Follow-up: ') + reason},finished=now() where id=${event.id}`
       else await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
       return false
     }
@@ -604,7 +630,12 @@ async function send20() {
       }
       let receipt: string
       if (event.action === 'public')
-        receipt = await publicReply(thread.account, token, event.external, event.reply)
+        receipt = await publicReply(thread.account, token, event.external, event.reply).catch((e) => {
+          // Instagram's spam block on comments: pause public replies for an hour, and give
+          // this one up after a few tries rather than posting into the block forever.
+          if (!(e instanceof Rejected && e.code === '368') || event.attempts + 1 >= MAX_ATTEMPTS) throw e
+          throw new Throttled(60 * 60000, true)
+        })
       else
         try {
           receipt = await attempt(sent)
@@ -658,6 +689,15 @@ async function send20() {
               next_attempt=${until},reason=${reason} where id=${event.id}`)
       }
       if (e instanceof Throttled) {
+        // Meta refused a public reply: pause public replies only, so DMs keep going.
+        if (event.action === 'public') {
+          const until = new Date(Date.now() + (e.wait ?? BACKOFF.at(-1)!))
+          await sql.begin(async (tx) => {
+            await tx`update mychats.channels set public_throttled_until=${until} where channel=${thread.channel}`
+            await later(tx, until, e.message, e.counts ? 1 : 0)
+          })
+          continue
+        }
         // Meta refused the call: pause the whole channel, then send this reply again.
         await sql.begin(async (tx) => {
           const [link] = await tx`update mychats.channels set throttle_hits=least(throttle_hits+1, 100)
@@ -681,7 +721,11 @@ async function send20() {
           : known
             ? e.message
             : 'Check the provider inbox before responding'
-      await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason} where id=${event.id}`
+      // A public reply is never sent by hand: it stays in Activity, not in review.
+      const quiet = event.kind === 'public'
+      await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
+        outcome=case when ${quiet} then 'resolved' else outcome end,
+        review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`
     }
   }
 }
