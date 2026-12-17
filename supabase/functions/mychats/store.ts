@@ -171,13 +171,15 @@ export async function ingest(events: Inbound[]) {
       let nonce: string | null = null
       let reply: string | null = null
       if (match && !reason && language !== 'off') {
-        const [existing] = await tx`select 1 from mychats.events where thread=${thread.id}
-          and rule_id=${match.id!} and revision=${match.revision!} and gate_stage in ('open','unlock')`
-        if (existing) reason = 'Follow request already started'
+        const [campaign] = await tx`select exists(select 1 from mychats.events where thread=${thread.id}
+          and rule_id=${match.id!} and revision=${match.revision!} and gate_stage in ('open','unlock')) as started,
+          left(md5(${match.revision!}::text || ${link.generation}::text),8) as code`
+        if (campaign.started) reason = 'Follow request already started'
         else {
-          // Unified Login has no proven pre-reply profile read on this grant.
-          // A comment is never a substitute for the recipient's inbound consent.
-          nonce = crypto.randomUUID()
+          // Everyone sees the same invitation and typed campaign code. Only
+          // the hidden button payload varies by prompt. Neither authorizes
+          // a check without this sender's accepted, unconsumed invitation.
+          nonce = campaign.code + crypto.randomUUID().slice(8)
           reply = promptFor(language, 'open', nonce).text
         }
       } else if (!reason && match) reply = match.reply

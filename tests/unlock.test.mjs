@@ -70,7 +70,9 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       init.redirect === 'error'
     ) {
       if (
-        url === 'https://graph.facebook.com/v27.0/22?fields=is_user_follow_business' &&
+        ['22', '81', '82'].some(
+          (id) => url === 'https://graph.facebook.com/v27.0/' + id + '?fields=is_user_follow_business',
+        ) &&
         init.method === 'GET'
       ) {
         reads++
@@ -620,6 +622,50 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
         await sql`update mychats.channels set issue=null where channel='instagram'`
         await sql`update mychats.threads set paused=false where person='22'`
       }
+    },
+  )
+  await t.test(
+    'Identical opener for a verified follower, prior DM and first contact, without any preflight reads',
+    async () => {
+      lookup = () => Response.json({ is_user_follow_business: true })
+      const previous = await startCampaign('60', 'en', branches)
+      await reply(tap(previous), message('81', 'Hello'))
+      assert.equal(sent.at(-1).message.attachment.payload.text, branches.reply)
+      const n = sent.length,
+        before = reads
+      const known = await startCampaign('61', 'en', branches)
+      const prior = await open('61', '81')
+      const first = await open('61', '82')
+      assert.equal(sent.length, n + 3)
+      assert.equal(reads, before)
+      for (const out of [known, prior, first]) {
+        assert.equal(out.message.text, known.message.text)
+        assert.equal(button(out).title, button(known).title)
+        assert.match(out.message.text, /Can we check your follow status/)
+        assert.doesNotMatch(out.message.text, /https|PRIVATE|@|עקבו/)
+        assert.equal(out.message.attachment, undefined)
+      }
+      assert.notEqual(typed(previous), typed(known))
+      assert.notEqual(button(known).payload, button(prior).payload)
+      await expectQuiet(() =>
+        reply(
+          tap(known, '81'),
+          tap(prior, '82'),
+          message('99', typed(first)),
+          message('81', typed(previous)),
+        ),
+      )
+      await reply(tap(known))
+      assert.equal(sent.at(-1).message.attachment.payload.text, branches.reply)
+      lookup = () => Response.json({ is_user_follow_business: false })
+      await reply(message('81', typed(prior)))
+      assert.ok(sent.at(-1).message.text.startsWith(branches.follow_prompt))
+      lookup = () => Response.json({})
+      await reply(tap(first, '82'))
+      assert.equal(button(sent.at(-1)).title, 'Check again')
+      assert.doesNotMatch(sent.at(-1).message.text, /https|I followed/)
+      assert.equal(reads, before + 3)
+      assert.equal(sent.length, n + 6)
     },
   )
   assert.equal(unexpected, 0)
