@@ -12,7 +12,7 @@ import {
   media as recentMedia,
   type Tokens,
 } from './providers.ts'
-import { finishBatches, markRevoked, readSecret, sql, type DB } from './store.ts'
+import { finishBatches, firstMessage, markRevoked, readSecret, sql, type DB } from './store.ts'
 
 // Meta allows a private reply within 7 days of a comment. Leave time for the queue to reach it.
 export const PRIVATE_AGE = 7 * day - 3 * 3600000
@@ -320,7 +320,11 @@ export async function confirm(id: string, options: Options, actor: string) {
       if (!batch || batch.status !== 'ready')
         throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
       const rule = await ruleFor(tx, options)
-      const reply = options.custom_reply ?? rule!.reply
+      // An automation with steps sends its opening message (with its button) first.
+      const first = rule && !options.custom_reply ? firstMessage(rule) : null
+      const reply = options.custom_reply ?? first!.message.text
+      const step = first?.step ?? null
+      const message = first?.message.buttons ? JSON.stringify(first.message) : null
       let turn = 0
       const plan = decide(await rows(tx, id), rule, options).map(({ row, group, note }) => {
         if (group === 'send')
@@ -337,6 +341,8 @@ export async function confirm(id: string, options: Options, actor: string) {
       })
       await tx`
         update mychats.events e set status=p.status,action=p.action,reply=p.reply,reason=p.reason,
+          step=case when p.status='queued' and p.action='private' then ${step}::text end,
+          message=case when p.status='queued' and p.action='private' then ${message}::text::jsonb end,
           lane=1,attempts=0,next_attempt=null,rule_id=${rule?.id ?? null},revision=${rule?.revision ?? null},
           outcome=case when p.status='skipped' then 'resolved' else 'open' end,
           review_note=case when p.status='skipped' then 'Catch-up: ' || p.reason end,
@@ -345,6 +351,12 @@ export async function confirm(id: string, options: Options, actor: string) {
         from jsonb_to_recordset(${JSON.stringify(plan)}::text::jsonb)
           as p(id uuid,status text,action text,reply text,reason text)
         where e.id=p.id and e.batch=${id} and e.status='held'`
+      // Each person who gets the opening message starts the steps over.
+      if (step === 'open')
+        await tx`insert into mychats.flows(thread,rule_id,stage)
+          select distinct thread,${rule!.id}::uuid,'opened' from mychats.events
+          where batch=${id} and status='queued' and action='private'
+          on conflict(thread,rule_id) do update set stage='opened',taps=0,started=now(),updated=now()`
       await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
         custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
         public_texts=${options.public_texts} where id=${id}`
