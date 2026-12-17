@@ -217,6 +217,7 @@ test('follow-ups: 300 commenters, one reminder and one nudge at most, each only 
   assert.equal(by['Steps started over'], 20)
   // Follow-ups never touched the private-reply budget or the review queue.
   const [{ open }] =
-    await sql`select count(*)::int as open from mychats.events where kind='followup' and status='skipped' and outcome is null`
+    await sql`select count(*)::int as open from mychats.events where kind='followup' and outcome='open'
+      and status not in ('queued','sending','accepted')`
   assert.equal(open, 0)
 })

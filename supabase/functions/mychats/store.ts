@@ -173,9 +173,10 @@ async function lockFlow(db: DB, thread: string, rule: string) {
   return flow
 }
 // The link is out, or on its way, since the steps last started.
-async function linkSent(db: DB, thread: string, rule: string, since: Date) {
+async function linkSent(db: DB, thread: string, rule: string, since: Date, except?: string) {
   const [sent] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule}
-    and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since} limit 1`
+    and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since}
+    and id<>coalesce(${except ?? null}::uuid,'00000000-0000-0000-0000-000000000000'::uuid) limit 1`
   return !!sent
 }
 // What a tap on an automation's button gets. Taps follow the live version of the automation.
@@ -189,8 +190,10 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
     return { reason: 'Button no longer in this automation' }
   // A link that was skipped or failed does not count: the next tap sends it.
   if (await linkSent(db, thread, rule.id, flow.started)) return { reason: 'Link already sent' }
+  // A reminder being sent checks the follow too, and may send the link.
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
-    and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
+    and (step in ('gate','follow','again') and status in ('queued','sending')
+      or kind='followup' and status='sending') limit 1`
   // The first tap on the opening message; a later tap on it counts like "I followed".
   if (step === 'open' && (flow.stage === 'opened' || !gate)) {
     if (!gate) return { step: 'final', message: finalOf(rule) }
@@ -310,8 +313,9 @@ async function claim(lateAfter: number) {
         and case when e.action = 'public' then coalesce(u.p, 0) < ${PUBLIC_BUDGET}::int
           when e.kind <> 'comment' then coalesce(u.d, 0) < ${DM_BUDGET}::int
           else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
-      -- Live first, then private before public ('private' < 'public'), oldest comment first.
-      order by e.lane, e.action, e.occurred, e.id
+      -- Live first, then follow-ups (lane 2: they have a deadline), then catch-up; private
+      -- before public ('private' < 'public'), oldest comment first.
+      order by e.lane = 1, e.lane, e.action, e.occurred, e.id
       for update of e skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
@@ -336,10 +340,7 @@ async function claim(lateAfter: number) {
     )
       reason = 'Reply expired'
     // A follow-up keeps 5 minutes from the end of the window, for the send itself.
-    if (
-      event.kind === 'followup' &&
-      (reason === 'Reply expired' || (!reason && Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN))
-    )
+    if (event.kind === 'followup' && Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN)
       reason = '24-hour window closed'
     if (automatic && !event.batch && !reason) {
       const [live] =
@@ -407,6 +408,9 @@ async function gateMessage(
     await sql`select taps,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
   if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
+  // A reminder may have sent the link meanwhile.
+  if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id)))
+    return { skip: 'Link already sent' }
   const gate = r.steps?.gate
   const link = { step: 'final' as const, message: finalOf(r) }
   // The owner removed the follow step meanwhile: send the link.
@@ -467,19 +471,23 @@ async function followUpMessage(
   if (await linkSent(sql, thread.id, r.id!, flow.started)) return { skip: 'Already got the link' }
   const [checking] =
     await sql`select 1 from mychats.events where thread=${thread.id} and rule_id=${r.id!}
-    and step='gate' and status in ('queued','sending') limit 1`
+    and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
   if (checking) return { skip: 'Already checking' }
   // They may have followed without tapping: then the link, not "please follow us".
   try {
     if (await follows(thread.account, token, thread.person))
       return { step: 'final', message: finalOf(r) }
-  } catch {
-    // Follow status unknown: the reminder goes as planned.
+  } catch (e) {
+    // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
+    if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
+      await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
+        where channel=${thread.channel}`
   }
   return { step: 'remind', message }
 }
 // After a message is accepted: queue its follow-up, if the automation has one (spec § 6).
-// One of each per run of the steps: the external id is unique per thread.
+// One of each per run of the steps: the external id is unique per thread. A later "not yet"
+// starts the wait again, so the reminder never lands right after they acted.
 async function queueFollowUp(event: Record<string, any>, step: string | null) {
   const kind = step === 'follow' || step === 'again' ? 'remind' : step === 'final' ? 'nudge' : null
   if (!kind || !event.rule_id) return
@@ -500,7 +508,8 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
   const due = new Date(Date.now() + after * 60000)
   await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt)
     values(${event.thread},${kind + ':' + r.id + ':' + +row.flow_started},'followup','',${due},${r.id!},${kind},'queued',2,${due})
-    on conflict do nothing`
+    on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred
+      where events.status='queued'`
 }
 async function send20() {
   const lateAfter = await replyWindow(sql)
@@ -604,7 +613,10 @@ async function send20() {
         // A link from before a new comment does not end the steps that comment started.
         await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
           and started<=${event.created}`
-      await queueFollowUp(event, step)
+      // The message went out: a follow-up that cannot be queued must not put it in review.
+      await queueFollowUp(event, step).catch((e) =>
+        console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
+      )
       await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
     } catch (e) {
       await markRevoked(task.ref, e)
