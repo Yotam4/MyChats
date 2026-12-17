@@ -1,0 +1,194 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { start } from './fixture.mjs'
+
+// Link buttons go through our redirect: /l/<code> counts the click and goes to the owner's link.
+test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', async (t) => {
+  const { sql, request, handler, email, user } = await start(t)
+  const { drain, ingest, saveSecret } = await import('../supabase/functions/mychats/store.ts')
+  const { newCode, track, CODE } = await import('../supabase/functions/mychats/links.ts')
+  await sql`insert into mychats.operators(email) values(${email})`
+  const ref = await saveSecret(sql, { access: 'token' })
+  await sql`update mychats.channels set token_secret=${ref},account='11',label='@ela.maayan',fields='messages,comments,messaging_postbacks',
+    verified_at=now(),expires=now()+interval '50 days' where channel='instagram'`
+
+  const sends = []
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const url = String(input)
+    if (url === 'https://test.invalid/auth/v1/user')
+      return Response.json({ email, email_confirmed_at: new Date(), id: user })
+    if (url.endsWith('/11/messages')) {
+      sends.push(JSON.parse(init.body))
+      return Response.json({ message_id: 'm' + sends.length })
+    }
+    throw Error('Network access blocked for fixture: ' + url)
+  })
+  const api = async (action, body = {}) => {
+    const res = await request(action, body)
+    const data = await res.json()
+    if (res.status !== 200) throw Error(action + ': ' + data.error)
+    return data
+  }
+  const links = [
+    { label: 'Map', url: 'https://example.com/map' },
+    { label: 'Guide', url: 'https://example.com/guide?a=1&b=2' },
+    { label: 'Shop', url: 'https://shop.example.com/' },
+  ]
+  const saved = await api('save', {
+    rule: {
+      name: 'Map',
+      channel: 'instagram',
+      trigger: 'comment',
+      media: '',
+      keywords: ['map'],
+      exclusions: [],
+      mode: 'phrase',
+      endings: false,
+      priority: 50,
+      reply: 'Here you go',
+      steps: { open: null, gate: null, final: { links } },
+    },
+  })
+  await api('toggle', { id: saved.id, revision: saved.revision, enabled: true })
+  await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${saved.id}`
+  let n = 0
+  const comment = (person) =>
+    ingest([
+      {
+        channel: 'instagram',
+        account: '11',
+        person,
+        destination: person,
+        label: 'p' + person,
+        kind: 'comment',
+        external: 'c' + ++n,
+        media: '77',
+        body: 'map please',
+        time: Date.now(),
+      },
+    ])
+  const open = (code, init = {}) => handler(new Request('https://test.invalid/mychats/l/' + code, init))
+  const row = async (code) =>
+    (await sql`select url,clicks,first_click from mychats.links where code=${code}`)[0]
+  const results = []
+
+  // 1. Codes: 8 characters, random.
+  const codes = Array.from({ length: 2000 }, newCode)
+  assert.ok(codes.every((c) => CODE.test(c)))
+  assert.ok(new Set(codes).size >= 1990)
+
+  // 2. Each link button gets its own code; the redirect knows the real link.
+  await comment('301')
+  await drain()
+  const buttons = sends[0].message.attachment.payload.buttons
+  assert.equal(buttons.length, 3)
+  const sent = buttons.map(
+    (b) => b.url.match(/^https:\/\/test\.invalid\/functions\/v1\/mychats\/l\/([0-9A-Za-z]{8})$/)[1],
+  )
+  assert.equal(new Set(sent).size, 3)
+  for (const [i, code] of sent.entries()) assert.equal((await row(code)).url, links[i].url)
+  const [event] =
+    await sql`select e.id,e.message from mychats.events e join mychats.threads t on t.id=e.thread where t.person='301'`
+  assert.deepEqual(
+    event.message.buttons.map((b) => b.url),
+    links.map((l) => l.url),
+    'the inbox keeps the real links',
+  )
+
+  // 3. A click: 302 to the real link, counted once in first_click.
+  let res = await open(sent[1])
+  assert.equal(res.status, 302)
+  assert.equal(res.headers.get('location'), links[1].url)
+  assert.equal(res.headers.get('cache-control'), 'no-store')
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer')
+  const first = await row(sent[1])
+  assert.equal(first.clicks, 1)
+  assert.ok(first.first_click)
+  results.push({ case: 'click', status: res.status, clicks: 1 })
+  await new Promise((r) => setTimeout(r, 20))
+  await open(sent[1])
+  const second = await row(sent[1])
+  assert.equal(second.clicks, 2)
+  assert.equal(+second.first_click, +first.first_click, 'first_click stays the first')
+  results.push({ case: 'second click', status: 302, clicks: 2 })
+
+  // 4. Meta's link-preview crawler and HEAD requests are redirected but not counted.
+  for (const ua of [
+    'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+    'Facebot',
+    'meta-externalagent/1.1',
+  ]) {
+    res = await open(sent[0], { headers: { 'user-agent': ua } })
+    assert.equal(res.status, 302)
+    assert.equal(res.headers.get('location'), links[0].url)
+  }
+  res = await open(sent[0], { method: 'HEAD' })
+  assert.equal(res.status, 302)
+  assert.equal((await row(sent[0])).clicks, 0)
+  assert.equal((await row(sent[0])).first_click, null)
+  results.push({ case: 'bots + HEAD', status: 302, clicks: 0 })
+
+  // 5. Unknown or malformed codes: a 404 page, never a redirect. The URL cannot pick the destination.
+  for (const code of [
+    'ZZZZZZZZ',
+    'abc',
+    'abc%24defg',
+    'AAAAAAAAA',
+    sent[0] + '?u=https://evil.example',
+  ]) {
+    res = await open(code)
+    if (code.startsWith(sent[0])) {
+      assert.equal(res.headers.get('location'), links[0].url)
+      continue
+    }
+    assert.equal(res.status, 404, code)
+    assert.equal(res.headers.get('location'), null)
+    assert.match(res.headers.get('content-type'), /^text\/html/)
+    assert.match(await res.text(), /This link isn’t available/)
+  }
+  res = await handler(new Request('https://test.invalid/mychats/l/' + sent[0], { method: 'POST' }))
+  assert.notEqual(res.status, 302, 'only GET and HEAD redirect')
+  results.push({ case: 'unknown / malformed / POST', status: 404, clicks: 0 })
+
+  // 6. A retried send reuses its codes: one row per button.
+  const again = await track(sql, event.id, event.message, 'https://test.invalid/functions/v1/mychats')
+  assert.deepEqual(
+    again.buttons.map((b) => b.url.slice(-8)),
+    sent,
+  )
+  assert.equal((await sql`select count(*)::int as n from mychats.links where event=${event.id}`)[0].n, 3)
+
+  // 7. A code that is already taken: that button keeps its own link.
+  const real = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+  let calls = 0
+  t.mock.method(globalThis.crypto, 'getRandomValues', (a) => (calls++ === 0 ? a.fill(0) : real(a)))
+  // The next code drawn is 00000000; an earlier button already has it.
+  await sql`update mychats.links set code='00000000' where event=${event.id} and idx=2`
+  await comment('302')
+  await drain()
+  const collided = sends.at(-1).message.attachment.payload.buttons
+  assert.equal(collided[0].url, links[0].url, 'a taken code leaves the button untracked')
+  assert.match(collided[1].url, /\/l\/[0-9A-Za-z]{8}$/)
+  t.mock.restoreAll()
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    sends.push(JSON.parse(init.body))
+    return Response.json({ message_id: 'm' + sends.length })
+  })
+  results.push({ case: 'code taken', status: 'sent', clicks: '1st button direct' })
+
+  // 8. Tracking fails: the link still goes out, untracked.
+  await sql`alter table mychats.links rename to links_off`
+  await comment('303')
+  await drain()
+  await sql`alter table mychats.links_off rename to links`
+  assert.deepEqual(
+    sends.at(-1).message.attachment.payload.buttons.map((b) => b.url),
+    links.map((l) => l.url),
+  )
+  const [ok] =
+    await sql`select e.status from mychats.events e join mychats.threads t on t.id=e.thread where t.person='303'`
+  assert.equal(ok.status, 'accepted')
+  results.push({ case: 'tracking down', status: 'accepted', clicks: 'direct links' })
+
+  console.table(results)
+})

@@ -180,9 +180,14 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await drain()
   assert.equal(sends.length, 2)
   assert.deepEqual(sends[1].recipient, { id: '201' })
-  assert.deepEqual(sends[1].message.attachment.payload.buttons, [
-    { type: 'web_url', title: 'Guide', url: 'https://example.com/guide' },
-  ])
+  // The link button goes through our redirect, which knows the real link.
+  const [btn] = sends[1].message.attachment.payload.buttons
+  assert.equal(sends[1].message.attachment.payload.buttons.length, 1)
+  assert.equal(btn.type, 'web_url')
+  assert.equal(btn.title, 'Guide')
+  assert.match(btn.url, /^https:\/\/test\.invalid\/functions\/v1\/mychats\/l\/[0-9A-Za-z]{8}$/)
+  const [code] = await sql`select url,clicks from mychats.links where code=${btn.url.slice(-8)}`
+  assert.deepEqual({ ...code }, { url: 'https://example.com/guide', clicks: 0 })
   assert.equal(sends[1].message.attachment.payload.text, 'Here is the guide')
   assert.deepEqual(await flow('201'), { stage: 'done', taps: 0 })
   await note('tap', '201')
@@ -326,7 +331,14 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   await comment('214', 'atlas')
   await drain()
   rejectTemplates = false
-  assert.equal(sends.at(-1).message.text, 'Here is the guide\n\nGuide: https://example.com/guide')
+  assert.match(
+    sends.at(-1).message.text,
+    /^Here is the guide\n\nGuide: https:\/\/test\.invalid\/functions\/v1\/mychats\/l\/[0-9A-Za-z]{8}$/,
+  )
+  // The inbox keeps the owner's own link.
+  const [kept] = await sql`select e.reply from mychats.events e join mychats.threads t on t.id=e.thread
+    where t.person='214' and e.kind='comment'`
+  assert.equal(kept.reply, 'Here is the guide\n\nGuide: https://example.com/guide')
   const [after] = await sql`select buttons_rejected from mychats.channels where channel='instagram'`
   assert.equal(after.buttons_rejected, null)
   await note('link refused: text, channel unflagged', '214')

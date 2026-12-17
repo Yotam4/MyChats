@@ -36,6 +36,7 @@ import {
   replyWindow,
 } from './store.ts'
 import { advance, confirm, control, preview, startBatch, step } from './batches.ts'
+import { BOT, click } from './links.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -718,6 +719,24 @@ Deno.serve(async (req) => {
   }
   if (req.method === 'OPTIONS') return new Response(null, { headers })
   try {
+    // A tracked link button: count the click, then go to the owner's link. The destination
+    // only ever comes from our table, so this cannot send anyone elsewhere.
+    if (route.at(-2) === 'l' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const count = req.method === 'GET' && !BOT.test(req.headers.get('user-agent') ?? '')
+      const to = await click(sql, action, count)
+      return to
+        ? new Response(null, {
+            status: 302,
+            headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+          })
+        : new Response(
+            '<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Link not available</title><p style="font:16px system-ui;margin:40px">This link isn’t available.</p>',
+            {
+              status: 404,
+              headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+            },
+          )
+    }
     if (Number(req.headers.get('content-length')) > 1048576) throw new Problem('Too large.', 413)
     if (route.at(-2) === 'hooks') return await webhook(req, url, platform.parse(action))
     if (req.method !== 'POST') throw new Problem('Invalid method.', 405)
