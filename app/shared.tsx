@@ -42,7 +42,7 @@ export type Item = {
 }
 export type Workspace = {
   email: string
-  rules: (Rule & { accepted: number })[]
+  rules: (Rule & { accepted: number; draft?: Rule | null })[]
   connections: Link[]
   threads: Thread[]
   events: Item[]

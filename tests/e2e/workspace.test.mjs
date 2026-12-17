@@ -243,6 +243,20 @@ test('Private workspace in Chromium', async (t) => {
     'Hebrew Reel comment, duplicate webhook, safe follow-up and manual takeover',
     async () => {
       await create('Spring map', 'instagram', 'הנה הקישור')
+      // Editing a live automation saves a draft; it stays live until published.
+      const row = page.locator('.ruleRow', { hasText: 'Spring map' })
+      await row.getByRole('button', { name: 'Edit' }).click()
+      await field('Keywords').fill('link, קישור, לינק')
+      await click('Save draft')
+      await row.getByTitle('Unpublished changes').waitFor()
+      const live = page.getByRole('switch', { name: 'Enable Spring map' })
+      assert.equal(await live.getAttribute('aria-checked'), 'true')
+      await row.getByRole('button', { name: 'Edit' }).click()
+      assert.equal(await field('Keywords').inputValue(), 'link, קישור, לינק')
+      await click('Publish changes')
+      await visible('Changes published')
+      assert.equal(await row.getByTitle('Unpublished changes').count(), 0)
+      assert.equal(await live.getAttribute('aria-checked'), 'true')
       const comment = {
         object: 'instagram',
         entry: [

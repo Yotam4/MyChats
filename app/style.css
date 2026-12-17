@@ -1074,6 +1074,16 @@ footer {
 .ruleState.on {
   color: #0b775b;
 }
+.ruleState b {
+  color: #9a5b00;
+  font-weight: 560;
+}
+footer {
+  flex-wrap: wrap;
+}
+footer > span {
+  flex: 1 1 180px;
+}
 .dialog.wide {
   width: min(100%, 1080px);
   display: flex;

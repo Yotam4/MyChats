@@ -53,11 +53,13 @@ function describe(v: Verdict) {
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
 function Editor({
   initial,
+  hasDraft,
   ws,
   close,
   run,
 }: {
   initial: Rule
+  hasDraft: boolean
   ws: Workspace
   close: () => void
   run: Task
@@ -98,18 +100,66 @@ function Editor({
   const sample = test || rule.keywords[0] || ''
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
-  function save() {
+  const editable = (x: Rule) =>
+    JSON.stringify([
+      x.name,
+      x.channel,
+      x.trigger,
+      x.media,
+      x.mode,
+      !!x.endings,
+      x.keywords,
+      x.exclusions,
+      x.reply,
+      x.priority,
+    ])
+  const dirty = editable(rule) !== editable(initial)
+  const live = !!r.enabled
+  function leave() {
+    if (!dirty || confirm('Discard unsaved changes?')) close()
+  }
+  type Next = 'stay' | 'publish' | 'live'
+  function save(next: Next = 'stay') {
+    if (
+      next === 'live' &&
+      !confirm(
+        'Go live with ' +
+          (r.name || 'this automation') +
+          '? Matching events will send real private replies on ' +
+          names[r.channel] +
+          '.',
+      )
+    )
+      return
+    void run(
+      async () => {
+        if (!any && !rule.keywords.length)
+          throw Error('Enter at least one keyword, or choose any comment.')
+        if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
+          throw Error('Enter valid keywords. Separate phrases with commas.')
+        const saved = await api<{ id: string; revision: string }>('save', { rule })
+        if (next === 'publish') await api('publish', saved)
+        if (next === 'live') await api('toggle', { ...saved, enabled: true })
+        close()
+      },
+      next === 'publish'
+        ? 'Changes published. The automation stayed live.'
+        : next === 'live'
+          ? 'Automation is live.'
+          : live
+            ? 'Draft saved. The live version keeps running until you publish.'
+            : 'Automation saved. Go live when you’re ready.',
+    )
+  }
+  function discard() {
+    if (!confirm('Discard the draft? The live version stays as it is.')) return
     void run(async () => {
-      if (!any && !rule.keywords.length)
-        throw Error('Enter at least one keyword, or choose any comment.')
-      if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
-        throw Error('Enter valid keywords. Separate phrases with commas.')
-      await api('save', { rule })
+      await api('discard', { id: r.id, revision: r.revision })
       close()
-    }, 'Rule saved. Enable it when you’re ready.')
+    }, 'Draft discarded.')
   }
   return (
-    <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={close} wide>
+    <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={leave} wide>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -395,15 +445,29 @@ function Editor({
               <Trash2 size={16} /> Delete
             </button>
           )}
+          {live && hasDraft && (
+            <button type="button" onClick={discard}>
+              Discard draft
+            </button>
+          )}
           <span>
             {!ready
-              ? 'Connect ' + names[r.channel] + ' before enabling.'
-              : r.enabled
-                ? 'Saving pauses this rule.'
-                : 'Saved rules start off.'}
+              ? 'Connect ' + names[r.channel] + ' before going live.'
+              : live
+                ? 'Live. Edits wait as a draft until you publish.'
+                : 'Off. Nothing is sent until it goes live.'}
           </span>
-          <button className="primary" disabled={bytes > 1000}>
-            Save rule
+          <button disabled={bytes > 1000}>{live ? 'Save draft' : 'Save rule'}</button>
+          <button
+            type="button"
+            className="primary"
+            disabled={bytes > 1000 || !ready}
+            onClick={(e) => {
+              if (!e.currentTarget.form?.reportValidity()) return
+              save(live ? 'publish' : 'live')
+            }}
+          >
+            {live ? 'Publish changes' : 'Go live'}
           </button>
         </footer>
       </form>
@@ -523,7 +587,7 @@ export default function Rules({
           list.map((r) => (
             <div key={r.id} className="ruleRow">
               <Icon channel={r.channel} />
-              <button className="textButton" onClick={() => set(r)}>
+              <button className="textButton" onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}>
                 <b dir="auto">{r.name}</b>
                 <small>
                   {r.trigger === 'dm'
@@ -545,8 +609,13 @@ export default function Rules({
               <small>{r.accepted} accepted</small>
               <span className={'ruleState' + (r.enabled ? ' on' : '')}>
                 {r.enabled ? 'Live' : 'Off'}
+                {r.draft && <b title="Unpublished changes"> · Draft</b>}
               </span>
-              <button className="icon" aria-label="Edit" onClick={() => set(r)}>
+              <button
+                className="icon"
+                aria-label="Edit"
+                onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}
+              >
                 <Pencil size={16} />
               </button>
               <button
@@ -584,7 +653,15 @@ export default function Rules({
           ))
         )}
       </section>
-      {edit && <Editor initial={edit} run={run} close={() => set(null)} ws={ws} />}
+      {edit && (
+        <Editor
+          initial={edit}
+          hasDraft={!!ws.rules.find((x) => x.id === edit.id)?.draft}
+          run={run}
+          close={() => set(null)}
+          ws={ws}
+        />
+      )}
     </div>
   )
 }
