@@ -193,7 +193,7 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
   // A reminder being sent checks the follow too, and may send the link.
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
     and (step in ('gate','follow','again') and status in ('queued','sending')
-      or kind='followup' and status='sending') limit 1`
+      or kind='followup' and status='sending' and created>=${flow.started}) limit 1`
   // The first tap on the opening message; a later tap on it counts like "I followed".
   if (step === 'open' && (flow.stage === 'opened' || !gate)) {
     if (!gate) return { step: 'final', message: finalOf(rule) }
@@ -340,7 +340,11 @@ async function claim(lateAfter: number) {
     )
       reason = 'Reply expired'
     // A follow-up keeps 5 minutes from the end of the window, for the send itself.
-    if (event.kind === 'followup' && Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN)
+    if (
+      event.kind === 'followup' &&
+      (!reason || reason === 'Reply expired') &&
+      Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN
+    )
       reason = '24-hour window closed'
     if (automatic && !event.batch && !reason) {
       const [live] =
@@ -475,8 +479,9 @@ async function followUpMessage(
   if (checking) return { skip: 'Already checking' }
   // They may have followed without tapping: then the link, not "please follow us".
   try {
-    if (await follows(thread.account, token, thread.person))
-      return { step: 'final', message: finalOf(r) }
+    const following = await follows(thread.account, token, thread.person)
+    await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
+    if (following) return { step: 'final', message: finalOf(r) }
   } catch (e) {
     // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
     if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
@@ -539,6 +544,13 @@ async function send20() {
       }
       // A follow-up checks again now whether it is still wanted, and what it sends.
       const due = event.kind === 'followup' ? await followUpMessage(event, thread, token) : null
+      // A tap is being checked: the reminder waits for its answer. A "Not yet" then starts
+      // the reminder's wait again (§ 6); the link ends it.
+      if (due && 'skip' in due && due.skip === 'Already checking') {
+        await sql`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
+          where id=${event.id}`
+        continue
+      }
       if (due && 'skip' in due) {
         await sql`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
           review_note=${'Follow-up: ' + due.skip},finished=now() where id=${event.id}`

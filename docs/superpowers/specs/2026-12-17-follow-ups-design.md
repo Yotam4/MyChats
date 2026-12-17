@@ -74,7 +74,8 @@ Migration `20261217150000_follow_ups.sql`:
 - A follow-up row: `kind='followup'`, `step` = `remind` | `nudge`, `rule_id`, `lane=2`,
   `next_attempt` = due time, `occurred` = due time (so the earliest due goes first),
   `external = '<step>:<rule_id>:<flow started, epoch ms>'`. The existing `unique(thread, kind, external)` then
-  makes "one of each per run of the steps" a database guarantee: a second insert does nothing.
+  makes "one of each per run of the steps" a database guarantee. A second insert (another "Not yet")
+  only moves a still-queued row's due time: the reminder's wait starts again from the person's last tap.
 - New table `mychats.links`:
 
 | column | type | meaning |
@@ -123,14 +124,19 @@ order; the first that matches marks the row `skipped` with `outcome='resolved'` 
 **Both kinds, first:**
 
 1. **Window.** `threads.last_dm` (set by every tap and DM; `claim()` already checks it for every non-comment
-   send). Older than 23 h 55 m → "24-hour window closed". The 5-minute margin covers send time.
+   send). Older than 23 h 55 m → "24-hour window closed". The 5-minute margin covers send time. A reason
+   `claim()` found first (contact paused, channel to reconnect) is kept.
 2. The automation is off or deleted, or the follow-up was turned off → "Follow-up turned off".
 3. `flows.started` is later than the row's `created` → "Steps started over".
 
 **Reminder, then:**
 
 4. A link was already sent in this run (`linkSent`) → "Already got the link".
-5. A gate job is queued or sending (`one_gate_per_flow`) → "Already checking".
+5. A tap's check is queued or sending (step `gate`, or `follow`/`again` once it chose its message) → the
+   reminder waits for its answer (back in the queue for 15 s, not skipped). A "Not yet" then restarts its
+   wait; the link ends it. The other way round, a tap that arrives while a reminder of this run is being
+   sent is answered "Already checking" (the reminder checks the follow itself), and a check skips with
+   "Link already sent" if a reminder sent the link meanwhile.
 6. Live follow check (`follows()`): following → send the link (`final`, with codes) instead of the reminder,
    and set the flow to `done`. That send can queue a nudge (§ 6). If the check fails for any reason, send the
    reminder.
@@ -143,7 +149,10 @@ order; the first that matches marks the row `skipped` with `outcome='resolved'` 
 
 **Sending:**
 
-- Lane 2 comes after live (0) and catch-up (1), and takes from `DM_BUDGET`.
+- Lane 2 comes after live (0) and before catch-up (1): follow-ups have a deadline, catch-up does not.
+  Index `events_due_order` matches that order. It takes from `DM_BUDGET`.
+- A reminder that became the link and then failed or ended unknown shows in Recovery (the person may
+  not have the link); every other follow-up stays out of review.
 - When `later()` would push it (throttle, transient error) past the window, it is skipped as
   "24-hour window closed" instead.
 - Meta refusing it (window closed or any other code) → `failed` with Meta's reason, no retry, no later

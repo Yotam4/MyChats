@@ -138,7 +138,15 @@ test('follow-ups: races with taps, restarted waits, nudge paths', async (t) => {
   await due()
   await drain() // the check is not due yet (5 s); the reminder is
   f = await followUps('903')
-  assert.deepEqual([f[0].status, f[0].reason], ['skipped', 'Already checking'])
+  // It waits for the check's answer, a few seconds, instead of being lost.
+  assert.equal(f[0].status, 'queued')
+  assert.ok(f[0].wait > 5 && f[0].wait <= 15, 'waits for the check: ' + f[0].wait)
+  // The check answers "Not yet": the reminder's hour starts again from there.
+  await run()
+  f = await followUps('903')
+  assert.equal(f.length, 1)
+  assert.equal(f[0].status, 'queued')
+  assert.ok(f[0].wait > 3500, 'a full hour after "Not yet": ' + f[0].wait)
   // The same while the check is being sent (its step is then "again").
   await stuck('904')
   await tap('904', 'mc:followed:' + saved.id)
@@ -147,8 +155,12 @@ test('follow-ups: races with taps, restarted waits, nudge paths', async (t) => {
   await due()
   await drain()
   f = await followUps('904')
-  assert.deepEqual([f[0].status, f[0].reason], ['skipped', 'Already checking'])
-  results.push({ case: 'reminder while a tap is checked', result: 'Already checking' })
+  assert.equal(f[0].status, 'queued')
+  assert.ok(f[0].wait <= 15, 'waits for the check being sent: ' + f[0].wait)
+  assert.equal(sentTo('904').filter((t) => t === steps.gate.remind.text).length, 0)
+  await sql`update mychats.events e set status='skipped' from mychats.threads t
+    where t.id=e.thread and t.person='904' and e.kind='followup'`
+  results.push({ case: 'reminder while a tap is checked', result: 'waits, then restarts' })
 
   // 4. A tap while the reminder is being sent is not answered: the reminder checks the follow.
   await stuck('905')

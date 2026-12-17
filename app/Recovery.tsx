@@ -69,9 +69,9 @@ export default function Recovery({
     .filter(
       (e) =>
         // Follow-ups are never answered by hand: one that did not go out is simply not sent.
-        // But a reminder that became the link and may not have gone out needs a look.
+        // But a reminder that became the link and may not have gone out, or failed, needs a look.
         e.kind !== 'manual' &&
-        (e.kind !== 'followup' || (e.step === 'final' && e.status === 'unknown')) &&
+        (e.kind !== 'followup' || (e.step === 'final' && ['unknown', 'failed'].includes(e.status))) &&
         !['queued', 'sending'].includes(e.status) &&
         (!post || e.media === post) &&
         (filter === 'review'
