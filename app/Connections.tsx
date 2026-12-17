@@ -288,6 +288,12 @@ export default function Connections({
                   , check your app role and the <b>instagram_basic</b> permission in the selected Unified
                   Login configuration.
                 </p>
+              ) : loginIssue === 'instagram_subscription' ? (
+                <p>
+                  Meta didn’t confirm webhook delivery. Check the callback and enable messages and
+                  comments in the Instagram webhook settings, then reconnect.
+                  {item.connected && ' Your previous connection is still saved.'}
+                </p>
               ) : loginIssue === 'instagram_selection' ? (
                 <p>
                   Meta didn’t return exactly one matching profile. Your developer settings are saved.

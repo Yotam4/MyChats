@@ -48,7 +48,10 @@ const isReset = location.pathname === '/reset-password'
 const saved = !isReset && params.has('state') ? JSON.parse(sessionStorage.getItem('oauth') || '{}') : {}
 const outsideTab = !isReset && params.has('state') && params.has('code') && !saved.state
 function instagramIssue(value: unknown): InstagramLoginIssue | undefined {
-  return value === 'instagram_access' || value === 'instagram_state' || value === 'instagram_selection'
+  return value === 'instagram_access' ||
+    value === 'instagram_state' ||
+    value === 'instagram_selection' ||
+    value === 'instagram_subscription'
     ? value
     : undefined
 }
@@ -498,7 +501,27 @@ function App() {
         </div>
       ) : (
         <LoginScreen>
-          <LoginForm run={run} />
+          {sessionStorage.getItem('session') ? (
+            busy ? (
+              <p role="status">Loading workspace…</p>
+            ) : (
+              <div className="stack">
+                <h1>Workspace unavailable</h1>
+                <p role="alert">
+                  We couldn’t load the latest connection status. Reload the workspace to check your saved
+                  accounts.
+                </p>
+                <button className="primary" onClick={() => void run(async () => {})}>
+                  <RefreshCw size={18} /> Reload workspace
+                </button>
+                <button className="link" onClick={() => void run(logout)}>
+                  Sign out
+                </button>
+              </div>
+            )
+          ) : (
+            <LoginForm run={run} />
+          )}
         </LoginScreen>
       )}
       {busy && <div className="busy" role="progressbar" />}

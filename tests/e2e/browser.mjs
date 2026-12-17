@@ -114,6 +114,8 @@ export async function browserApp(t, { android = false } = {}) {
       if (pathname.endsWith('/11') && searchParams.get('fields') === 'id,username')
         return json({ id: '11', username: 'ela.maayan' })
       if (pathname.endsWith('/11/subscribed_apps')) {
+        if (seen.denySubscription)
+          return Response.json({ error: { code: 100, message: 'provider detail' } }, { status: 400 })
         seen.registered.push(init.body.get('subscribed_fields'))
         return json({ success: true })
       }

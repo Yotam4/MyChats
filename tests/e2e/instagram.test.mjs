@@ -190,4 +190,40 @@ test('Instagram Unified Login in Android Chrome emulation', async (t) => {
     assert.equal(seen.registered.length, 2)
     assert.equal(seen.sends.length, 0)
   })
+
+  await t.test(
+    'A late webhook denial keeps the last grant and actionable guidance on reload',
+    async () => {
+      seen.noAssignment = false
+      seen.denySubscription = true
+      const grant = () =>
+        sql`select md5(token_secret::text) as ref from mychats.channels where channel='instagram'`
+      const before = (await grant())[0].ref
+      await finish(await begin('Reconnect Instagram'), 422)
+      await page.reload()
+      await profile(page).waitFor()
+      assert.match(await alert.innerText(), /messages and comments/)
+      await capture('subscription')
+      assert.doesNotMatch(await alert.innerText(), /provider detail/)
+      assert.equal((await grant())[0].ref, before)
+      seen.denySubscription = false
+    },
+  )
+  await t.test('Network loss after a successful callback retries only the workspace read', async () => {
+    const allow = await begin('Reconnect Instagram')
+    const attempts = seen.exchanges.length
+    await page.route('**/mychats/workspace', (route) => route.abort(), { times: 1 })
+    await allow.click()
+    const retry = button(page, 'Reload workspace')
+    await retry.waitFor()
+    assert.equal(await button(page, 'Sign in').count(), 0)
+    assert.deepEqual(await stored(), connected)
+    await capture('saved-retry')
+    await retry.click()
+    await profile(page).waitFor()
+    assert.equal(seen.exchanges.length, attempts + 1)
+    assert.equal(await alert.count(), 0)
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('oauth')), null)
+    assert.equal(seen.sends.length, 0)
+  })
 })

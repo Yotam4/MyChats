@@ -20,7 +20,8 @@ export type Tokens = {
   refresh?: string
   unified?: { businessId: string; configId: string; account: string }
 }
-export type InstagramLoginIssue = 'instagram_access' | 'instagram_state' | 'instagram_selection'
+export type InstagramLoginIssue =
+  'instagram_access' | 'instagram_state' | 'instagram_selection' | 'instagram_subscription'
 export class Problem extends Error {
   constructor(
     message: string,
@@ -152,7 +153,8 @@ function loginFailure(
         ? 'invalid response'
         : 'network error'
   let next: string = hint
-  let loginIssue: InstagramLoginIssue | undefined
+  let loginIssue: InstagramLoginIssue | undefined =
+    stage === 'account_subscription' ? 'instagram_subscription' : undefined
   if (stage === 'account_lookup' && category === 'permission') {
     next =
       'Check the selected configuration’s instagram_basic permission, app role and portfolio access.'
