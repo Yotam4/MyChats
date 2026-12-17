@@ -668,5 +668,23 @@ test('Follow-to-unlock runs only on signed, scoped Instagram interactions', asyn
       assert.equal(sent.length, n + 6)
     },
   )
+  await t.test('A revoked grant cannot send even a retry prompt or replay a check', async () => {
+    const opener = await startCampaign('62', 'en', branches)
+    const before = sent.length
+    const event = tap(opener)
+    lookup = () =>
+      Response.json(
+        { error: { code: 190, message: 'private data' }, is_user_follow_business: true },
+        { status: 400 },
+      )
+    await reply(event)
+    assert.equal(sent.length, before)
+    const [row] =
+      await sql`select status,reason,reply from mychats.events where external=${event.message.mid}`
+    assert.equal(row.status, 'skipped')
+    assert.equal(row.reason, 'Reconnect channel')
+    assert.equal(row.reply, null)
+    await expectQuiet(() => reply(tap(opener), event))
+  })
   assert.equal(unexpected, 0)
 })

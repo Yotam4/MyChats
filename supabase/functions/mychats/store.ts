@@ -370,8 +370,14 @@ export async function drain() {
     if (task === null) return
     if (!task) continue
     if (task.event.gate_stage === 'check') {
-      const follows = await instagramFollows(task.thread.account, task.token, task.thread.person).catch(
-        () => null,
+      const { thread, token, ref } = task
+      const follows = await instagramFollows(thread.account, token, thread.person).catch(
+        async (error) => {
+          // A revoked grant cannot send even a neutral retry. Ordinary profile
+          // failures still leave message access and the channel unchanged.
+          if (error instanceof AccessRevoked) await markRevoked(ref, error)
+          return null
+        },
       )
       task = await claim({ id: task.event.id, ref: task.ref, follows })
       if (!task) continue
