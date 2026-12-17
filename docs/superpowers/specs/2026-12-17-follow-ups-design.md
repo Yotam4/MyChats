@@ -56,8 +56,9 @@ final: {links: [{label, url}],  nudge: {text, after} | null}
 ```
 
 - `after` is minutes, one of `30, 60, 180, 720, 1380`. `parseRule` rejects any other value.
-- `remind` needs `gate` (so Instagram only). `nudge` needs at least one link. `parseRule` rejects either one
-  without its parent, and the editor hides the switch.
+- `remind` needs `gate` (so Instagram only). `nudge` needs `open` and at least one link: without the opening
+  tap no window opens, so a nudge could never be sent (no nudge on TikTok, where there is no opening).
+  `parseRule` rejects either one without its parents, and the editor disables the switch with the reason.
 - Text rules are the same as the message it follows: up to 640 characters (button template), `plainText` up to
   1000 bytes.
 - Missing keys read as `null`, so every 2a automation keeps working unchanged.
@@ -200,7 +201,8 @@ Inside the existing steps editor, from an approved mock (Mobbin check first, the
   malformed code is a 404; nothing in the request changes the destination.
 - Queueing: not queued on `failed`/`unknown`; queued once on a retried accept; due time is the accept time
   plus `after`.
-- `parseRule`: rejects an `after` off the menu, a remind without a gate, a nudge without links.
+- `parseRule`: rejects an `after` off the menu, a remind without a gate, a nudge without links or without an
+  opening.
 - e2e: editor switches, defaults, delay menu, preview divider.
 - Mutation-test each guard (undo it, see a test fail).
 - Gates: `npm test`, `npm run check:edge`, `npx tsc --noEmit`, e2e.
