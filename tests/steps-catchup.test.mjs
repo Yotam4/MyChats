@@ -46,6 +46,13 @@ test('steps: catch-up sends the opening message and starts the steps', async (t)
   // 302 already tapped through an older opening: the catch-up starts them over.
   const [t302] = await sql`select id from mychats.threads where person='302'`
   await sql`insert into mychats.flows(thread,rule_id,stage,taps) values(${t302.id},${rule.id},'done',3)`
+  // An automation that is off would ignore every tap on its button.
+  await sql`update mychats.rules set enabled=false where id=${rule.id}`
+  await assert.rejects(
+    confirm(first, { ...options, rule_id: rule.id, custom_reply: null }, user),
+    /Turn this automation on first/,
+  )
+  await sql`update mychats.rules set enabled=true where id=${rule.id}`
   const result = await confirm(first, { ...options, rule_id: rule.id, custom_reply: null }, user)
   assert.equal(result.private, 3)
   await drain()

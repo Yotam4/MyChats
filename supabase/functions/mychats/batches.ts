@@ -320,6 +320,9 @@ export async function confirm(id: string, options: Options, actor: string) {
       if (!batch || batch.status !== 'ready')
         throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
       const rule = await ruleFor(tx, options)
+      // People tap the opening message's button: an automation that is off would ignore them.
+      if (rule?.steps?.open && !rule.enabled)
+        throw new Problem('Turn this automation on first: people will tap its button.')
       // An automation with steps sends its opening message (with its button) first.
       const first = rule && !options.custom_reply ? firstMessage(rule) : null
       const reply = options.custom_reply ?? first!.message.text

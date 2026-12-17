@@ -86,8 +86,28 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   assert.equal(ws0.rules.find((r) => r.id === plain.id).steps, null)
   await sql`delete from mychats.rules where id=${plain.id}`
 
-  // 2. Save, go live.
+  // Links that would pass Instagram's 1,000-byte text limit once written into the text.
+  const longLinks = Array.from({ length: 3 }, (_, i) => ({
+    label: 'L' + i,
+    url: 'https://example.com/' + 'x'.repeat(400) + i,
+  }))
+  assert.equal(await refused({ ...base, steps: { ...steps, final: { links: longLinks } } }), 400)
+  // A plain automation keeps the 1,000-byte reply even when the editor sends empty steps.
+  const long = await api('save', {
+    rule: {
+      ...base,
+      name: 'Long',
+      reply: 'y'.repeat(900),
+      steps: { open: null, gate: null, final: { links: [] } },
+    },
+  })
+  await sql`delete from mychats.rules where id=${long.id}`
+
+  // 2. Save, go live. Buttons need the tap webhook: a connection from before must reconnect.
   const saved = await api('save', { rule: { ...base, steps } })
+  const early = await request('toggle', { id: saved.id, revision: saved.revision, enabled: true })
+  assert.match((await early.json()).error, /Reconnect Instagram/)
+  await sql`update mychats.channels set fields='messages,comments,messaging_postbacks' where channel='instagram'`
   await api('toggle', { id: saved.id, revision: saved.revision, enabled: true })
   const rule = (await api('workspace')).rules.find((r) => r.id === saved.id)
   assert.deepEqual(rule.steps, steps)
@@ -190,13 +210,32 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
   assert.equal((await last('201')).reason, 'Link already sent')
   await note('tap again', '201')
 
+  // A link that failed does not count as sent: the next tap sends it.
+  await comment('211')
+  await drain()
+  await tap('211')
+  await sql`update mychats.events e set status='failed',reason='test' from mychats.threads t
+    where t.id=e.thread and t.person='211' and e.step='final'`
+  await tap('211')
+  await drain()
+  assert.equal((await last('211')).status, 'accepted')
+  assert.equal((await last('211')).step, 'final')
+  // Typing the button before the opening went out is an ordinary DM.
+  await sql`update mychats.channels set throttled_until=now()+interval '1 hour' where channel='instagram'`
+  await comment('212')
+  await dm('212', 'Send me the link')
+  assert.equal((await last('212')).reason, 'No matching rule')
+  await sql`update mychats.channels set throttled_until=null where channel='instagram'`
+  await drain()
+
   // 6. Typing the button's words works like tapping it.
   await comment('202', 'מדריך')
   await drain()
+  const beforeTyped = sends.length
   await dm('202', 'send me the LINK!')
   await drain()
-  assert.equal(sends.length, 4)
-  assert.equal(sends[3].message.attachment.payload.text, 'Here is the guide')
+  assert.equal(sends.length, beforeTyped + 1)
+  assert.equal(sends.at(-1).message.attachment.payload.text, 'Here is the guide')
   const typed = await last('202')
   assert.equal(typed.kind, 'dm')
   assert.equal(typed.step, 'final')
