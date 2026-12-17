@@ -333,6 +333,12 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   edited = (await api('workspace')).rules.find((r) => r.id === live.id)
   assert.equal(edited.draft, null)
   assert.equal(edited.reply, 'Map')
+  // A live automation keeps its channel; changing it needs the automation off.
+  const onIg = (await api('workspace')).rules.find((r) => r.id === live.id)
+  const moved = await request('save', {
+    rule: { ...fields(onIg), channel: 'facebook', trigger: 'dm', media: '' },
+  })
+  assert.match((await moved.json()).error, /Turn the automation off/)
   // A stale revision when turning off says the rule changed, not that the channel is broken.
   const stale = await request('toggle', { id: edited.id, revision: live.revision, enabled: false })
   assert.match((await stale.json()).error, /Rule changed/)

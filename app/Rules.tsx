@@ -188,6 +188,8 @@ function Editor({
                   Channel
                   <select
                     aria-label="Channel"
+                    disabled={live}
+                    title={live ? 'Turn the automation off to change its channel' : undefined}
                     value={r.channel}
                     onChange={(e) =>
                       patch({
@@ -447,7 +449,7 @@ function Editor({
               <Trash2 size={16} /> Delete
             </button>
           )}
-          {live && hasDraft && (
+          {hasDraft && (
             <button type="button" onClick={discard}>
               Discard draft
             </button>

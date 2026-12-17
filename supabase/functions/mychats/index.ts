@@ -326,8 +326,10 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         return row
       }
       const [row] =
-        await tx`select enabled from mychats.rules where id=${r.id} and revision=${uuid.parse(r.revision)} for update`
+        await tx`select enabled,channel from mychats.rules where id=${r.id} and revision=${uuid.parse(r.revision)} for update`
       if (!row) throw new Problem('Rule changed. Refresh and try again.')
+      if (row.enabled && row.channel !== r.channel)
+        throw new Problem('Turn the automation off to change its channel.')
       // A live automation keeps running; the edit waits as a draft until published.
       const [saved] = row.enabled
         ? await tx`update mychats.rules set draft=${tx.json(fieldsOf(r))},revision=gen_random_uuid() where id=${r.id} returning id,revision`
