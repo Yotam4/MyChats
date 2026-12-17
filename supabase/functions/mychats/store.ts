@@ -127,8 +127,8 @@ async function claim() {
       reason = 'Reply expired'
     if (automatic && !reason) {
       const [live] =
-        await tx`select id from mychats.rules where id=${event.rule_id} and revision=${event.revision} and enabled for share`
-      if (!live) reason = 'Rule paused or edited'
+        await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
+      if (!live) reason = 'Automation turned off'
     }
     if (!reason && thread.channel === 'tiktok') {
       const [quota] =

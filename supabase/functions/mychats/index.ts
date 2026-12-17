@@ -76,6 +76,25 @@ const appSchema = z.object({
   clientKey: z.string().trim().default(''),
   clientSecret: z.string().trim().default(''),
 })
+type RuleInput = z.infer<typeof ruleSchema>
+function parseRule(value: unknown) {
+  const r = ruleSchema.parse(value)
+  if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
+    throw new Problem('Invalid trigger for this channel.')
+  return r
+}
+// The editable fields of an automation, live or draft.
+function fieldsOf(r: RuleInput) {
+  const { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply } = r
+  return { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply }
+}
+// The connected account a live automation may send from, or null.
+async function liveAccount(db: typeof sql, channel: Channel): Promise<string | null> {
+  const [c] = await db`select account from mychats.channels where channel=${channel}
+    and token_secret is not null and (channel='tiktok' or verified_at is not null or received_at is not null)
+    and issue is null and (expires is null or expires>now()) for share`
+  return c?.account ?? null
+}
 async function auth(path: string, request: RequestInit) {
   const res = await fetch(base + '/auth/v1/' + path, {
     ...request,
@@ -296,41 +315,52 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     return { ok: result.ok }
   }
   if (action === 'save') {
-    const r = ruleSchema.parse(b.rule)
-    if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
-      throw new Problem('Invalid trigger for this channel.')
+    const r = parseRule(b.rule)
     await sql.begin(async (tx) => {
       const [channel] =
         await tx`select account from mychats.channels where channel=${r.channel} for share`
-      const record = {
-        name: r.name,
-        trigger: r.trigger,
-        channel: r.channel,
-        account: channel.account,
-        keywords: r.keywords,
-        exclusions: r.exclusions,
-        media: r.media,
-        mode: r.mode,
-        endings: r.endings,
-        priority: r.priority,
-        reply: r.reply,
-        enabled: false,
+      const record = { ...fieldsOf(r), account: channel.account }
+      if (!r.id) {
+        await tx`insert into mychats.rules ${tx({ ...record, enabled: false })}`
+        return
       }
-      if (!r.id) await tx`insert into mychats.rules ${tx(record)}`
-      else {
-        const result =
-          await tx`update mychats.rules set ${tx(record)},updated=now(),revision=gen_random_uuid() where id=${r.id} and revision=${uuid.parse(r.revision)} returning id`
-        if (!result.length) throw new Problem('Rule changed. Refresh and try again.')
+      const [row] =
+        await tx`select enabled from mychats.rules where id=${r.id} and revision=${uuid.parse(r.revision)} for update`
+      if (!row) throw new Problem('Rule changed. Refresh and try again.')
+      // A live automation keeps running; the edit waits as a draft until published.
+      if (row.enabled)
+        await tx`update mychats.rules set draft=${tx.json(fieldsOf(r))},revision=gen_random_uuid() where id=${r.id}`
+      else
+        await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid() where id=${r.id}`
+    })
+  } else if (action === 'publish' || action === 'discard') {
+    const id = uuid.parse(b.id)
+    await sql.begin(async (tx) => {
+      const [row] =
+        await tx`select * from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} and draft is not null for update`
+      if (!row) throw new Problem('Rule changed. Refresh and try again.')
+      if (action === 'discard') {
+        await tx`update mychats.rules set draft=null,revision=gen_random_uuid() where id=${id}`
+        return
       }
+      const d = parseRule(row.draft)
+      const account = await liveAccount(tx, d.channel)
+      if (row.enabled && !account) throw new Problem('Check the connection before publishing changes.')
+      await tx`update mychats.rules set ${tx({ ...fieldsOf(d), account: account ?? row.account })},draft=null,updated=now(),revision=gen_random_uuid() where id=${id}`
     })
   } else if (action === 'toggle') {
     const active = z.boolean().parse(b.enabled)
-    const result =
-      await sql`update mychats.rules r set enabled=${active},account=c.account,updated=now(),revision=gen_random_uuid()
-   from mychats.channels c where c.channel=r.channel and r.id=${uuid.parse(b.id)} and r.revision=${uuid.parse(b.revision)}
-   and (not ${active}::boolean or (c.token_secret is not null and (c.channel='tiktok' or c.verified_at is not null or c.received_at is not null) and c.issue is null and (c.expires is null or c.expires>now()) and (r.account is null or r.account=c.account))) returning r.id`
-    if (!result.length)
-      throw new Problem('Check the connection and save this rule for the current account first.')
+    const id = uuid.parse(b.id)
+    await sql.begin(async (tx) => {
+      const [rule] =
+        await tx`select channel,account from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
+      const account = rule && active ? await liveAccount(tx, rule.channel) : null
+      if (!rule || (active && (!account || (rule.account && rule.account !== account))))
+        throw new Problem('Check the connection and save this rule for the current account first.')
+      await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
+      if (!active)
+        await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
+    })
   } else if (action === 'delete') {
     await sql`delete from mychats.rules where id=${uuid.parse(b.id)} and revision=${uuid.parse(b.revision)} and not enabled`
   } else if (action === 'pause') {

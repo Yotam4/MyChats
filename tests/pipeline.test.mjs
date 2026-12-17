@@ -196,7 +196,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const first = (await api('workspace')).rules[0]
   assert.equal(first.enabled, false)
   await api('toggle', { ...first, enabled: true })
-  async function event(mid, body, dm = false) {
+  async function event(mid, body, dm = false, from = '22') {
     const obj = {
       object: 'instagram',
       entry: [
@@ -218,7 +218,7 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
                 changes: [
                   {
                     field: 'comments',
-                    value: { id: mid, from: { id: '22' }, media: { id: '25' }, text: body },
+                    value: { id: mid, from: { id: from }, media: { id: '25' }, text: body },
                   },
                 ],
               }),
@@ -275,6 +275,68 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(full.threads.length, 7)
   assert.equal(full.events.filter((e) => e.reason === 'Imported for review').length, 101)
   assert.equal(sends.length, 2)
+  // Draft → publish: editing a live automation keeps it live.
+  const fields = (r) => ({
+    id: r.id,
+    revision: r.revision,
+    name: r.name,
+    channel: r.channel,
+    trigger: r.trigger,
+    media: r.media,
+    mode: r.mode,
+    endings: r.endings,
+    keywords: r.keywords,
+    exclusions: r.exclusions,
+    reply: r.reply,
+    priority: r.priority,
+  })
+  const reason = async (mid) =>
+    (await sql`select reason from mychats.events where external=${mid}`)[0].reason
+  const live = (await api('workspace')).rules.find((r) => r.name === 'QA test')
+  assert.equal(live.enabled, true)
+  await api('save', { rule: { ...fields(live), keywords: ['מפה'], reply: 'Map' } })
+  let edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(edited.enabled, true)
+  assert.deepEqual(edited.keywords, ['link', 'קישור'])
+  assert.deepEqual(edited.draft.keywords, ['מפה'])
+  await event('comment-d1', 'הקישור', false, '44')
+  assert.equal(sends.at(-1).message.text, 'Test')
+  await event('comment-d2', 'מפה', false, '55')
+  assert.equal(await reason('comment-d2'), 'No matching rule')
+  // A reply queued by the live version.
+  const [thread44] = await sql`select id from mychats.threads where person='44'`
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread44.id},'queued-old','comment','77','link',now(),${live.id},${live.revision},'Queued before publish','queued')`
+  assert.equal((await request('publish', { id: live.id, revision: live.revision })).status, 400)
+  await api('publish', { id: edited.id, revision: edited.revision })
+  const published = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(published.enabled, true)
+  assert.equal(published.draft, null)
+  assert.deepEqual(published.keywords, ['מפה'])
+  const { drain } = await import('../supabase/functions/mychats/store.ts')
+  await drain()
+  assert.equal(sends.at(-1).message.text, 'Queued before publish')
+  await event('comment-d3', 'המפה', false, '66')
+  assert.equal(sends.at(-1).message.text, 'Map')
+  // Discard keeps the live version; turning off cancels queued replies.
+  await api('save', { rule: { ...fields(published), reply: 'Discard me' } })
+  edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await api('discard', { id: edited.id, revision: edited.revision })
+  edited = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(edited.draft, null)
+  assert.equal(edited.reply, 'Map')
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread44.id},'queued-off','comment','78','link',now(),${live.id},${edited.revision},'Never','queued')`
+  await api('toggle', { id: edited.id, revision: edited.revision, enabled: false })
+  assert.equal(await reason('queued-off'), 'Automation turned off')
+  // Saving an automation that is off edits it directly.
+  const off = (await api('workspace')).rules.find((r) => r.id === live.id)
+  await api('save', { rule: { ...fields(off), reply: 'Direct' } })
+  const direct = (await api('workspace')).rules.find((r) => r.id === live.id)
+  assert.equal(direct.reply, 'Direct')
+  assert.equal(direct.draft, null)
+  await api('toggle', { id: direct.id, revision: direct.revision, enabled: true })
+  assert.equal(sends.length, 5)
   revoked = true
   assert.equal((await request('media')).status, 422)
   assert.match(
