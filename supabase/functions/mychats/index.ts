@@ -20,6 +20,7 @@ import {
   manual,
   drain,
   recover,
+  replyWindow,
 } from './store.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
@@ -252,7 +253,12 @@ async function workspace(email: string, summary: boolean) {
         select r.*, (select count(*)::int from mychats.events e
           where e.rule_id=r.id and e.status='accepted') as accepted from mychats.rules r
       ) r) as rules`
-  const base = { email, connections: info.connections ?? [], rules: info.rules ?? [] }
+  const base = {
+    email,
+    connections: info.connections ?? [],
+    rules: info.rules ?? [],
+    settings: { reply_window_hours: Math.round((await replyWindow(sql)) / 3600000) },
+  }
   if (summary) return { ...base, threads: [], events: [] }
   // Keep contacts for every event in the review queue, including imported history
   // with an older thread timestamp. Never join across disconnected accounts.
@@ -313,6 +319,11 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
+  }
+  if (action === 'settings') {
+    const hours = z.number().int().min(1).max(168).parse(b.reply_window_hours)
+    await sql`update mychats.settings set reply_window=make_interval(hours => ${hours})`
+    return { ok: true }
   }
   if (action === 'save') {
     const r = parseRule(b.rule)

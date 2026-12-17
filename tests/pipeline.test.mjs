@@ -196,13 +196,13 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   const first = (await api('workspace')).rules[0]
   assert.equal(first.enabled, false)
   await api('toggle', { ...first, enabled: true })
-  async function event(mid, body, dm = false, from = '22') {
+  async function event(mid, body, dm = false, from = '22', at = Date.now() + 1000) {
     const obj = {
       object: 'instagram',
       entry: [
         {
           id: '11',
-          time: Date.now() + 1000,
+          time: at,
           ...(dm
             ? {
                 messaging: [
@@ -360,6 +360,27 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.equal(direct.draft, null)
   await api('toggle', { id: direct.id, revision: direct.revision, enabled: true })
   assert.equal(sends.length, 5)
+  // Reply lateness is an operator setting: 24 h by default, 1 h to 7 days.
+  assert.equal((await api('workspace')).settings.reply_window_hours, 24)
+  assert.equal((await request('settings', { reply_window_hours: 0 })).status, 400)
+  assert.equal((await request('settings', { reply_window_hours: 169 })).status, 400)
+  await sql`update mychats.rules set updated=now()-interval '3 hours' where id=${live.id}`
+  const twoHoursAgo = Date.now() - 2 * 3600000
+  await event('late-24h', 'מפה', false, '77', twoHoursAgo)
+  assert.equal(sends.length, 6)
+  assert.equal(sends.at(-1).message.text, 'Direct')
+  await api('settings', { reply_window_hours: 1 })
+  assert.equal((await api('workspace')).settings.reply_window_hours, 1)
+  await event('late-1h', 'מפה', false, '88', twoHoursAgo)
+  assert.equal(await reason('late-1h'), 'Delayed event')
+  // A reply queued under a longer window expires once the window shrinks.
+  const [thread88] = await sql`select id from mychats.threads where person='88'`
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status)
+    values(${thread88.id},'queued-late','comment','79','link',now()-interval '2 hours',${live.id},${direct.revision},'Late','queued')`
+  await drain()
+  assert.equal(await reason('queued-late'), 'Reply expired')
+  await api('settings', { reply_window_hours: 24 })
+  assert.equal(sends.length, 6)
   revoked = true
   assert.equal((await request('media')).status, 422)
   assert.match(

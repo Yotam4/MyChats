@@ -44,8 +44,15 @@ export async function renewToken(channel: Channel) {
     await tx`update mychats.channels set token_secret=${ref},expires=${grant.expires},issue=null where channel=${channel}`
   })
 }
+// How late an automated reply may still go out (operator setting, 1 h – 7 d).
+export async function replyWindow(db: DB): Promise<number> {
+  const [row] =
+    await db`select extract(epoch from reply_window)::float8 * 1000 as ms from mychats.settings`
+  return row ? +row.ms : 24 * 3600000
+}
 export async function ingest(events: Inbound[]) {
   await sql.begin(async (tx) => {
+    const lateAfter = await replyWindow(tx)
     for (const ev of events) {
       const [link] =
         await tx`select account from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
@@ -75,7 +82,7 @@ export async function ingest(events: Inbound[]) {
             ? 'Preferences updated'
             : late
               ? 'Older message'
-              : Date.now() - ev.time > 3600000
+              : Date.now() - ev.time > lateAfter
                 ? 'Delayed event'
                 : !ev.body
                   ? 'Non-text message'
@@ -102,10 +109,10 @@ export async function manual(threadId: string, reply: string, requestId: string)
     await tx`insert into mychats.events(thread,external,kind,body,occurred,reply,status) values(${thread.id},${requestId},'manual','',now(),${reply},'queued') on conflict do nothing`
   })
 }
-async function claim() {
+async function claim(lateAfter: number) {
   return await sql.begin(async (tx) => {
     const [event] =
-      await tx`select * from mychats.events where status='queued' order by created,id for update skip locked limit 1`
+      await tx`select * from mychats.events where status='queued' order by lane,created,id for update skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
     const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
@@ -121,7 +128,7 @@ async function claim() {
       reason = 'Reconnect channel'
     else if (thread.stopped || (automatic && thread.paused)) reason = 'Contact paused'
     else if (
-      Date.now() - event.occurred > 3600000 ||
+      Date.now() - +event.occurred > lateAfter ||
       (!comment && !windowOpen(thread.channel, +thread.last_dm))
     )
       reason = 'Reply expired'
@@ -145,8 +152,9 @@ async function claim() {
   })
 }
 export async function drain() {
+  const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
-    const task = await claim()
+    const task = await claim(lateAfter)
     if (task === null) return
     if (!task) continue
     const { event, thread, token } = task
