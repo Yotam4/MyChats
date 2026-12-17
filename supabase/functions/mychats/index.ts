@@ -30,6 +30,7 @@ import {
   discover,
   manual,
   drain,
+  drainSoon,
   recover,
   replyWindow,
   plainText,
@@ -123,7 +124,6 @@ function parseRule(value: unknown) {
     throw new Problem('Invalid trigger for this channel.')
   const s = fieldsOf(r).steps
   if (s) {
-    if (s.gate) throw new Problem('The follow check is not available yet.')
     if (s.gate && !s.open) throw new Problem('Asking to follow needs the opening message.')
     if (s.gate && r.channel !== 'instagram')
       throw new Problem('Only Instagram can check who follows you.')
@@ -702,7 +702,7 @@ async function webhook(req: Request, url: URL, channel: Channel) {
   if (events.length) {
     await ingest(events)
     await sql`update mychats.channels set received_at=now(),signed_at=now() where channel=${channel} and generation=${row.generation}`
-    EdgeRuntime.waitUntil(drain())
+    EdgeRuntime.waitUntil(drainSoon())
   }
   return new Response('OK')
 }

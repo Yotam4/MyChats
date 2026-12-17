@@ -25,6 +25,8 @@ import {
   send,
   renew,
   media,
+  follows,
+  Rejected,
   type Tokens,
   type Config,
 } from '../supabase/functions/mychats/providers.ts'
@@ -214,7 +216,10 @@ test('Unified login resolves an assigned Instagram ID, preserves the portfolio a
       }
       if (u.pathname.endsWith('/600/subscribed_apps')) {
         assert.equal(init?.method, 'POST')
-        assert.equal((init?.body as URLSearchParams).get('subscribed_fields'), 'messages,comments,messaging_postbacks')
+        assert.equal(
+          (init?.body as URLSearchParams).get('subscribed_fields'),
+          'messages,comments,messaging_postbacks',
+        )
         subscribed++
         return Response.json({ success: true })
       }
@@ -715,4 +720,35 @@ test('Steps: postback taps arrive as tap events, never as keywords', () => {
   assert.equal(events[0].payload, 'mc:open:R')
   assert.equal(events[0].person, '7')
   assert.equal(choose([{ ...rule, trigger: 'dm', mode: 'any' }], events[0]), undefined)
+})
+
+test('follow status: true, false, and missing status refuses instead of guessing', async (t) => {
+  const answers: unknown[] = [
+    { is_user_follow_business: true, id: '77' },
+    { is_user_follow_business: false, id: '77' },
+    { id: '77' },
+  ]
+  const mock = t.mock.method(globalThis, 'fetch', async () => Response.json(answers.shift()))
+  const token: Tokens = { access: 'ig-token' }
+  assert.equal(await follows('11', token, '77'), true)
+  assert.equal(await follows('11', token, '77'), false)
+  await assert.rejects(
+    follows('11', token, '77'),
+    (e: unknown) => e instanceof Rejected && e.code === 'no_follow_status',
+  )
+  const url = new URL(String(mock.mock.calls[0].arguments[0]))
+  assert.ok(url.pathname.endsWith('/77'))
+  assert.equal(url.searchParams.get('fields'), 'is_user_follow_business')
+  assert.equal(
+    (mock.mock.calls[0].arguments[1]?.headers as Record<string, string>).Authorization,
+    'Bearer ig-token',
+  )
+  // A Unified Login token reads the profile through the Facebook graph.
+  answers.push({ is_user_follow_business: true })
+  await follows(
+    '11',
+    { access: 'page', unified: { businessId: 'b', configId: 'c', account: '11' } },
+    '77',
+  )
+  assert.match(String(mock.mock.calls[3].arguments[0]), /graph\.facebook\.com/)
 })

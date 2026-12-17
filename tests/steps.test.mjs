@@ -61,11 +61,6 @@ test('steps: opening message, tap, link buttons, typed replies, fallbacks and bu
     400,
   )
   assert.equal(await refused({ ...base, channel: 'tiktok', trigger: 'dm', steps }), 400)
-  // The follow check ships in its own release: until then a gate is refused.
-  assert.equal(
-    await refused({ ...base, steps: { ...steps, gate: { text: 'f', button: 'b', again: 'a' } } }),
-    400,
-  )
   assert.equal(
     await refused({
       ...base,
