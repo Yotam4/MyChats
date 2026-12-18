@@ -685,7 +685,7 @@ export function StepsEditor({
                 aria-label="Private reply"
                 aria-describedby={buttons ? 'final-count' : undefined}
                 required
-                rows={4}
+                rows={3}
                 dir="auto"
                 placeholder="Write the message to send"
                 value={reply}
