@@ -5,6 +5,8 @@ import {
   problem,
   replay,
   stepsOf,
+  startersFor,
+  STARTERS,
   NUDGE_TEXT,
   REMIND_TEXT,
   type Act,
@@ -260,4 +262,18 @@ test('editor choices: saved with ids, refused when unclear, replayed like the se
     card.choices!.map((c) => c.live),
     [true, false, false],
   )
+})
+
+test('starter text fills only empty fields when a step is switched on', () => {
+  const blank = flowOf(null)
+  const filled = startersFor(blank, ['openText', 'openButton', 'followText', 'followButton', 'again'])
+  assert.deepEqual(filled, STARTERS)
+  // A field of spaces counts as empty; written text stays as it is.
+  const some = { ...blank, openText: 'היי, מה נשמע?', followButton: '   ' }
+  assert.deepEqual(startersFor(some, ['openText', 'followButton']), {
+    followButton: STARTERS.followButton,
+  })
+  // Starters pass the editor's own checks: no "every button" or "same words" error.
+  const on = { ...blank, ...filled, open: true, gate: true }
+  assert.equal(problem(stepsOf(on, 'instagram'), 'הנה הקישור'), '')
 })

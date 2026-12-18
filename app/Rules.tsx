@@ -53,15 +53,60 @@ function describe(v: Verdict) {
   return 'Matched “' + v.keyword + '” in “' + v.token + '”' + how
 }
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
-// Take them to what blocks saving: mark every field with a problem, then scroll to the first.
-function showProblem(form: HTMLFormElement | null) {
+// Take them to what blocks saving: mark the fields the message is about, then go to the first.
+// Works from the message, since "required" lets a field of spaces through and some problems
+// (two buttons with the same words) are no field's own.
+const words = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+function showProblem(form: HTMLFormElement | null, message: string) {
   if (!form) return
+  form.querySelectorAll('[data-bad]').forEach((e) => e.removeAttribute('data-bad'))
   form.classList.add('showErrors')
-  const bad = form.querySelector<HTMLElement>(':invalid:not(fieldset), .builder small.error')
-  if (!bad) return
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
-  bad.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' })
-  if (bad.matches('input, textarea, select')) bad.focus({ preventScroll: true })
+  // Only the messages and public replies: the name and keywords are checked on their own.
+  const fields = [
+    ...form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('.step input, .step textarea'),
+  ].filter((f) => f.getClientRects().length > 0)
+  const empty = (f: HTMLInputElement | HTMLTextAreaElement) => !f.value.trim()
+  let bad: HTMLElement[] = []
+  if (message.startsWith('Give each button different words')) {
+    const typed = fields.filter(
+      (f) => f.closest('.btnRow') || f.getAttribute('aria-label') === 'Follow button',
+    )
+    bad = typed.filter(
+      (f) => words(f.value) && typed.some((g) => g !== f && words(g.value) === words(f.value)),
+    )
+  } else if (message.includes('public reply')) {
+    bad = fields.filter((f) => f.getAttribute('aria-label')?.startsWith('Public reply ') && empty(f))
+  } else if (message.startsWith('Give every button')) {
+    bad = fields.filter(
+      (f) => f instanceof HTMLInputElement && f.required && f.type !== 'url' && empty(f),
+    )
+  } else if (message.startsWith('Button labels: up to')) {
+    const max = Number(message.match(/\d+/)?.[0] ?? 20)
+    bad = fields.filter(
+      (f) => f instanceof HTMLInputElement && f.type !== 'url' && [...f.value.trim()].length > max,
+    )
+  } else if (message.startsWith('Write every message')) {
+    bad = fields.filter((f) => f instanceof HTMLTextAreaElement && f.required && empty(f))
+  }
+  // Otherwise a count or note in red (too long) names it: go to the field it belongs to.
+  const line = bad.length ? null : form.querySelector<HTMLElement>('.step small.error')
+  const owner = line
+    ? (line.id && form.querySelector<HTMLElement>(`[aria-describedby~="${CSS.escape(line.id)}"]`)) ||
+      line
+        .closest('.msgField, .choice, .part, label, .step')
+        ?.querySelector<HTMLElement>('textarea, input')
+    : null
+  if (!bad.length && !line) bad = fields.filter((f) => f.matches(':invalid') || (f.required && empty(f)))
+  bad.forEach((e) => e.setAttribute('data-bad', ''))
+  const target = bad[0] ?? owner ?? line
+  if (!target) return
+  const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' })
+  if (target.matches('input, textarea, select')) target.focus({ preventScroll: true })
 }
 
 function Editor({
@@ -124,6 +169,14 @@ function Editor({
         ? 'The message is too long to send. Shorten it.'
         : '') || publicProblem(pub, comment)
   const sample = test || rule.keywords[0] || ''
+  // Nothing blocks saving any more: drop the marks from "Show me".
+  useEffect(() => {
+    if (invalid) return
+    document.querySelectorAll('form.showErrors').forEach((f) => {
+      f.classList.remove('showErrors')
+      f.querySelectorAll('[data-bad]').forEach((e) => e.removeAttribute('data-bad'))
+    })
+  }, [invalid])
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
   const editable = (x: Rule) =>
@@ -192,6 +245,8 @@ function Editor({
   return (
     <Dialog title={r.id ? 'Edit automation' : 'New automation'} onClose={leave} wide>
       <form
+        // A marked field is fixed as soon as they type in it.
+        onInput={(e) => (e.target as HTMLElement).removeAttribute('data-bad')}
         onSubmit={(e) => {
           e.preventDefault()
           save()
@@ -473,7 +528,8 @@ function Editor({
                 <button
                   type="button"
                   className="text showMe"
-                  onClick={(e) => showProblem(e.currentTarget.form)}
+                  aria-label="Show the problem"
+                  onClick={(e) => showProblem(e.currentTarget.form, invalid)}
                 >
                   Show me
                 </button>

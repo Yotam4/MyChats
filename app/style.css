@@ -2010,7 +2010,8 @@ button.skip:disabled {
   font-weight: 600;
 }
 /* After "Show me": every field that blocks saving is marked. */
-.showErrors :is(input, textarea, select):invalid {
+.showErrors :is(input, textarea, select):invalid,
+.showErrors [data-bad] {
   border-color: #c53030;
   background: #fff6f6;
 }
@@ -2023,4 +2024,8 @@ button.skip:disabled {
   text-decoration: underline;
   background: none;
   border: none;
+}
+/* A marked field inside a message card has no border of its own. */
+.showErrors .msgEdit [data-bad] {
+  box-shadow: inset 0 0 0 2px #c53030;
 }
