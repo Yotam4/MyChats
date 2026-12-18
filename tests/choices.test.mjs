@@ -57,7 +57,8 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
         ? byComment.get(body.recipient.comment_id)
         : body.recipient.id
       const p = body.message.attachment?.payload
-      await sendHook(person, p?.text ?? body.message.text)
+      const refused = await sendHook(person, p?.text ?? body.message.text)
+      if (refused) return refused
       if (!sent.has(person)) sent.set(person, [])
       sent
         .get(person)
@@ -211,6 +212,20 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
   await step(tap('600', 1))
   await run()
   assert.deepEqual(texts('600').slice(1), ['זה מה שכדאי לקחת 🎒', 'חונים בחניון הכחול ליד הכניסה'])
+
+  // The same, but Instagram refuses A's send once (an outage): sent again, it is still A, then B.
+  await step(comment('700'))
+  followers.add('700')
+  sendHook = async (person, text) => {
+    if (person !== '700' || text !== 'זה מה שכדאי לקחת 🎒') return
+    sendHook = async () => {}
+    await ingest([tap('700', 2)])
+    // A 503 from Meta's edge: the request never reached the API, so it is sent again.
+    return new Response('Service Unavailable', { status: 503 })
+  }
+  await step(tap('700', 1))
+  await run()
+  assert.deepEqual(texts('700').slice(1), ['זה מה שכדאי לקחת 🎒', 'חונים בחניון הכחול ליד הכניסה'])
 
   // After the steps, typing a reply they already got is a DM like any other: it goes to the
   // DM automation for that word, not swallowed as a repeat tap.

@@ -11,7 +11,7 @@ Approved by the owner on 2026-12-18, with the mock in `docs/mocks/choice-buttons
 - **Reminder:** shared, unchanged.
 - **Nudge:** one shared text. It carries the link buttons of the last reply they got.
 - **Typed replies:** with buttons refused, each title reads "Reply "…" to get it". Typing any choice's title counts as tapping it. After the steps, typing a reply they already got is an ordinary DM, so the other automations answer it.
-- **A tap during a follow check:** a check that hasn't read the choice yet answers the newest tap. Once it has read it (it is out with Instagram, or its link is being sent), the newer tap waits. If the link goes out, the newer choice follows it at once. If the link's fate is unknown, the newer choice waits for their next tap.
+- **A tap during a follow check:** a check that hasn't read the choice yet answers the newest tap. Once it has read it (it is out with Instagram, or its link is being sent), the newer tap waits. If the link goes out, the newer choice follows it at once. If Instagram's answer leaves it unknown whether the link went out, the newer choice waits for their next tap; its tap reads as answered in Activity. A check that is sent again keeps the link it chose.
 
 ## Editor
 

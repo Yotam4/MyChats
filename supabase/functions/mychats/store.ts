@@ -492,8 +492,10 @@ async function gateMessage(
     await sql`select taps,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
   if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
-  // The choice they tapped last; one the owner removed since falls back to the first.
-  const choice = flow && hasChoice(r, flow.choice) ? flow.choice : 0
+  // The choice they tapped last; one the owner removed since falls back to the first. A check
+  // sent again keeps the link it already chose: a choice tapped meanwhile goes after it.
+  const wanted = event.choice ?? flow?.choice ?? 0
+  const choice = hasChoice(r, wanted) ? wanted : 0
   // A reminder may have sent the link meanwhile.
   if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id, choice)))
     return { skip: 'Link already sent' }
@@ -620,7 +622,8 @@ async function sendWaiting(event: Record<string, any>, thread: string) {
     if (await linkSent(tx, thread, r.id!, flow.started, undefined, flow.choice)) return
     // A check still to run answers the waiting choice itself.
     const [checking] = await tx`select 1 from mychats.events where thread=${thread} and rule_id=${r.id!}
-      and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
+      and step in ('gate','follow','again') and status in ('queued','sending')
+      and created>=${flow.started} limit 1`
     if (checking) return
     const message = finalOf(r, flow.choice)
     await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,choice)
@@ -686,9 +689,9 @@ async function send20() {
         Object.assign(message, gated.message)
         // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
         await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
-          message=${sql.json(gated.message)},choice=${gated.choice || null} where id=${event.id}`
+          message=${sql.json(gated.message)},choice=${gated.step === 'final' ? (gated.choice ?? 0) : null} where id=${event.id}`
         // The nudge after it carries this choice's links.
-        event.choice = gated.choice || null
+        event.choice = gated.step === 'final' ? (gated.choice ?? 0) : null
       }
       // Link buttons go through our redirect so a click can be counted. If that fails, the
       // link still goes out untracked: sending it matters more than counting it.
