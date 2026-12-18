@@ -2009,3 +2009,18 @@ button.skip:disabled {
   padding: 2px 10px;
   font-weight: 600;
 }
+/* After "Show me": every field that blocks saving is marked. */
+.showErrors :is(input, textarea, select):invalid {
+  border-color: #c53030;
+  background: #fff6f6;
+}
+.showMe {
+  display: inline;
+  padding: 0;
+  min-height: 0;
+  color: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  background: none;
+  border: none;
+}

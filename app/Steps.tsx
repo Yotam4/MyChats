@@ -68,6 +68,18 @@ export function stepsFor(f: Flow, channel: Channel) {
   const open = channel !== 'tiktok' && (f.open || gate)
   return { gate, open, multi: open && f.multi }
 }
+// Starting text for a step switched on, as ManyChat does: real words, not grey hints that
+// look filled in. Only empty fields get it, so switching off and on keeps what was written.
+export const STARTERS = {
+  openText: 'היי! לחצו למטה ואשלח לכם את הקישור 👇',
+  openButton: 'שלחו לי את הקישור',
+  followText: 'כמעט שם! עקבו אחרינו ולחצו למטה 🙏',
+  followButton: 'עקבתי ✅',
+  again: 'עוד לא רואים את המעקב 🙂 עקבו ולחצו שוב',
+}
+export function startersFor(f: Flow, keys: (keyof typeof STARTERS)[]): Partial<Flow> {
+  return Object.fromEntries(keys.filter((k) => !f[k].trim()).map((k) => [k, STARTERS[k]]))
+}
 const trim = (links: Flow['links']) => links.map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
 // What each opening button sends, as saved: the first button, then the more choices.
 export function choicesFor(f: Flow, channel: Channel, reply: string): Choice[] {
@@ -484,7 +496,13 @@ export function StepsEditor({
                   on={open}
                   disabled={gate}
                   label="Opening message"
-                  toggle={() => change({ open: !flow.open })}
+                  toggle={() =>
+                    change(
+                      flow.open
+                        ? { open: false }
+                        : { open: true, ...startersFor(flow, ['openText', 'openButton']) },
+                    )
+                  }
                 />
               </div>
               {open && comment && recently(account?.buttons_rejected) && (
@@ -583,7 +601,23 @@ export function StepsEditor({
                   <Switch
                     on={gate}
                     label="Ask to follow first"
-                    toggle={() => change(gate ? { gate: false } : { gate: true, open: true })}
+                    toggle={() =>
+                      change(
+                        gate
+                          ? { gate: false }
+                          : {
+                              gate: true,
+                              open: true,
+                              ...startersFor(flow, [
+                                'openText',
+                                'openButton',
+                                'followText',
+                                'followButton',
+                                'again',
+                              ]),
+                            },
+                      )
+                    }
                   />
                 </div>
                 {gate && account?.follow_issue && (

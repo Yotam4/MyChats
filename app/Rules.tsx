@@ -53,6 +53,17 @@ function describe(v: Verdict) {
   return 'Matched “' + v.keyword + '” in “' + v.token + '”' + how
 }
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
+// Take them to what blocks saving: mark every field with a problem, then scroll to the first.
+function showProblem(form: HTMLFormElement | null) {
+  if (!form) return
+  form.classList.add('showErrors')
+  const bad = form.querySelector<HTMLElement>(':invalid:not(fieldset), .builder small.error')
+  if (!bad) return
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+  bad.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' })
+  if (bad.matches('input, textarea, select')) bad.focus({ preventScroll: true })
+}
+
 function Editor({
   initial,
   hasDraft,
@@ -456,7 +467,19 @@ function Editor({
             </button>
           )}
           <span className={invalid ? 'error' : undefined} role={invalid ? 'alert' : undefined}>
-            {invalid ||
+            {invalid && (
+              <>
+                {invalid}{' '}
+                <button
+                  type="button"
+                  className="text showMe"
+                  onClick={(e) => showProblem(e.currentTarget.form)}
+                >
+                  Show me
+                </button>
+              </>
+            )}
+            {!invalid &&
               (!ready
                 ? 'Connect ' + names[r.channel] + ' before going live.'
                 : live
