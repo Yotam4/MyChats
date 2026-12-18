@@ -215,10 +215,12 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule, choi
   if (await linkSent(db, thread, rule.id, flow.started, undefined, want))
     return { reason: 'Link already sent' }
   const link: Reply = { step: 'final', message: finalOf(rule, want), choice: want }
-  // A reminder being sent checks the follow too, and may send the link.
+  // A reminder being sent checks the follow too, and may send the link. A link on its way
+  // (a check that found the follow) still counts: the choice tapped meanwhile goes after it.
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
     and (step in ('gate','follow','again') and status in ('queued','sending')
-      or kind='followup' and status='sending' and created>=${flow.started}) limit 1`
+      or kind='followup' and status='sending' and created>=${flow.started}
+      or step='final' and status='sending' and created>=${flow.started}) limit 1`
   if (step === 'open') {
     // Without a follow step, or once a link went out after the check (they follow): at once.
     if (!gate || flow.stage === 'done') return link
@@ -616,10 +618,13 @@ async function sendWaiting(event: Record<string, any>, thread: string) {
     const r = rule as unknown as Rule | undefined
     if (!r || !hasChoice(r, flow.choice)) return
     if (await linkSent(tx, thread, r.id!, flow.started, undefined, flow.choice)) return
+    // A check still to run answers the waiting choice itself.
+    const [checking] = await tx`select 1 from mychats.events where thread=${thread} and rule_id=${r.id!}
+      and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
+    if (checking) return
     const message = finalOf(r, flow.choice)
-    const title = choicesOf(r).find((c) => c.id === flow.choice)?.button ?? ''
     await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,choice)
-      values(${thread},${'waiting:' + event.id},'tap','',${title},now(),${r.id!},${r.revision ?? null},${message.text},'final',
+      values(${thread},${'waiting:' + event.id},'tap','','',now(),${r.id!},${r.revision ?? null},${message.text},'final',
         ${message.buttons ? tx.json(message) : null},'queued',${flow.choice})
       on conflict do nothing`
   })

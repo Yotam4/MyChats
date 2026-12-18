@@ -11,7 +11,7 @@ Approved by the owner on 2026-12-18, with the mock in `docs/mocks/choice-buttons
 - **Reminder:** shared, unchanged.
 - **Nudge:** one shared text. It carries the link buttons of the last reply they got.
 - **Typed replies:** with buttons refused, each title reads "Reply "…" to get it". Typing any choice's title counts as tapping it. After the steps, typing a reply they already got is an ordinary DM, so the other automations answer it.
-- **A tap during a follow check:** the check answers the first choice. If the link goes out, the newer choice follows it at once.
+- **A tap during a follow check:** a check that hasn't read the choice yet answers the newest tap. Once it has read it (it is out with Instagram, or its link is being sent), the newer tap waits. If the link goes out, the newer choice follows it at once. If the link's fate is unknown, the newer choice waits for their next tap.
 
 ## Editor
 
@@ -23,7 +23,7 @@ Approved by the owner on 2026-12-18, with the mock in `docs/mocks/choice-buttons
 
 ## Data
 
-- `Steps.open.more?: { button, reply, links }[]` holds up to 2 extra choices. Choice 0 stays `open.button` + `rule.reply` + `final.links`, so every existing automation is unchanged. Each extra choice has an id from 1 to 9, and `open.last` stores the highest id used, so a removed choice's id is never given to a new one. Otherwise an old button in someone's inbox could send a different reply. Ids are reused only after 9.
+- `Steps.open.more?: { button, reply, links }[]` holds up to 2 extra choices. Choice 0 stays `open.button` + `rule.reply` + `final.links`, so every existing automation is unchanged. Each extra choice has an id from 1 to 9, and `open.last` stores the highest id used, so a removed choice's id is never given to a new one. Otherwise an old button in someone's inbox could send a different reply. Ids are reused only after 9, or after the opening message is switched off and saved: `last` lives in `open`, so it is lost then. Old opening buttons stop working anyway while the opening is off.
 - **Tap payloads:**
   - choice 0 stays `mc:open:<rule>`, so buttons already sent keep working;
   - choice n is `mc:open:<rule>:<id>`;

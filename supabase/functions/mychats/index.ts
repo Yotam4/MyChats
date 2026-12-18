@@ -212,11 +212,14 @@ function parseRule(value: unknown) {
       throw new Problem('A nudge needs the opening message and a link button.')
     // A typed reply names one button: the choices need different words (emoji don't count,
     // as for a typed reply; a title of emoji alone can only be tapped).
-    const titles = s.open
-      ? choicesOf({ ...r, steps: s } as Rule)
-          .map((c) => buttonWords(c.button))
-          .filter(Boolean)
+    // With choices, "I followed" too: while they're asked to follow, any of these may be typed.
+    const typed = s.open
+      ? [
+          ...choicesOf({ ...r, steps: s } as Rule).map((c) => c.button),
+          ...(s.open.more?.length && s.gate ? [s.gate.button] : []),
+        ]
       : []
+    const titles = typed.map(buttonWords).filter(Boolean)
     if (new Set(titles).size < titles.length) throw new Problem('Give each button different words.')
     const ids = (s.open?.more ?? []).map((c) => c.id)
     if (new Set(ids).size < ids.length) throw new Problem('Invalid choices.')

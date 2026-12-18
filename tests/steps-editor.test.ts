@@ -206,6 +206,11 @@ test('editor choices: saved with ids, refused when unclear, replayed like the se
   const thumbs = (a: string, b: string) =>
     stepsOf({ ...f, openButton: a, more: [{ ...f.more[0], button: b }] }, 'instagram')
   assert.equal(problem(thumbs('Yes 👍', 'Yes 👎'), 'Here'), 'Give each button different words.')
+  // With choices, the follow button can be typed too: it must not share a choice's words.
+  assert.equal(
+    problem(stepsOf({ ...f, followButton: 'parking' }, 'instagram'), 'Here'),
+    'Give each button different words.',
+  )
   // Titles of emoji alone can only be tapped, so they never clash.
   assert.equal(problem(thumbs('👍', '👎'), 'Here'), '')
   assert.ok(problem(stepsOf({ ...f, more: [{ ...f.more[0], reply: ' ' }] }, 'instagram'), 'Here'))

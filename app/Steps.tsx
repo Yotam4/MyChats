@@ -176,7 +176,9 @@ export function problem(steps: Steps | null, reply: string) {
   if (titles.some((t) => !t.trim())) return 'Give every button a label.'
   if (links.some((l) => !HTTPS.test(l.url))) return 'Each link button needs a full https:// link.'
   // Someone may type a button instead of tapping it: each must name one choice.
-  const named = opening.map(buttonWords).filter(Boolean)
+  // With choices, "I followed" too: while they're asked to follow, any of these may be typed.
+  const typed = [...opening, ...(more.length && steps.gate ? [steps.gate.button] : [])]
+  const named = typed.map(buttonWords).filter(Boolean)
   if (new Set(named).size < named.length) return 'Give each button different words.'
   if (titles.some((t) => length(t) > BUTTON_MAX))
     return 'Button labels: up to ' + BUTTON_MAX + ' characters.'

@@ -43,6 +43,8 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
 
   // Runs while a follow check is out with Instagram.
   let checkHook = async () => {}
+  // Runs while a message is out with Instagram.
+  let sendHook = async () => {}
   const followers = new Set()
   const byComment = new Map()
   const sent = new Map() // person -> messages
@@ -55,6 +57,7 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
         ? byComment.get(body.recipient.comment_id)
         : body.recipient.id
       const p = body.message.attachment?.payload
+      await sendHook(person, p?.text ?? body.message.text)
       if (!sent.has(person)) sent.set(person, [])
       sent
         .get(person)
@@ -194,6 +197,20 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
   const [during] = await sql`select reason from mychats.events e join mychats.threads t on t.id=e.thread
     where t.person='500' and e.kind='tap' and e.status='skipped'`
   assert.equal(during.reason, 'Already checking')
+
+  // A tap on another choice while the first one's link is out with Instagram (the check
+  // is done): it goes out after it, once, not twice.
+  await step(comment('600'))
+  followers.add('600')
+  sendHook = async (person, text) => {
+    if (person !== '600' || text !== 'זה מה שכדאי לקחת 🎒') return
+    sendHook = async () => {}
+    await ingest([tap('600', 2)])
+    await drain()
+  }
+  await step(tap('600', 1))
+  await run()
+  assert.deepEqual(texts('600').slice(1), ['זה מה שכדאי לקחת 🎒', 'חונים בחניון הכחול ליד הכניסה'])
 
   // After the steps, typing a reply they already got is a DM like any other: it goes to the
   // DM automation for that word, not swallowed as a repeat tap.
