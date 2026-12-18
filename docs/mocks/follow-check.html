@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats follow check mock</title>
+<meta name="claude:search" content="An interactive mock of the follow check in an Instagram comment-to-DM automation builder. The follow request is one message card with its button inside, the not-yet reply is a second small card, and the live chat preview plays the conversation with a small Not following / Following switch under it, like ManyChat's preview tabs.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bad:#c53030}
+:root[data-theme=dark]{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#2a2c4a;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh;padding:24px 16px}
+h2,h3,h4,p{margin:0}
+button,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea{width:100%}
+textarea{resize:vertical}
+button{cursor:pointer;font-weight:550}
+button:focus-visible{outline:3px solid #9286ff;outline-offset:2px}
+.modal{max-width:1080px;margin:0 auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0005}
+.top{display:flex;justify-content:space-between;align-items:center;padding:18px 24px;border-bottom:1px solid var(--line)}
+.top h2{font-size:19px;font-weight:650}.top small{color:var(--sub)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.edit{padding:22px 24px 28px;display:grid;gap:14px;align-content:start}
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.row strong{display:block;font-size:15px;font-weight:620}
+.row small{color:var(--sub);font-size:12.5px}
+.sw{flex:none;width:44px;height:26px;border-radius:99px;border:0;padding:3px;background:#c9cbe0;display:flex;transition:background .15s}
+.sw i{width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.sw[aria-checked=true]{background:var(--accent)}.sw[aria-checked=true] i{transform:translateX(18px)}
+.inset{display:grid;gap:12px;padding-inline-start:14px;border-inline-start:2px solid #e6e3fb}
+.lab{font-size:13px;font-weight:560;display:flex;justify-content:space-between}
+.lab span{font-weight:400;color:var(--sub);font-size:12px}
+.card{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+.card:focus-within{border-color:#c9c3f7}
+.card textarea{border:0;border-radius:0;min-height:64px;display:block}
+.card textarea:focus,.card input:focus{outline:0}
+.btnRow{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;border-top:1px solid var(--line)}
+.btnRow input{grid-column:2;border:0;border-radius:0;text-align:center;color:var(--accent);font-weight:600;min-height:42px}
+.btnRow small{font-size:11.5px;color:var(--sub);visibility:hidden}
+.btnRow:focus-within small{visibility:visible}
+.soft{border-style:dashed;background:#fbfbfe}
+.soft textarea{background:none;min-height:48px}
+.hint{font-size:12.5px;color:var(--sub)}
+.later{border:1px dashed var(--line);border-radius:14px;padding:12px 14px}
+/* Preview */
+.prev{background:#f3f3fa;border-inline-start:1px solid var(--line);padding:22px 24px;display:grid;gap:12px;align-content:start;justify-items:center}
+.prev h3{font-size:16px;font-weight:650;justify-self:start}
+.phone{background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;max-width:370px;width:100%}
+.who{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.ig{width:36px;height:36px;border-radius:10px;background:linear-gradient(45deg,#f9a03f,#e1306c 50%,#833ab4);display:grid;place-items:center;color:#fff}
+.who b{display:block;font-size:14px}.who small{color:var(--sub);font-size:12px}
+.chat{padding:16px;display:grid;gap:8px;min-height:360px;align-content:start}
+.meta{text-align:center;font-size:11.5px;color:var(--sub)}
+.them{max-width:78%;padding:9px 13px;border-radius:18px;background:#efeff4;justify-self:start}
+.me{max-width:78%;padding:9px 13px;border-radius:18px;background:var(--accent);color:#fff;justify-self:end}
+.msg{max-width:80%;width:230px;border:1px solid var(--line);border-radius:16px;overflow:hidden;justify-self:start;animation:in .18s ease-out}
+.msg p{padding:9px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg button{display:flex;width:100%;justify-content:center;border:0;border-top:1px solid var(--line);border-radius:0;color:var(--accent);font-weight:600;min-height:40px;padding:8px;background:#fff}
+.msg button:hover{background:#f7f6ff}
+.msg button:disabled{color:#b4b0d8;cursor:default;background:#fff}
+.msg a{display:flex;justify-content:center;border-top:1px solid var(--line);padding:10px;color:var(--accent);font-weight:600;text-decoration:none}
+.seg{display:inline-flex;background:#e7e7f0;border-radius:99px;padding:3px;gap:2px}
+.seg button{border:0;border-radius:99px;padding:6px 14px;min-height:32px;background:none;color:var(--sub);font-size:13px;font-weight:550}
+.seg button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0002}
+.note{font-size:12.5px;color:var(--sub);text-align:center;max-width:340px}
+.restart{border:0;background:none;color:var(--accent);padding:6px;font-size:13px}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;border-top:1px solid var(--line);color:var(--sub);font-size:13px}
+@keyframes in{from{opacity:0;transform:translateY(4px)}}
+@media(prefers-reduced-motion:reduce){.msg,.sw,.sw i{animation:none;transition:none}}
+@media(max-width:760px){body{padding:0}.modal{border-radius:0}.grid{grid-template-columns:minmax(0,1fr)}.prev{border-inline-start:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div class="modal">
+  <div class="top"><h2>New automation</h2><small>Mock: sample Hebrew content</small></div>
+  <div class="grid">
+    <section class="edit">
+      <div class="row">
+        <div><strong>Ask them to follow first</strong><small>They get the link only after they follow you.</small></div>
+        <button class="sw" id="gate" role="switch" aria-checked="true" aria-label="Ask to follow first"><i></i></button>
+      </div>
+      <div class="inset" id="gatebox">
+        <div class="lab">Follow message <span id="c1"></span></div>
+        <div class="card">
+          <textarea id="followText" rows="2" dir="auto" aria-label="Follow message"></textarea>
+          <div class="btnRow"><span></span><input id="followButton" dir="auto" aria-label="Follow button" placeholder="Button title"><small id="c2"></small></div>
+        </div>
+        <div class="lab">If they tap it before following</div>
+        <div class="card soft">
+          <textarea id="again" rows="2" dir="auto" aria-label="If they tap but don’t follow yet"></textarea>
+        </div>
+        <p class="hint">Each tap checks again. After 5 taps we stop answering; a new comment starts over.</p>
+        <div class="later row">
+          <div><strong>Remind them if they don’t follow</strong><small>Once, within 24 h of their last tap.</small></div>
+          <button class="sw" role="switch" aria-checked="false" aria-label="Remind them" data-plain><i></i></button>
+        </div>
+      </div>
+    </section>
+    <section class="prev" aria-label="Live preview">
+      <h3>Live preview</h3>
+      <div class="phone">
+        <div class="who"><span class="ig" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg></span><div><b>@ela.maayan</b><small>Hidden spring</small></div></div>
+        <div class="chat" id="chat" aria-live="polite"></div>
+      </div>
+      <div class="seg" role="group" aria-label="Preview as someone who">
+        <button id="no" aria-pressed="true">Not following</button>
+        <button id="yes" aria-pressed="false">Following</button>
+      </div>
+      <p class="note" id="note"></p>
+      <button class="restart" id="restart">Start over</button>
+    </section>
+  </div>
+  <div class="foot"><span>Try it: tap the buttons in the preview, switch Following, edit the texts.</span></div>
+</div>
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const saved = window.claude?.hot?.data
+let s = saved?.followText !== undefined ? saved : {
+  gate: true, follows: false, log: [],
+  followText: 'כמעט שם! עקבו אחרינו ולחצו למטה 🙏',
+  followButton: 'עקבתי ✅',
+  again: 'עוד לא רואים את המעקב 🙂 עקבו ולחצו שוב',
+}
+window.claude?.hot?.snapshot?.(() => s)
+const open = { text: 'היי! לחצו למטה ואשלח לכם את הקישור 👇', button: 'שלחו לי את הקישור' }
+const final = { text: 'הנה כל מה שצריך למסלול 👇', link: 'למפה' }
+// The conversation is a list of steps, replayed from the start on every change.
+function play() {
+  const out = ['<span class="meta">Comment</span><span class="them" dir="auto">מסלול?</span><span class="meta">Private reply</span>']
+  const card = (text, btn, act, done) => `<div class="msg"><p dir="auto">${esc(text)}</p>${btn ? `<button data-act="${act}" ${done ? 'disabled' : ''} dir="auto">${esc(btn)}</button>` : ''}</div>`
+  const link = () => `<div class="msg"><p dir="auto">${esc(final.text)}</p><a href="#" dir="auto">${esc(final.link)} ↗</a></div>`
+  let stage = 'open'
+  out.push(card(open.text, open.button, 'open', s.log.length > 0))
+  for (const step of s.log) {
+    out.push(`<span class="me" dir="auto">${esc(step.title)}</span>`)
+    if (!s.gate || step.follows) { out.push(link()); stage = 'done'; break }
+    if (step.act === 'open') { out.push(card(s.followText, s.followButton || 'Button title', 'follow')); stage = 'gate' }
+    else { out.push(card(s.again, s.followButton || 'Button title', 'follow')); stage = 'gate' }
+  }
+  // Only the last message's button can still be tapped.
+  $('chat').innerHTML = out.join('')
+  const live = [...$('chat').querySelectorAll('button')]
+  live.forEach((b, i) => { if (i < live.length - 1 || stage === 'done') b.disabled = true })
+  $('note').textContent = !s.gate ? 'Without the follow check, everyone gets the link right away.'
+    : stage === 'done' ? 'They follow you, so the tap brings the link.'
+    : s.follows ? 'Previewing someone who follows you: their tap brings the link.'
+    : 'Previewing someone who doesn’t follow yet. Switch to Following and tap again.'
+}
+function counts() {
+  $('c1').textContent = [...s.followText].length + ' / 640'
+  $('c2').textContent = [...s.followButton].length + ' / 20'
+}
+for (const id of ['followText', 'followButton', 'again']) {
+  $(id).value = s[id]
+  $(id).addEventListener('input', (e) => { s[id] = e.target.value; counts(); play() })
+}
+function setGate() {
+  $('gate').setAttribute('aria-checked', s.gate)
+  $('gatebox').hidden = !s.gate
+}
+$('gate').addEventListener('click', () => { s.gate = !s.gate; setGate(); s.log = []; play() })
+document.querySelector('[data-plain]').addEventListener('click', (e) => { const b = e.currentTarget; b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true') })
+const seg = () => { $('no').setAttribute('aria-pressed', !s.follows); $('yes').setAttribute('aria-pressed', s.follows); play() }
+$('no').addEventListener('click', () => { s.follows = false; seg() })
+$('yes').addEventListener('click', () => { s.follows = true; seg() })
+$('restart').addEventListener('click', () => { s.log = []; play() })
+$('chat').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]')
+  if (b) { s.log.push({ act: b.dataset.act, title: b.textContent, follows: s.follows }); play() }
+  if (e.target.closest('a')) e.preventDefault()
+})
+setGate(); counts(); seg()
+}
+</script>
+</body>
+</html>
