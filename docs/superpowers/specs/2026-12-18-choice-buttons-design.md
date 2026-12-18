@@ -10,7 +10,8 @@ Approved by the owner on 2026-12-18, with the mock in `docs/mocks/choice-buttons
 - **Repeats:** each choice is sent once per run of the steps. The same button again stays quiet ("Link already sent"). A new comment starts over.
 - **Reminder:** shared, unchanged.
 - **Nudge:** one shared text. It carries the link buttons of the last reply they got.
-- **Typed replies:** with buttons refused, each title reads "Reply "…" to get it". Typing any choice's title counts as tapping it.
+- **Typed replies:** with buttons refused, each title reads "Reply "…" to get it". Typing any choice's title counts as tapping it. After the steps, typing a reply they already got is an ordinary DM, so the other automations answer it.
+- **A tap during a follow check:** the check answers the first choice. If the link goes out, the newer choice follows it at once.
 
 ## Editor
 
@@ -18,14 +19,14 @@ Approved by the owner on 2026-12-18, with the mock in `docs/mocks/choice-buttons
 - On: the opening message becomes one card, with the text on top and its buttons as rows inside it. A dashed "+ Add button" row adds more, up to 3. A trash icon shows on hover or focus, and always on touch screens.
 - Each extra button gets a "When they tap [title]" card with its reply and links.
 - Switching it off keeps what was written; switching it back on brings it back.
-- Button titles must differ, so a typed reply names one choice.
+- Button titles must differ in their words, so a typed reply names one choice. Emoji don't count, the same as when a typed reply is read.
 
 ## Data
 
-- `Steps.open.more?: { button, reply, links }[]` holds up to 2 extra choices. Choice 0 stays `open.button` + `rule.reply` + `final.links`, so every existing automation is unchanged.
+- `Steps.open.more?: { button, reply, links }[]` holds up to 2 extra choices. Choice 0 stays `open.button` + `rule.reply` + `final.links`, so every existing automation is unchanged. Each extra choice has an id from 1 to 9, and `open.last` stores the highest id used, so a removed choice's id is never given to a new one. Otherwise an old button in someone's inbox could send a different reply. Ids are reused only after 9.
 - **Tap payloads:**
   - choice 0 stays `mc:open:<rule>`, so buttons already sent keep working;
-  - choice n is `mc:open:<rule>:<n>`;
+  - choice n is `mc:open:<rule>:<id>`;
   - "I followed" stays `mc:followed:<rule>`.
 - `flows.choice smallint not null default 0` records the choice that waits on the follow check.
 - `events.choice smallint` records which choice a final message or a nudge carries. Null means 0.

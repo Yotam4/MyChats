@@ -23,8 +23,9 @@ export type Rule = {
 export type FollowUp = { text: string; after: number }
 // The delays the editor offers; all inside Meta's 24 hours after the person's last tap.
 export const FOLLOW_UP_DELAYS = [30, 60, 180, 720, 1380] as const
-// Another button on the opening message, with its own reply and links. Its id (1 or 2) is in
-// the button's payload, so removing one choice never sends another's reply to an old button.
+// Another button on the opening message, with its own reply and links. Its id (1-9) is in
+// the button's payload, and a new choice takes a new id, so an old button never gets a
+// removed choice's place.
 export type Choice = {
   id: number
   button: string
@@ -33,7 +34,8 @@ export type Choice = {
 }
 export type Steps = {
   // more: up to 2 more buttons. Choice 0 is `button`, `Rule.reply` and `final.links`.
-  open: { text: string; button: string; more?: Choice[] } | null
+  // last: the highest choice id ever used, so a new choice never takes an old one's id.
+  open: { text: string; button: string; more?: Choice[]; last?: number } | null
   // remind: to someone who got the follow message and has not followed.
   gate: { text: string; button: string; again: string; remind?: FollowUp | null } | null
   // nudge: to someone who got the link and has not clicked it.
@@ -51,7 +53,7 @@ export function parseTap(value: string | undefined) {
   const parts = (value ?? '').split(':')
   const [tag, step, rule, n] = parts
   if (tag !== 'mc' || (step !== 'open' && step !== 'followed') || !UUID.test(rule ?? '')) return null
-  if (parts.length > 4 || (n !== undefined && (step !== 'open' || !/^[12]$/.test(n)))) return null
+  if (parts.length > 4 || (n !== undefined && (step !== 'open' || !/^[1-9]$/.test(n)))) return null
   return { step: step as TapStep, rule: rule.toLowerCase(), choice: n ? Number(n) : 0 }
 }
 // An automation's choices: what each opening button sends. One for an automation without more.
@@ -254,6 +256,8 @@ export function command(text: string) {
   if (['human', 'agent', 'נציג', 'נציג אנושי'].includes(value)) return 'human'
 }
 export const matches = (rule: Rule, body: string) => explain(rule, body).matched
+// The words a typed reply must have to count as this button: emoji don't count.
+export const buttonWords = (title: string) => words(title).join(' ')
 // A typed reply counts as a button tap when its words are the button's words.
 export function sameWords(typed: string, title: string) {
   const a = words(typed).join(' ')

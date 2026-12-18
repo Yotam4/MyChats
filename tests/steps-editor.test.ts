@@ -22,6 +22,7 @@ const flow: Flow = {
   links: [{ label: 'Guide', url: 'https://example.com' }],
   multi: false,
   more: [],
+  last: 0,
   remind: { on: false, after: 60, text: REMIND_TEXT },
   nudge: { on: false, after: 60, text: NUDGE_TEXT },
 }
@@ -201,6 +202,12 @@ test('editor choices: saved with ids, refused when unclear, replayed like the se
   // Two buttons with the same words: a typed reply couldn't tell them apart.
   const same = stepsOf({ ...f, more: [{ ...f.more[0], button: 'trail MAP!' }] }, 'instagram')
   assert.equal(problem(same, 'Here'), 'Give each button different words.')
+  // Emoji don't count, the way a typed reply is read: "Yes 👍" and "Yes 👎" are the same words.
+  const thumbs = (a: string, b: string) =>
+    stepsOf({ ...f, openButton: a, more: [{ ...f.more[0], button: b }] }, 'instagram')
+  assert.equal(problem(thumbs('Yes 👍', 'Yes 👎'), 'Here'), 'Give each button different words.')
+  // Titles of emoji alone can only be tapped, so they never clash.
+  assert.equal(problem(thumbs('👍', '👎'), 'Here'), '')
   assert.ok(problem(stepsOf({ ...f, more: [{ ...f.more[0], reply: ' ' }] }, 'instagram'), 'Here'))
   assert.ok(
     problem(

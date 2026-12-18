@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   channels,
   normalize,
+  buttonWords,
   choicesOf,
   verify,
   parseJson,
@@ -138,13 +139,20 @@ const links = z
   .max(3)
 // Another opening button, with its own reply and links. Instagram shows 3 buttons at most.
 const choice = z.object({
-  id: z.union([z.literal(1), z.literal(2)]),
+  id: z.number().int().min(1).max(9),
   button: title,
   reply: message,
   links,
 })
 const steps = z.object({
-  open: z.object({ text: message, button: title, more: z.array(choice).max(2).optional() }).nullable(),
+  open: z
+    .object({
+      text: message,
+      button: title,
+      more: z.array(choice).max(2).optional(),
+      last: z.number().int().min(0).max(9).optional(),
+    })
+    .nullable(),
   gate: z.object({ text: message, button: title, again: message, remind: followUp }).nullable(),
   final: z.object({ links, nudge: followUp }),
 })
@@ -202,8 +210,13 @@ function parseRule(value: unknown) {
     if ([...r.reply].length > 640) throw new Problem('Keep the link message to 640 characters.')
     if (s.final.nudge && (!s.open || ![s.final, ...(s.open.more ?? [])].some((c) => c.links.length)))
       throw new Problem('A nudge needs the opening message and a link button.')
-    // A typed reply names one button: the choices need different words.
-    const titles = s.open ? choicesOf({ ...r, steps: s } as Rule).map((c) => normalize(c.button)) : []
+    // A typed reply names one button: the choices need different words (emoji don't count,
+    // as for a typed reply; a title of emoji alone can only be tapped).
+    const titles = s.open
+      ? choicesOf({ ...r, steps: s } as Rule)
+          .map((c) => buttonWords(c.button))
+          .filter(Boolean)
+      : []
     if (new Set(titles).size < titles.length) throw new Problem('Give each button different words.')
     const ids = (s.open?.more ?? []).map((c) => c.id)
     if (new Set(ids).size < ids.length) throw new Problem('Invalid choices.')
@@ -225,7 +238,11 @@ function fieldsOf(r: RuleInput) {
   // Plain steps (no buttons, no links) are the one-message automation: store null.
   const s = r.steps
   // No empty list of more choices: an automation with one button stores as it always did.
-  const open = s?.open && (s.open.more?.length ? s.open : { text: s.open.text, button: s.open.button })
+  const open =
+    s?.open &&
+    (s.open.more?.length
+      ? s.open
+      : { text: s.open.text, button: s.open.button, ...(s.open.last ? { last: s.open.last } : {}) })
   const steps = s && (s.open || s.gate || s.final.links.length) ? { ...s, open: open || null } : null
   // Only a comment has something to reply under.
   const public_replies = r.trigger === 'comment' ? r.public_replies : []

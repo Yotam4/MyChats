@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { TriangleAlert, X, ExternalLink, Timer, Trash2 } from 'lucide-react'
 import {
-  normalize,
+  buttonWords,
   plainText,
   FOLLOW_UP_DELAYS,
   type Choice,
@@ -26,6 +26,8 @@ export type Flow = {
   // Kept while switched off, like every other step.
   multi: boolean
   more: Choice[]
+  // The highest choice id used so far: a new choice takes the next one.
+  last: number
   // The two follow-ups: kept while switched off, so turning one back on brings its text back.
   remind: Later
   nudge: Later
@@ -54,6 +56,7 @@ export function flowOf(steps: Steps | null | undefined): Flow {
     links: steps?.final.links.map((l) => ({ ...l })) ?? [],
     multi: !!steps?.open?.more?.length,
     more: steps?.open?.more?.map((c) => ({ ...c, links: c.links.map((l) => ({ ...l })) })) ?? [],
+    last: Math.max(steps?.open?.last ?? 0, ...(steps?.open?.more ?? []).map((c) => c.id)),
     remind: laterOf(steps?.gate?.remind, REMIND_TEXT),
     nudge: laterOf(steps?.final.nudge, NUDGE_TEXT),
   }
@@ -72,8 +75,13 @@ export function choicesFor(f: Flow, channel: Channel, reply: string): Choice[] {
   if (!stepsFor(f, channel).multi) return [first]
   return [first, ...f.more.map((c) => ({ ...c, button: c.button.trim(), links: trim(c.links) }))]
 }
-// A new choice takes an id no other choice has: old buttons keep pointing at their own.
-export const freeChoiceId = (more: Choice[]) => (more.some((c) => c.id === 1) ? 2 : 1)
+// A new choice takes an id never used in this automation, so an old button in someone's inbox
+// never gets the reply of a choice added later. Only after id 9 is a free one reused.
+export function freeChoiceId(more: Choice[], last: number) {
+  const top = Math.max(last, ...more.map((c) => c.id))
+  if (top < 9) return top + 1
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].find((id) => !more.some((c) => c.id === id))!
+}
 // Which follow-ups can go out: a reminder needs the follow check, a nudge needs the opening
 // (their tap is what lets us message them again) and a link to nudge about.
 export function followUpsFor(f: Flow, channel: Channel) {
@@ -90,9 +98,16 @@ export function stepsOf(f: Flow, channel: Channel): Steps | null {
   if (!open && !links.length) return null
   const later = (l: Later, ok: boolean) => (ok && l.on ? { text: l.text, after: l.after } : null)
   const more = multi ? choicesFor(f, channel, '').slice(1) : []
+  // Saved even with choices off: ids stay unused by any later choice.
+  const last = Math.max(f.last, ...f.more.map((c) => c.id))
   return {
     open: open
-      ? { text: f.openText, button: f.openButton.trim(), ...(more.length ? { more } : {}) }
+      ? {
+          text: f.openText,
+          button: f.openButton.trim(),
+          ...(more.length ? { more } : {}),
+          ...(last ? { last } : {}),
+        }
       : null,
     gate: gate
       ? {
@@ -161,7 +176,8 @@ export function problem(steps: Steps | null, reply: string) {
   if (titles.some((t) => !t.trim())) return 'Give every button a label.'
   if (links.some((l) => !HTTPS.test(l.url))) return 'Each link button needs a full https:// link.'
   // Someone may type a button instead of tapping it: each must name one choice.
-  if (new Set(opening.map(normalize)).size < opening.length) return 'Give each button different words.'
+  const named = opening.map(buttonWords).filter(Boolean)
+  if (new Set(named).size < named.length) return 'Give each button different words.'
   if (titles.some((t) => length(t) > BUTTON_MAX))
     return 'Button labels: up to ' + BUTTON_MAX + ' characters.'
   if (
@@ -408,20 +424,14 @@ export function StepsEditor({
   const { multi } = stepsFor(flow, channel)
   const setChoice = (id: number, d: Partial<Choice>) =>
     change({ more: flow.more.map((c) => (c.id === id ? { ...c, ...d } : c)) })
-  const newChoice = (more: Choice[]): Choice => ({
-    id: freeChoiceId(more),
-    button: '',
-    reply: '',
-    links: [],
-  })
-  const addChoice = () => change({ more: [...flow.more, newChoice(flow.more)] })
+  const add = (more: Choice[]) => {
+    const id = freeChoiceId(more, flow.last)
+    return { more: [...more, { id, button: '', reply: '', links: [] }], last: Math.max(flow.last, id) }
+  }
+  const addChoice = () => change(add(flow.more))
   // Turning choices on offers a second button right away; off keeps them for later.
   const toggleMulti = () =>
-    change(
-      flow.multi
-        ? { multi: false }
-        : { multi: true, more: flow.more.length ? flow.more : [newChoice([])] },
-    )
+    change(flow.multi ? { multi: false } : { multi: true, ...(flow.more.length ? {} : add([])) })
   return (
     <>
       {reconnect && (
@@ -513,7 +523,11 @@ export function StepsEditor({
                             type="button"
                             className="del"
                             aria-label={'Remove button “' + (c.button.trim() || i + 2) + '”'}
-                            onClick={() => change({ more: flow.more.filter((x) => x.id !== c.id) })}
+                            onClick={() => {
+                              change({ more: flow.more.filter((x) => x.id !== c.id) })
+                              // The row and its button are gone: keep keyboard focus nearby.
+                              requestAnimationFrame(() => document.getElementById('add-choice')?.focus())
+                            }}
                           >
                             <Trash2 size={17} aria-hidden="true" />
                           </button>
@@ -521,7 +535,7 @@ export function StepsEditor({
                       ))}
                     {multi &&
                       (flow.more.length < 2 ? (
-                        <button type="button" className="addRow" onClick={addChoice}>
+                        <button type="button" id="add-choice" className="addRow" onClick={addChoice}>
                           + Add button
                         </button>
                       ) : (

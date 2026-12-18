@@ -706,12 +706,14 @@ test('Private workspace in Chromium', async (t) => {
         more: [
           { id: 2, button: 'איפה חונים', reply: 'חונים בחניון הכחול', links: [] },
           {
-            id: 1,
+            id: 3,
             button: 'רשימת ציוד',
             reply: 'זה מה שכדאי לקחת 🎒',
             links: [{ label: 'לרשימה', url: 'https://example.com/gear' }],
           },
         ],
+        // Ids are never reused: the gear list removed as 1 came back as 3.
+        last: 3,
       })
       // Live: the opening carries three buttons; the gear button gets the gear list.
       await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
@@ -741,7 +743,7 @@ test('Private workspace in Chromium', async (t) => {
         [
           ['מפת המסלול', 'mc:open:' + rule.id],
           ['איפה חונים', 'mc:open:' + rule.id + ':2'],
-          ['רשימת ציוד', 'mc:open:' + rule.id + ':1'],
+          ['רשימת ציוד', 'mc:open:' + rule.id + ':3'],
         ],
       )
       await event('instagram', {
@@ -754,7 +756,7 @@ test('Private workspace in Chromium', async (t) => {
                 sender: { id: '78' },
                 recipient: { id: '11' },
                 timestamp: Date.now(),
-                postback: { mid: 'pb-gear', title: 'רשימת ציוד', payload: 'mc:open:' + rule.id + ':1' },
+                postback: { mid: 'pb-gear', title: 'רשימת ציוד', payload: 'mc:open:' + rule.id + ':3' },
               },
             ],
           },

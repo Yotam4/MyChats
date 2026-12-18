@@ -41,6 +41,8 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
   const OPEN = (n) => 'mc:open:' + rule.id + (n ? ':' + n : '')
   const FOLLOWED = 'mc:followed:' + rule.id
 
+  // Runs while a follow check is out with Instagram.
+  let checkHook = async () => {}
   const followers = new Set()
   const byComment = new Map()
   const sent = new Map() // person -> messages
@@ -59,8 +61,10 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
         .push({ text: p?.text ?? body.message.text, buttons: (p?.buttons ?? []).map((b) => b.title) })
       return Response.json({ message_id: 'm' + Math.random() })
     }
-    if (url.searchParams.get('fields') === 'is_user_follow_business')
+    if (url.searchParams.get('fields') === 'is_user_follow_business') {
+      await checkHook(path)
       return Response.json({ is_user_follow_business: followers.has(path) })
+    }
     throw Error('Network access blocked for fixture: ' + url)
   })
   let n = 0
@@ -77,8 +81,8 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
     time: Date.now(),
     ...extra,
   })
-  const comment = (p) => {
-    const e = ev(p, 'comment', 'מסלול בבקשה', { media: '90' })
+  const comment = (p, media = '90') => {
+    const e = ev(p, 'comment', 'מסלול בבקשה', { media })
     byComment.set(e.external, p)
     return e
   }
@@ -173,6 +177,40 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
   // A button sent before choices existed (no :n) is still the map.
   await step(tap('400', 0))
   assert.equal(texts('400').at(-1), 'הנה המפה של המסלול 👇')
+
+  // A tap on another choice while the follow check is out with Instagram: the check sends
+  // the first choice, then the newer one goes out too, once.
+  await sql`update mychats.rules set steps=${sql.json(steps)} where id=${rule.id}`
+  await step(comment('500'))
+  checkHook = async (person) => {
+    if (person !== '500') return
+    checkHook = async () => {}
+    followers.add('500')
+    await ingest([tap('500', 2)])
+  }
+  await step(tap('500', 1))
+  await run()
+  assert.deepEqual(texts('500').slice(1), ['זה מה שכדאי לקחת 🎒', 'חונים בחניון הכחול ליד הכניסה'])
+  const [during] = await sql`select reason from mychats.events e join mychats.threads t on t.id=e.thread
+    where t.person='500' and e.kind='tap' and e.status='skipped'`
+  assert.equal(during.reason, 'Already checking')
+
+  // After the steps, typing a reply they already got is a DM like any other: it goes to the
+  // DM automation for that word, not swallowed as a repeat tap.
+  await sql`insert into mychats.rules(channel,account,name,trigger,keywords,exclusions,mode,reply,priority,enabled,updated)
+    values('instagram','11','Parking DM','dm','{חונים}','{}','phrase','החניה פתוחה מ-6 בבוקר',50,true,now()-interval '1 minute')`
+  await step(ev('500', 'dm', 'איפה חונים'))
+  assert.equal(texts('500').at(-1), 'החניה פתוחה מ-6 בבוקר')
+
+  // A new comment (on another Reel) starts over: the choice from before no longer waits.
+  const choiceOf = async (p) =>
+    (
+      await sql`select f.choice from mychats.flows f join mychats.threads t on t.id=f.thread
+      where t.person=${p}`
+    )[0].choice
+  assert.notEqual(await choiceOf('500'), 0)
+  await ingest([comment('500', '91')])
+  assert.equal(await choiceOf('500'), 0)
 
   console.table(
     [...sent].map(([person, msgs]) => ({

@@ -800,6 +800,6 @@ test('Choices: each opening button has its own reply and links; old payloads sti
   assert.equal(nudgeOf(r, 2), null)
   assert.deepEqual(parseTap('mc:open:' + U + ':2'), { step: 'open', rule: U, choice: 2 })
   assert.deepEqual(parseTap('mc:open:' + U), { step: 'open', rule: U, choice: 0 })
-  for (const bad of [':3', ':0', ':x', ':1:1']) assert.equal(parseTap('mc:open:' + U + bad), null)
+  for (const bad of [':10', ':0', ':x', ':1:1']) assert.equal(parseTap('mc:open:' + U + bad), null)
   assert.equal(parseTap('mc:followed:' + U + ':1'), null)
 })

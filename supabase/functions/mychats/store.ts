@@ -161,7 +161,7 @@ export async function startFlow(db: DB, thread: string, rule: string) {
   // The real time, not the transaction's start: a tap's link queued while this waited on
   // the lock must count as older than these steps.
   await db`insert into mychats.flows(thread,rule_id,stage,started) values(${thread},${rule},'opened',clock_timestamp())
-    on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
+    on conflict(thread,rule_id) do update set stage='opened',taps=0,choice=0,started=clock_timestamp(),updated=now()`
   // A follow check still waiting from before belongs to the old steps: it would only hold
   // up the first tap on the new opening.
   await db`update mychats.events set status='skipped',reason='Steps started over',outcome='resolved',
@@ -282,7 +282,7 @@ async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
 // With choices, any opening button can still be typed once the link went out.
 async function typedTap(db: DB, ev: Inbound, thread: string) {
   const waiting =
-    await db`select r.*, f.stage as flow_stage from mychats.flows f join mychats.rules r on r.id=f.rule_id
+    await db`select r.*, f.stage as flow_stage, f.started as flow_started from mychats.flows f join mychats.rules r on r.id=f.rule_id
     where f.thread=${thread} and r.enabled and r.steps is not null
       and (f.stage in ('opened','gating')
         or f.stage='done' and jsonb_array_length(coalesce(r.steps->'open'->'more','[]'::jsonb)) > 0)
@@ -290,12 +290,22 @@ async function typedTap(db: DB, ev: Inbound, thread: string) {
       and exists(select 1 from mychats.events o where o.thread=f.thread and o.rule_id=f.rule_id
         and o.step='open' and o.status='accepted' and o.claimed>=f.started)
     order by f.updated desc limit 5`
-  for (const row of waiting as unknown as (Rule & { flow_stage: string })[]) {
-    const buttons = choicesOf(row).map((c) => ({ step: 'open', title: c.button, choice: c.id }))
+  for (const row of waiting as unknown as (Rule & { flow_stage: string; flow_started: Date })[]) {
+    // The buttons they can still be typing: the opening's before their first tap, then
+    // "I followed". With choices, the opening's other buttons too.
+    const multi = !!row.steps?.open?.more?.length
+    const opening = choicesOf(row).map((c) => ({ step: 'open', title: c.button, choice: c.id }))
+    const buttons = row.flow_stage === 'opened' || multi ? opening : []
     if (row.flow_stage === 'gating' && row.steps?.gate)
       buttons.unshift({ step: 'followed', title: row.steps.gate.button, choice: 0 })
     const hit = buttons.find((b) => b.title && sameWords(ev.body, b.title))
     if (!hit) continue
+    // After the steps, a reply they already got leaves the DM to the other automations.
+    if (
+      row.flow_stage === 'done' &&
+      (await linkSent(db, thread, row.id!, row.flow_started, undefined, hit.choice))
+    )
+      continue
     await queueTap(db, thread, ev, 'dm', row, await answerTap(db, thread, hit.step, row, hit.choice))
     return true
   }
@@ -594,6 +604,26 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
     on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred,
       choice=excluded.choice where events.status='queued'`
 }
+// A tap on another choice while a follow check (or a reminder) was running was answered
+// "Already checking": that choice waits in the steps. The link that just went out shows they
+// follow, so the choice they asked for last goes out as well, once.
+async function sendWaiting(event: Record<string, any>, thread: string) {
+  await sql.begin(async (tx) => {
+    const [flow] = await tx`select choice,started from mychats.flows where thread=${thread}
+      and rule_id=${event.rule_id} and started<=${event.created} for update`
+    if (!flow || flow.choice === (event.choice ?? 0)) return
+    const [rule] = await tx`select * from mychats.rules where id=${event.rule_id} and enabled`
+    const r = rule as unknown as Rule | undefined
+    if (!r || !hasChoice(r, flow.choice)) return
+    if (await linkSent(tx, thread, r.id!, flow.started, undefined, flow.choice)) return
+    const message = finalOf(r, flow.choice)
+    const title = choicesOf(r).find((c) => c.id === flow.choice)?.button ?? ''
+    await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,choice)
+      values(${thread},${'waiting:' + event.id},'tap','',${title},now(),${r.id!},${r.revision ?? null},${message.text},'final',
+        ${message.buttons ? tx.json(message) : null},'queued',${flow.choice})
+      on conflict do nothing`
+  })
+}
 async function send20() {
   const lateAfter = await replyWindow(sql)
   for (let i = 0; i < 20; i++) {
@@ -717,6 +747,11 @@ async function send20() {
         // A link from before a new comment does not end the steps that comment started.
         await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
           and started<=${event.created}`
+      // Another choice tapped while the follow was being checked goes out now too.
+      if (step === 'final' && (gated || due))
+        await sendWaiting(event, thread.id).catch((e) =>
+          console.error('Waiting choice not queued', e instanceof Error ? e.name : 'Unknown'),
+        )
       // The message went out: a follow-up that cannot be queued must not put it in review.
       await queueFollowUp(event, step).catch((e) =>
         console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
