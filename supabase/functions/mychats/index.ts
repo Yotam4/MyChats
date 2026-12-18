@@ -2,6 +2,8 @@ import { z } from 'zod'
 import {
   channels,
   normalize,
+  buttonWords,
+  choicesOf,
   verify,
   parseJson,
   parseEvents,
@@ -123,24 +125,36 @@ const followUp = z
       .refine((v) => (FOLLOW_UP_DELAYS as readonly number[]).includes(v), 'Pick a delay from the list'),
   })
   .nullish()
+const links = z
+  .array(
+    z.object({
+      label: title,
+      url: z
+        .string()
+        .trim()
+        .max(2000)
+        .regex(/^https:\/\/[^\s]+$/, 'Use a full https:// link'),
+    }),
+  )
+  .max(3)
+// Another opening button, with its own reply and links. Instagram shows 3 buttons at most.
+const choice = z.object({
+  id: z.number().int().min(1).max(9),
+  button: title,
+  reply: message,
+  links,
+})
 const steps = z.object({
-  open: z.object({ text: message, button: title }).nullable(),
+  open: z
+    .object({
+      text: message,
+      button: title,
+      more: z.array(choice).max(2).optional(),
+      last: z.number().int().min(0).max(9).optional(),
+    })
+    .nullable(),
   gate: z.object({ text: message, button: title, again: message, remind: followUp }).nullable(),
-  final: z.object({
-    links: z
-      .array(
-        z.object({
-          label: title,
-          url: z
-            .string()
-            .trim()
-            .max(2000)
-            .regex(/^https:\/\/[^\s]+$/, 'Use a full https:// link'),
-        }),
-      )
-      .max(3),
-    nudge: followUp,
-  }),
+  final: z.object({ links, nudge: followUp }),
 })
 const ruleSchema = z
   .object({
@@ -194,12 +208,26 @@ function parseRule(value: unknown) {
       throw new Problem('Only Instagram can check who follows you.')
     if (r.channel === 'tiktok' && s.open) throw new Problem('TikTok has no buttons. Send one message.')
     if ([...r.reply].length > 640) throw new Problem('Keep the link message to 640 characters.')
-    if (s.final.nudge && (!s.open || !s.final.links.length))
+    if (s.final.nudge && (!s.open || ![s.final, ...(s.open.more ?? [])].some((c) => c.links.length)))
       throw new Problem('A nudge needs the opening message and a link button.')
+    // A typed reply names one button: the choices need different words (emoji don't count,
+    // as for a typed reply; a title of emoji alone can only be tapped).
+    // With choices, "I followed" too: while they're asked to follow, any of these may be typed.
+    const typed = s.open
+      ? [
+          ...choicesOf({ ...r, steps: s } as Rule).map((c) => c.button),
+          ...(s.open.more?.length && s.gate ? [s.gate.button] : []),
+        ]
+      : []
+    const titles = typed.map(buttonWords).filter(Boolean)
+    if (new Set(titles).size < titles.length) throw new Problem('Give each button different words.')
+    const ids = (s.open?.more ?? []).map((c) => c.id)
+    if (new Set(ids).size < ids.length) throw new Problem('Invalid choices.')
     // Without buttons (TikTok, or Instagram refusing them) the links go into the text.
     const rule = { ...r, id: '00000000-0000-4000-8000-000000000000', steps: s } as Rule
     const open = openingOf(rule)
-    for (const m of [finalOf(rule), open, remindOf(rule), nudgeOf(rule)].filter((m) => !!m))
+    const each = choicesOf(rule).flatMap((c) => [finalOf(rule, c.id), nudgeOf(rule, c.id)])
+    for (const m of [...each, open, remindOf(rule)].filter((m) => !!m))
       if (new TextEncoder().encode(plainText(m)).length > 1000)
         throw new Problem(
           'Shorten the message or its links: with the links in the text it passes 1,000 bytes.',
@@ -212,7 +240,13 @@ function fieldsOf(r: RuleInput) {
   const { name, trigger, channel, keywords, exclusions, media, mode, endings, priority, reply } = r
   // Plain steps (no buttons, no links) are the one-message automation: store null.
   const s = r.steps
-  const steps = s && (s.open || s.gate || s.final.links.length) ? s : null
+  // No empty list of more choices: an automation with one button stores as it always did.
+  const open =
+    s?.open &&
+    (s.open.more?.length
+      ? s.open
+      : { text: s.open.text, button: s.open.button, ...(s.open.last ? { last: s.open.last } : {}) })
+  const steps = s && (s.open || s.gate || s.final.links.length) ? { ...s, open: open || null } : null
   // Only a comment has something to reply under.
   const public_replies = r.trigger === 'comment' ? r.public_replies : []
   return {

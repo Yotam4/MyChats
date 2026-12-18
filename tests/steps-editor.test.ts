@@ -20,6 +20,9 @@ const flow: Flow = {
   followButton: 'I followed',
   again: 'Not yet',
   links: [{ label: 'Guide', url: 'https://example.com' }],
+  multi: false,
+  more: [],
+  last: 0,
   remind: { on: false, after: 60, text: REMIND_TEXT },
   nudge: { on: false, after: 60, text: NUDGE_TEXT },
 }
@@ -165,4 +168,96 @@ test('preview: each follow-up path, as the server would send it', () => {
   const stopped = say(on, [tap(false), ...Array(6).fill(tap(false))])
   assert.equal(stopped.pending, null)
   assert.match(stopped.lines.at(-1)!, /stopped after 5 taps/)
+})
+
+test('editor choices: saved with ids, refused when unclear, replayed like the server', () => {
+  const f: Flow = {
+    ...flow,
+    openButton: 'Trail map',
+    multi: true,
+    more: [
+      {
+        id: 2,
+        button: ' Gear list ',
+        reply: 'What to bring',
+        links: [{ label: 'List', url: 'https://e.co/g' }],
+      },
+      { id: 1, button: 'Parking', reply: 'Park here', links: [] },
+    ],
+    nudge: { on: true, after: 60, text: 'Still there' },
+  }
+  const steps = stepsOf(f, 'instagram')!
+  assert.deepEqual(
+    steps.open!.more!.map((c) => [c.id, c.button]),
+    [
+      [2, 'Gear list'],
+      [1, 'Parking'],
+    ],
+  )
+  assert.deepEqual(stepsOf(flowOf(steps), 'instagram'), steps)
+  // Switched off: one button, as before, but the choices wait in the editor.
+  const off = stepsOf({ ...f, multi: false }, 'instagram')!
+  assert.equal(off.open!.more, undefined)
+  assert.equal(problem(steps, 'Here is the map'), '')
+  // Two buttons with the same words: a typed reply couldn't tell them apart.
+  const same = stepsOf({ ...f, more: [{ ...f.more[0], button: 'trail MAP!' }] }, 'instagram')
+  assert.equal(problem(same, 'Here'), 'Give each button different words.')
+  // Emoji don't count, the way a typed reply is read: "Yes 👍" and "Yes 👎" are the same words.
+  const thumbs = (a: string, b: string) =>
+    stepsOf({ ...f, openButton: a, more: [{ ...f.more[0], button: b }] }, 'instagram')
+  assert.equal(problem(thumbs('Yes 👍', 'Yes 👎'), 'Here'), 'Give each button different words.')
+  // With choices, the follow button can be typed too: it must not share a choice's words.
+  assert.equal(
+    problem(stepsOf({ ...f, followButton: 'parking' }, 'instagram'), 'Here'),
+    'Give each button different words.',
+  )
+  // Titles of emoji alone can only be tapped, so they never clash.
+  assert.equal(problem(thumbs('👍', '👎'), 'Here'), '')
+  assert.ok(problem(stepsOf({ ...f, more: [{ ...f.more[0], reply: ' ' }] }, 'instagram'), 'Here'))
+  assert.ok(
+    problem(
+      stepsOf({ ...f, more: [{ ...f.more[0], links: [{ label: 'x', url: 'http://a' }] }] }, 'instagram'),
+      'Here',
+    ),
+  )
+
+  // Gear first (not following): asked to follow; parking meanwhile counts as "I followed" and
+  // now waits; they follow and tap: parking. Then the map at once; parking again: nothing.
+  const played = replay(f, 'instagram', 'Here is the map', [
+    { t: 'tap', follows: false, choice: 2 },
+    { t: 'tap', follows: false, choice: 1 },
+    { t: 'tap', follows: true },
+    { t: 'tap', follows: false, choice: 0 },
+    { t: 'tap', follows: false, choice: 1 },
+  ])
+  const said = played.lines.map((l) => ('text' in l ? l.text : ''))
+  assert.deepEqual(said, [
+    'Tap below',
+    'Gear list',
+    'Follow us',
+    'Parking',
+    'Not yet',
+    'I followed',
+    'Park here',
+    'Trail map',
+    'Here is the map',
+    'Parking',
+    'No reply: they already got this one.',
+  ])
+  // The nudge waits with the links of the last reply that had links: the map's.
+  assert.equal(played.pending, 'nudge')
+  const nudged = replay(f, 'instagram', 'Here is the map', [
+    { t: 'tap', follows: true, choice: 2 },
+    { t: 'tap', follows: true, choice: 1 },
+    { t: 'skip', follows: true },
+  ])
+  const last = nudged.lines.at(-1)!
+  assert.ok(last.kind === 'card' && last.links?.[0].label === 'List')
+  // Only buttons not yet answered stay live on the opening card.
+  const card = nudged.lines[0]
+  assert.ok(card.kind === 'card' && card.choices)
+  assert.deepEqual(
+    card.choices!.map((c) => c.live),
+    [true, false, false],
+  )
 })

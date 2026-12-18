@@ -623,6 +623,153 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(seen.publicReplies.length, 2)
     assert.ok(rule.public_replies.includes(seen.publicReplies.at(-1)))
   })
+  await t.test(
+    'Choices: three buttons, each with its own reply, built, saved and tapped live',
+    async () => {
+      await click('Automations')
+      await click('New automation')
+      await field('Automation name').fill('Trail kit')
+      await page.getByLabel(/^Channel/).selectOption('instagram')
+      await click('Choose Hidden spring')
+      await field('Keywords').fill('מסלול')
+      await page.getByRole('switch', { name: 'Opening message' }).click()
+      await field('Opening message text').fill('היי! מה לשלוח לך? 👇')
+      await field('Opening button').fill('מפת המסלול')
+      await page.getByLabel(/^Private reply/).fill('הנה המפה של המסלול 👇')
+      await click('+ Add a link button')
+      await field('Button 1 label').fill('למפה')
+      await field('Button 1 link').fill('https://example.com/map')
+      // Choices: on, a second button appears; up to three.
+      const choice = page.getByRole('switch', { name: 'Give them a choice' })
+      await choice.click()
+      await field('Button 2 on the opening message').fill('רשימת ציוד')
+      await field('Reply to button 2').fill('זה מה שכדאי לקחת 🎒')
+      await page
+        .locator('.choice', { hasText: 'רשימת ציוד' })
+        .getByRole('button', { name: '+ Add a link button' })
+        .click()
+      await field('Reply 2 button 1 label').fill('לרשימה')
+      await field('Reply 2 button 1 link').fill('https://example.com/gear')
+      await click('+ Add button')
+      await visible('Instagram allows 3 buttons on a message.')
+      // The same words twice: a typed reply couldn't tell them apart.
+      await field('Button 3 on the opening message').fill('מפת המסלול!')
+      await field('Reply to button 3').fill('חונים בחניון הכחול')
+      await visible('Give each button different words.')
+      assert.ok(await btn('Save rule').isDisabled())
+      await field('Button 3 on the opening message').fill('איפה חונים')
+      // Remove the middle one, then add it back: it takes the free id.
+      await page.getByRole('button', { name: 'Remove button “רשימת ציוד”' }).click()
+      assert.equal(await page.locator('.choice').count(), 2)
+      await click('+ Add button')
+      await field('Button 3 on the opening message').fill('רשימת ציוד')
+      await field('Reply to button 3').fill('זה מה שכדאי לקחת 🎒')
+      await page
+        .locator('.choice', { hasText: 'רשימת ציוד' })
+        .getByRole('button', { name: '+ Add a link button' })
+        .click()
+      await field('Reply 3 button 1 label').fill('לרשימה')
+      await field('Reply 3 button 1 link').fill('https://example.com/gear')
+      // The preview: each button its own reply, once.
+      await field('Test input').fill('מסלול?')
+      const card = (name) => page.locator('.msgCard button:enabled', { hasText: name })
+      await card('רשימת ציוד').click()
+      await page.locator('.msgCard', { hasText: 'זה מה שכדאי לקחת' }).waitFor()
+      await card('איפה חונים').click()
+      await page.locator('.msgCard', { hasText: 'חונים בחניון הכחול' }).waitFor()
+      assert.equal(await card('רשימת ציוד').count(), 0, 'an answered button is done')
+      // Switching choices off keeps them: on again, they are back.
+      await choice.click()
+      assert.equal(await page.locator('.choice').count(), 0)
+      await choice.click()
+      assert.equal(await field('Button 2 on the opening message').inputValue(), 'איפה חונים')
+      if (process.env.SCREENSHOTS) {
+        await page.waitForTimeout(300)
+        for (const width of [390, 1280]) {
+          await page.setViewportSize({ width, height: 900 })
+          await page.screenshot({
+            path: process.env.SCREENSHOTS + '/choices-' + width + '.png',
+            fullPage: true,
+          })
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+      }
+      await click('Save rule')
+      await settle()
+      const toggle = page.getByRole('switch', { name: 'Enable Trail kit' })
+      await toggle.click()
+      await settle()
+      const rule = (await (await request('workspace')).json()).rules.find((r) => r.name === 'Trail kit')
+      assert.deepEqual(rule.steps.open, {
+        text: 'היי! מה לשלוח לך? 👇',
+        button: 'מפת המסלול',
+        more: [
+          { id: 2, button: 'איפה חונים', reply: 'חונים בחניון הכחול', links: [] },
+          {
+            id: 3,
+            button: 'רשימת ציוד',
+            reply: 'זה מה שכדאי לקחת 🎒',
+            links: [{ label: 'לרשימה', url: 'https://example.com/gear' }],
+          },
+        ],
+        // Ids are never reused: the gear list removed as 1 came back as 3.
+        last: 3,
+      })
+      // Live: the opening carries three buttons; the gear button gets the gear list.
+      await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
+      await event('instagram', {
+        object: 'instagram',
+        entry: [
+          {
+            id: '11',
+            time: Date.now(),
+            changes: [
+              {
+                field: 'comments',
+                value: {
+                  id: 'c-trail',
+                  from: { id: '78', username: 'dana.walks' },
+                  media: { id: '25' },
+                  text: 'מסלול',
+                },
+              },
+            ],
+          },
+        ],
+      })
+      const opening = seen.sends.at(-1).message.attachment.payload
+      assert.deepEqual(
+        opening.buttons.map((b) => [b.title, b.payload]),
+        [
+          ['מפת המסלול', 'mc:open:' + rule.id],
+          ['איפה חונים', 'mc:open:' + rule.id + ':2'],
+          ['רשימת ציוד', 'mc:open:' + rule.id + ':3'],
+        ],
+      )
+      await event('instagram', {
+        object: 'instagram',
+        entry: [
+          {
+            id: '11',
+            messaging: [
+              {
+                sender: { id: '78' },
+                recipient: { id: '11' },
+                timestamp: Date.now(),
+                postback: { mid: 'pb-gear', title: 'רשימת ציוד', payload: 'mc:open:' + rule.id + ':3' },
+              },
+            ],
+          },
+        ],
+      })
+      const gear = seen.sends.at(-1).message.attachment.payload
+      assert.equal(gear.text, 'זה מה שכדאי לקחת 🎒')
+      assert.deepEqual(
+        gear.buttons.map((b) => b.title),
+        ['לרשימה'],
+      )
+    },
+  )
   await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
     assert.match((await stored()).refresh, /^browser-refresh-/)

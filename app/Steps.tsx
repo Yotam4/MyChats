@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { TriangleAlert, X, ExternalLink, Timer } from 'lucide-react'
+import { TriangleAlert, X, ExternalLink, Timer, Trash2 } from 'lucide-react'
 import {
+  buttonWords,
   plainText,
   FOLLOW_UP_DELAYS,
+  type Choice,
   type Channel,
   type Steps,
   type FollowUp,
@@ -20,6 +22,12 @@ export type Flow = {
   followButton: string
   again: string
   links: { label: string; url: string }[]
+  // "Give them a choice": more buttons on the opening message, each with its own reply.
+  // Kept while switched off, like every other step.
+  multi: boolean
+  more: Choice[]
+  // The highest choice id used so far: a new choice takes the next one.
+  last: number
   // The two follow-ups: kept while switched off, so turning one back on brings its text back.
   remind: Later
   nudge: Later
@@ -46,6 +54,9 @@ export function flowOf(steps: Steps | null | undefined): Flow {
     followButton: steps?.gate?.button ?? '',
     again: steps?.gate?.again ?? '',
     links: steps?.final.links.map((l) => ({ ...l })) ?? [],
+    multi: !!steps?.open?.more?.length,
+    more: steps?.open?.more?.map((c) => ({ ...c, links: c.links.map((l) => ({ ...l })) })) ?? [],
+    last: Math.max(steps?.open?.last ?? 0, ...(steps?.open?.more ?? []).map((c) => c.id)),
     remind: laterOf(steps?.gate?.remind, REMIND_TEXT),
     nudge: laterOf(steps?.final.nudge, NUDGE_TEXT),
   }
@@ -54,23 +65,50 @@ export function flowOf(steps: Steps | null | undefined): Flow {
 // follows you. The editor keeps the rest, so switching back brings them back.
 export function stepsFor(f: Flow, channel: Channel) {
   const gate = channel === 'instagram' && f.gate
-  return { gate, open: channel !== 'tiktok' && (f.open || gate) }
+  const open = channel !== 'tiktok' && (f.open || gate)
+  return { gate, open, multi: open && f.multi }
+}
+const trim = (links: Flow['links']) => links.map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
+// What each opening button sends, as saved: the first button, then the more choices.
+export function choicesFor(f: Flow, channel: Channel, reply: string): Choice[] {
+  const first = { id: 0, button: f.openButton.trim(), reply, links: trim(f.links) }
+  if (!stepsFor(f, channel).multi) return [first]
+  return [first, ...f.more.map((c) => ({ ...c, button: c.button.trim(), links: trim(c.links) }))]
+}
+// A new choice takes an id never used in this automation, so an old button in someone's inbox
+// never gets the reply of a choice added later. Only after id 9 is a free one reused.
+export function freeChoiceId(more: Choice[], last: number) {
+  const top = Math.max(last, ...more.map((c) => c.id))
+  if (top < 9) return top + 1
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].find((id) => !more.some((c) => c.id === id))!
 }
 // Which follow-ups can go out: a reminder needs the follow check, a nudge needs the opening
 // (their tap is what lets us message them again) and a link to nudge about.
 export function followUpsFor(f: Flow, channel: Channel) {
   const { gate, open } = stepsFor(f, channel)
-  return { remind: gate, nudge: open && f.links.length > 0 }
+  // A nudge carries the links of the reply they got: some reply needs links.
+  const links = choicesFor(f, channel, '').some((c) => c.links.length > 0)
+  return { remind: gate, nudge: open && links }
 }
 // TikTok has no buttons: only the links are kept, and they go into the text.
 export function stepsOf(f: Flow, channel: Channel): Steps | null {
-  const { gate, open } = stepsFor(f, channel)
+  const { gate, open, multi } = stepsFor(f, channel)
   const can = followUpsFor(f, channel)
-  const links = f.links.map((l) => ({ label: l.label.trim(), url: l.url.trim() }))
+  const links = trim(f.links)
   if (!open && !links.length) return null
   const later = (l: Later, ok: boolean) => (ok && l.on ? { text: l.text, after: l.after } : null)
+  const more = multi ? choicesFor(f, channel, '').slice(1) : []
+  // Saved even with choices off: ids stay unused by any later choice.
+  const last = Math.max(f.last, ...f.more.map((c) => c.id))
   return {
-    open: open ? { text: f.openText, button: f.openButton.trim() } : null,
+    open: open
+      ? {
+          text: f.openText,
+          button: f.openButton.trim(),
+          ...(more.length ? { more } : {}),
+          ...(last ? { last } : {}),
+        }
+      : null,
     gate: gate
       ? {
           text: f.followText,
@@ -88,24 +126,32 @@ export const BUTTON_MAX = 20
 export const MESSAGE_MAX = 640
 // The 1,000-byte limit, counted the way each message goes out without buttons.
 export function tooLong(steps: Steps | null, reply: string) {
-  const final = plainText({
-    text: reply,
-    buttons: steps?.final.links.map((l) => ({ title: l.label, url: l.url })),
-  })
-  const tap = (text: string, title: string) => plainText({ text, buttons: [{ title, payload: '' }] })
-  const open = steps?.open ? tap(steps.open.text, steps.open.button) : ''
-  const remind = steps?.gate?.remind ? tap(steps.gate.remind.text, steps.gate.button) : ''
+  const withLinks = (text: string, links: Flow['links']) =>
+    plainText({ text, buttons: links.map((l) => ({ title: l.label, url: l.url })) })
+  const final = withLinks(reply, steps?.final.links ?? [])
+  const tap = (text: string, titles: string[]) =>
+    plainText({ text, buttons: titles.map((title) => ({ title, payload: '' })) })
+  const more = steps?.open?.more ?? []
+  const open = steps?.open ? tap(steps.open.text, [steps.open.button, ...more.map((c) => c.button)]) : ''
+  const remind = steps?.gate?.remind ? tap(steps.gate.remind.text, [steps.gate.button]) : ''
   const nudge = steps?.final.nudge
     ? plainText({
         text: steps.final.nudge.text,
         buttons: steps.final.links.map((l) => ({ title: l.label, url: l.url })),
       })
     : ''
+  // Each more choice: its reply with its links, and the nudge that carries them.
+  const choices = more.map(
+    (c) =>
+      bytes(withLinks(c.reply, c.links)) > 1000 ||
+      (!!steps?.final.nudge && bytes(withLinks(steps.final.nudge.text, c.links)) > 1000),
+  )
   return {
     final: bytes(final) > 1000,
     open: bytes(open) > 1000,
     remind: bytes(remind) > 1000,
     nudge: bytes(nudge) > 1000,
+    choices,
   }
 }
 // The server's rule for a link button.
@@ -113,26 +159,33 @@ const HTTPS = /^https:\/\/[^\s]+$/
 // Why the server would refuse these steps, in words for the footer; '' when they're fine.
 export function problem(steps: Steps | null, reply: string) {
   if (!steps) return ''
+  const more = steps.open?.more ?? []
   const texts = [
     ...(steps.open ? [steps.open.text] : []),
     ...(steps.gate ? [steps.gate.text, steps.gate.again] : []),
     ...(steps.gate?.remind ? [steps.gate.remind.text] : []),
     ...(steps.final.nudge ? [steps.final.nudge.text] : []),
     reply,
+    ...more.map((c) => c.reply),
   ]
-  const titles = [
-    ...(steps.open ? [steps.open.button] : []),
-    ...(steps.gate ? [steps.gate.button] : []),
-    ...steps.final.links.map((l) => l.label),
-  ]
+  const links = [...steps.final.links, ...more.flatMap((c) => c.links)]
+  const opening = steps.open ? [steps.open.button, ...more.map((c) => c.button)] : []
+  const titles = [...opening, ...(steps.gate ? [steps.gate.button] : []), ...links.map((l) => l.label)]
   const long = tooLong(steps, reply)
   if (texts.some((t) => !t.trim())) return 'Write every message before saving.'
   if (titles.some((t) => !t.trim())) return 'Give every button a label.'
-  if (steps.final.links.some((l) => !HTTPS.test(l.url)))
-    return 'Each link button needs a full https:// link.'
+  if (links.some((l) => !HTTPS.test(l.url))) return 'Each link button needs a full https:// link.'
+  // Someone may type a button instead of tapping it: each must name one choice.
+  // With choices, "I followed" too: while they're asked to follow, any of these may be typed.
+  const typed = [...opening, ...(more.length && steps.gate ? [steps.gate.button] : [])]
+  const named = typed.map(buttonWords).filter(Boolean)
+  if (new Set(named).size < named.length) return 'Give each button different words.'
   if (titles.some((t) => length(t) > BUTTON_MAX))
     return 'Button labels: up to ' + BUTTON_MAX + ' characters.'
-  if (texts.some((t) => length(t) > MESSAGE_MAX || bytes(t) > 1000) || Object.values(long).some(Boolean))
+  if (
+    texts.some((t) => length(t) > MESSAGE_MAX || bytes(t) > 1000) ||
+    Object.values(long).some((v) => v === true || (Array.isArray(v) && v.some(Boolean)))
+  )
     return 'A message is too long to send. Shorten it.'
   return ''
 }
@@ -275,6 +328,69 @@ function FollowUpCard({
     </div>
   )
 }
+// A reply's link buttons: label and link, up to 3.
+function LinkList({
+  links,
+  set,
+  name,
+  long,
+}: {
+  links: Flow['links']
+  set: (links: Flow['links']) => void
+  // How each button is named for screen readers: "Button 1", "Reply 2 button 1".
+  name: (i: number) => string
+  long: boolean
+}) {
+  const edit = (i: number, d: Partial<Flow['links'][number]>) =>
+    set(links.map((l, j) => (j === i ? { ...l, ...d } : l)))
+  return (
+    <div className="links">
+      {links.map((l, i) => (
+        <div className="linkRow" key={i}>
+          <input
+            required
+            dir="auto"
+            aria-label={name(i) + ' label'}
+            placeholder="Button label"
+            value={l.label}
+            onChange={(e) => edit(i, { label: e.target.value })}
+          />
+          <input
+            required
+            type="url"
+            pattern="https://\S+"
+            title="A full https:// link"
+            aria-label={name(i) + ' link'}
+            placeholder="https://"
+            value={l.url}
+            onChange={(e) => edit(i, { url: e.target.value })}
+          />
+          <button
+            type="button"
+            className="icon"
+            aria-label={'Remove ' + name(i).toLowerCase()}
+            onClick={() => set(links.filter((_, j) => j !== i))}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      ))}
+      {links.some((l) => length(l.label) > BUTTON_MAX) && (
+        <small className="error">Button labels: up to {BUTTON_MAX} characters.</small>
+      )}
+      {links.length < 3 ? (
+        <button type="button" className="text" onClick={() => set([...links, { label: '', url: '' }])}>
+          + Add a link button
+        </button>
+      ) : (
+        <small>Up to 3 buttons.</small>
+      )}
+      {long && links.length > 0 && (
+        <small className="error">With the links in the text this passes 1,000 bytes. Shorten it.</small>
+      )}
+    </div>
+  )
+}
 const recently = (at: string | null | undefined) => !!at && Date.now() - Date.parse(at) < 7 * 86400000
 // "They will get" and "Then they get": the automation's messages.
 export function StepsEditor({
@@ -307,8 +423,17 @@ export function StepsEditor({
     !String(account.fields ?? '')
       .split(',')
       .includes('messaging_postbacks')
-  const link = (i: number, d: Partial<Flow['links'][number]>) =>
-    change({ links: flow.links.map((l, j) => (j === i ? { ...l, ...d } : l)) })
+  const { multi } = stepsFor(flow, channel)
+  const setChoice = (id: number, d: Partial<Choice>) =>
+    change({ more: flow.more.map((c) => (c.id === id ? { ...c, ...d } : c)) })
+  const add = (more: Choice[]) => {
+    const id = freeChoiceId(more, flow.last)
+    return { more: [...more, { id, button: '', reply: '', links: [] }], last: Math.max(flow.last, id) }
+  }
+  const addChoice = () => change(add(flow.more))
+  // Turning choices on offers a second button right away; off keeps them for later.
+  const toggleMulti = () =>
+    change(flow.multi ? { multi: false } : { multi: true, ...(flow.more.length ? {} : add([])) })
   return (
     <>
       {reconnect && (
@@ -351,8 +476,15 @@ export function StepsEditor({
               )}
               {open && (
                 <div className="inset">
-                  <label>
-                    Message
+                  <div className="partRow">
+                    <div>
+                      <strong>Give them a choice</strong>
+                      <small>Up to 3 buttons, each with its own reply.</small>
+                    </div>
+                    <Switch on={multi} label="Give them a choice" toggle={toggleMulti} />
+                  </div>
+                  {/* The message as one card: its text, then its buttons as rows (ManyChat's block). */}
+                  <div className="msgEdit">
                     <textarea
                       required
                       rows={3}
@@ -363,27 +495,62 @@ export function StepsEditor({
                       onChange={(e) => change({ openText: e.target.value })}
                       placeholder="Hi! Tap below and I’ll send you the link"
                     />
-                    <Count id="open-text-count" value={flow.openText} max={MESSAGE_MAX} />
-                    {long.open && (
-                      <small className="error">
-                        With “Reply … to get it” added for when buttons don’t show, this passes 1,000
-                        bytes. Shorten it.
-                      </small>
-                    )}
-                  </label>
-                  <label>
-                    Button
-                    <input
-                      required
-                      dir="auto"
-                      aria-label="Opening button"
-                      aria-describedby="open-button-count"
-                      value={flow.openButton}
-                      onChange={(e) => change({ openButton: e.target.value })}
-                      placeholder="Send me the link"
-                    />
-                    <Count id="open-button-count" value={flow.openButton} max={BUTTON_MAX} />
-                  </label>
+                    <div className="btnRow">
+                      <input
+                        required
+                        dir="auto"
+                        aria-label="Opening button"
+                        aria-describedby="open-button-count"
+                        value={flow.openButton}
+                        onChange={(e) => change({ openButton: e.target.value })}
+                        placeholder={multi ? 'Button title' : 'Send me the link'}
+                      />
+                      <Count id="open-button-count" value={flow.openButton} max={BUTTON_MAX} />
+                      <span />
+                    </div>
+                    {multi &&
+                      flow.more.map((c, i) => (
+                        <div className="btnRow" key={c.id}>
+                          <input
+                            required
+                            dir="auto"
+                            aria-label={'Button ' + (i + 2) + ' on the opening message'}
+                            aria-describedby={'choice-' + c.id + '-count'}
+                            value={c.button}
+                            onChange={(e) => setChoice(c.id, { button: e.target.value })}
+                            placeholder="Button title"
+                          />
+                          <Count id={'choice-' + c.id + '-count'} value={c.button} max={BUTTON_MAX} />
+                          <button
+                            type="button"
+                            className="del"
+                            aria-label={'Remove button “' + (c.button.trim() || i + 2) + '”'}
+                            onClick={() => {
+                              change({ more: flow.more.filter((x) => x.id !== c.id) })
+                              // The row and its button are gone: keep keyboard focus nearby.
+                              requestAnimationFrame(() => document.getElementById('add-choice')?.focus())
+                            }}
+                          >
+                            <Trash2 size={17} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    {multi &&
+                      (flow.more.length < 2 ? (
+                        <button type="button" id="add-choice" className="addRow" onClick={addChoice}>
+                          + Add button
+                        </button>
+                      ) : (
+                        <p className="limit">Instagram allows 3 buttons on a message.</p>
+                      ))}
+                  </div>
+                  <Count id="open-text-count" value={flow.openText} max={MESSAGE_MAX} />
+                  {long.open && (
+                    <small className="error">
+                      With “Reply … to get it” added for when buttons don’t show, this passes 1,000
+                      bytes. Shorten it.
+                    </small>
+                  )}
                 </div>
               )}
             </div>
@@ -474,80 +641,84 @@ export function StepsEditor({
         )}
       </section>
       <section className="step">
-        <h3>{open ? 'And then they get' : 'Then they get'}</h3>
-        <label>
-          {flow.links.length ? 'Message with the link' : 'Message'}
-          <textarea
-            aria-label="Private reply"
-            aria-describedby={buttons ? 'final-count' : undefined}
-            required
-            rows={4}
-            dir="auto"
-            placeholder="Write the message to send"
-            value={reply}
-            onChange={(e) => setReply(e.target.value)}
-          />
-          {buttons ? (
-            <Count id="final-count" value={reply} max={MESSAGE_MAX} />
-          ) : (
-            <small className={replyBytes > 1000 ? 'error' : ''}>
-              {replyBytes > 1000
-                ? 'Too long to send. Shorten the message.'
-                : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
-            </small>
+        <h3>
+          {multi ? 'Each button gets its own reply' : open ? 'And then they get' : 'Then they get'}
+        </h3>
+        <div className={multi ? 'choice' : 'part'}>
+          {multi && (
+            <h4>
+              When they tap{' '}
+              <span className="tag" dir="auto">
+                {flow.openButton.trim() || 'Button 1'}
+              </span>
+            </h4>
           )}
-        </label>
-        <div className="links">
-          {flow.links.map((l, i) => (
-            <div className="linkRow" key={i}>
-              <input
-                required
-                dir="auto"
-                aria-label={'Button ' + (i + 1) + ' label'}
-                placeholder="Button label"
-                value={l.label}
-                onChange={(e) => link(i, { label: e.target.value })}
+          <label>
+            {flow.links.length ? 'Message with the link' : 'Message'}
+            <textarea
+              aria-label="Private reply"
+              aria-describedby={buttons ? 'final-count' : undefined}
+              required
+              rows={4}
+              dir="auto"
+              placeholder="Write the message to send"
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+            />
+            {buttons ? (
+              <Count id="final-count" value={reply} max={MESSAGE_MAX} />
+            ) : (
+              <small className={replyBytes > 1000 ? 'error' : ''}>
+                {replyBytes > 1000
+                  ? 'Too long to send. Shorten the message.'
+                  : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
+              </small>
+            )}
+          </label>
+          <LinkList
+            links={flow.links}
+            set={(links) => change({ links })}
+            name={(i) => 'Button ' + (i + 1)}
+            long={long.final}
+          />
+        </div>
+        {multi &&
+          flow.more.map((c, i) => (
+            <div className="choice" key={c.id}>
+              <h4>
+                When they tap{' '}
+                <span className="tag" dir="auto">
+                  {c.button.trim() || 'Button ' + (i + 2)}
+                </span>
+              </h4>
+              <label>
+                {c.links.length ? 'Message with the link' : 'Message'}
+                <textarea
+                  required
+                  rows={3}
+                  dir="auto"
+                  aria-label={'Reply to button ' + (i + 2)}
+                  aria-describedby={'choice-' + c.id + '-reply-count'}
+                  placeholder="Write the message to send"
+                  value={c.reply}
+                  onChange={(e) => setChoice(c.id, { reply: e.target.value })}
+                />
+                <Count id={'choice-' + c.id + '-reply-count'} value={c.reply} max={MESSAGE_MAX} />
+              </label>
+              <LinkList
+                links={c.links}
+                set={(links) => setChoice(c.id, { links })}
+                name={(j) => 'Reply ' + (i + 2) + ' button ' + (j + 1)}
+                long={!!long.choices[i]}
               />
-              <input
-                required
-                type="url"
-                pattern="https://\S+"
-                title="A full https:// link"
-                aria-label={'Button ' + (i + 1) + ' link'}
-                placeholder="https://"
-                value={l.url}
-                onChange={(e) => link(i, { url: e.target.value })}
-              />
-              <button
-                type="button"
-                className="icon"
-                aria-label={'Remove button ' + (i + 1)}
-                onClick={() => change({ links: flow.links.filter((_, j) => j !== i) })}
-              >
-                <X size={16} />
-              </button>
             </div>
           ))}
-          {flow.links.some((l) => length(l.label) > BUTTON_MAX) && (
-            <small className="error">Button labels: up to {BUTTON_MAX} characters.</small>
-          )}
-          {flow.links.length < 3 ? (
-            <button
-              type="button"
-              className="text"
-              onClick={() => change({ links: [...flow.links, { label: '', url: '' }] })}
-            >
-              + Add a link button
-            </button>
-          ) : (
-            <small>Up to 3 buttons.</small>
-          )}
-          {long.final && flow.links.length > 0 && (
-            <small className="error">
-              With the links in the text this passes 1,000 bytes. Shorten it.
-            </small>
-          )}
-        </div>
+        {multi && (
+          <p className="note">
+            Each reply goes once per person. Tapping the same button again gets no reply; another button
+            gets its own.
+          </p>
+        )}
         <FollowUpCard
           id="nudge"
           title="Nudge them if they don’t open the link"
@@ -563,7 +734,11 @@ export function StepsEditor({
           allowed={can.nudge}
           value={flow.nudge}
           set={(v) => change({ nudge: { ...flow.nudge, ...v } })}
-          note="Sent with the same link buttons."
+          note={
+            multi
+              ? 'Sent with the link buttons of the last reply they got.'
+              : 'Sent with the same link buttons.'
+          }
           long={long.nudge}
         />
       </section>
@@ -576,12 +751,15 @@ type Line =
       kind: 'card'
       text: string
       tap?: { title: string; live: boolean }
+      // The opening message's buttons: one per choice.
+      choices?: { title: string; id: number; live: boolean }[]
       links?: Flow['links']
       note?: string
     }
 // What the person did in the preview, in order: a tap (and whether they followed at that
-// moment), a click on a link, or time passing until the waiting follow-up.
-export type Act = { t: 'tap' | 'skip'; follows: boolean } | { t: 'click' }
+// moment; `choice` for an opening button), a click on a link, or time passing until the
+// waiting follow-up.
+export type Act = { t: 'tap' | 'skip'; follows: boolean; choice?: number } | { t: 'click' }
 type Pending = 'remind' | 'nudge' | null
 // Replays the acts into the chat, the way the server would answer them.
 export function replay(
@@ -591,19 +769,22 @@ export function replay(
   acts: Act[],
 ): { lines: Line[]; pending: Pending; clicked: boolean } {
   const tiktok = channel === 'tiktok'
-  const { gate, open } = stepsFor(flow, channel)
+  const { gate, open, multi } = stepsFor(flow, channel)
   const can = followUpsFor(flow, channel)
   const remindOn = can.remind && flow.remind.on
   const nudgeOn = can.nudge && flow.nudge.on
-  const final: Line = tiktok
-    ? {
-        kind: 'bot',
-        text: plainText({
-          text: reply || 'Write your message',
-          buttons: flow.links.map((l) => ({ title: l.label, url: l.url })),
-        }),
-      }
-    : { kind: 'card', text: reply || 'Write your message', links: flow.links }
+  const choices = choicesFor(flow, channel, reply)
+  const title = (c: Choice, i: number) => c.button || 'Button' + (multi ? ' ' + (i + 1) : '')
+  const finalOf = (id: number): Line => {
+    const c = choices.find((x) => x.id === id) ?? choices[0]
+    const text = c.reply || 'Write your message'
+    return tiktok
+      ? {
+          kind: 'bot',
+          text: plainText({ text, buttons: c.links.map((l) => ({ title: l.label, url: l.url })) }),
+        }
+      : { kind: 'card', text, links: c.links }
+  }
   const button = flow.followButton || 'Button'
   const lines: Line[] = []
   // opening: waits for the opening tap; gating: waits for "I followed"; done: link sent.
@@ -611,50 +792,72 @@ export function replay(
   let taps = 0
   let pending = null as Pending
   let clicked = false
+  // Choices already sent, the one waiting on the follow, and the links the nudge carries.
+  const got = new Set<number>()
+  let waiting = 0
+  let nudgeLinks: Flow['links'] = []
   const used = { remind: false, nudge: false }
   // Each follow-up goes once per path; the newest message decides which one waits.
-  const sendFinal = () => {
-    lines.push(final)
+  const sendFinal = (id: number) => {
+    const line = finalOf(id)
+    lines.push(line)
+    got.add(id)
     stage = 'done'
-    pending = nudgeOn && !used.nudge ? 'nudge' : null
+    const links = (choices.find((x) => x.id === id) ?? choices[0]).links
+    if (links.length) nudgeLinks = links
+    pending = nudgeOn && !used.nudge && nudgeLinks.length ? 'nudge' : null
   }
   const ask = (text: string, note?: string) => {
     lines.push({ kind: 'card', text, tap: { title: button, live: false }, note })
     pending = remindOn && !used.remind ? 'remind' : null
   }
+  // "I followed", or another opening button while the follow check waits.
+  const followed = (a: { follows: boolean }) => {
+    taps++
+    if (taps > 5) {
+      lines.push({ kind: 'quiet', text: 'No reply: stopped after 5 taps. A new comment starts over.' })
+      stage = 'stopped'
+      pending = null
+    } else if (a.follows) sendFinal(waiting)
+    else
+      ask(
+        flow.again || 'Write what they get if they don’t follow yet',
+        taps === 5 ? '5th tap: the next tap gets no reply' : undefined,
+      )
+  }
   if (open)
     lines.push({
       kind: 'card',
       text: flow.openText || 'Write the opening message',
-      tap: { title: flow.openButton || 'Button', live: false },
+      choices: choices.map((c, i) => ({ title: title(c, i), id: c.id, live: false })),
     })
-  else sendFinal()
+  else sendFinal(0)
   for (const a of acts) {
     if (a.t === 'click') clicked = true
     else if (a.t === 'tap') {
-      if (stage === 'opening') {
-        lines.push({ kind: 'me', text: flow.openButton || 'Button' })
-        if (!gate || a.follows) sendFinal()
-        else {
-          stage = 'gating'
-          ask(flow.followText || 'Write the follow message')
+      const index = choices.findIndex((c) => c.id === a.choice)
+      // An opening button (a tap without a choice on the opening is its first button).
+      if (a.choice !== undefined || stage === 'opening') {
+        const id = index < 0 ? 0 : a.choice!
+        lines.push({ kind: 'me', text: title(choices[Math.max(index, 0)], Math.max(index, 0)) })
+        if (stage === 'stopped') lines.push({ kind: 'quiet', text: 'No reply: stopped after 5 taps.' })
+        else if (got.has(id)) lines.push({ kind: 'quiet', text: 'No reply: they already got this one.' })
+        else if (stage === 'done' || !gate) sendFinal(id)
+        else if (stage === 'opening') {
+          waiting = id
+          if (a.follows) sendFinal(id)
+          else {
+            stage = 'gating'
+            ask(flow.followText || 'Write the follow message')
+          }
+        } else {
+          // While the follow check waits, another button counts like "I followed", for it.
+          waiting = id
+          followed(a)
         }
       } else if (stage === 'gating') {
-        taps++
         lines.push({ kind: 'me', text: button })
-        if (taps > 5) {
-          lines.push({
-            kind: 'quiet',
-            text: 'No reply: stopped after 5 taps. A new comment starts over.',
-          })
-          stage = 'stopped'
-          pending = null
-        } else if (a.follows) sendFinal()
-        else
-          ask(
-            flow.again || 'Write what they get if they don’t follow yet',
-            taps === 5 ? '5th tap: the next tap gets no reply' : undefined,
-          )
+        followed(a)
       }
     } else if (pending) {
       const k = pending
@@ -668,14 +871,19 @@ export function replay(
             kind: 'quiet',
             text: 'They follow now, so the link goes instead of the reminder',
           })
-          sendFinal()
+          sendFinal(waiting)
         } else ask(flow.remind.text || 'Write the reminder')
       } else if (clicked) lines.push({ kind: 'quiet', text: 'Nudge skipped: they clicked the link' })
-      else lines.push({ kind: 'card', text: flow.nudge.text || 'Write the nudge', links: flow.links })
+      else lines.push({ kind: 'card', text: flow.nudge.text || 'Write the nudge', links: nudgeLinks })
     }
   }
-  // Only the newest tap button can still be tapped.
-  if (stage === 'opening' || stage === 'gating') {
+  // Only the newest tap button can still be tapped; with choices, the opening's other
+  // buttons stay live.
+  const opening = lines.find((l) => l.kind === 'card' && l.choices)
+  if (opening?.kind === 'card' && opening.choices && stage !== 'stopped')
+    for (const c of opening.choices)
+      c.live = stage === 'opening' || (multi && (stage === 'gating' || !got.has(c.id)))
+  if (stage === 'gating') {
     const last = lines.findLast((l) => l.kind === 'card' && l.tap)
     if (last?.kind === 'card' && last.tap) last.tap.live = true
   }
@@ -716,7 +924,10 @@ export function StepsPreview({
   }
   const remindOn = can.remind && flow.remind.on
   const nudgeOn = can.nudge && flow.nudge.on
-  useEffect(restart, [open, gate, sample, hit, remindOn, nudgeOn])
+  // A choice added or removed changes the buttons: start the chat over.
+  const { multi } = stepsFor(flow, channel)
+  const ids = multi ? flow.more.map((c) => c.id).join() : ''
+  useEffect(restart, [open, gate, sample, hit, remindOn, nudgeOn, ids])
   const played = replay(flow, channel, reply, acts)
   const lines: Line[] = [
     { kind: 'meta', text: comment ? 'Comment' : 'Incoming DM' },
@@ -726,7 +937,10 @@ export function StepsPreview({
     lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
   else {
     if (comment && publicReply)
-      lines.push({ kind: 'meta', text: 'Public reply under the comment' }, { kind: 'bot', text: publicReply })
+      lines.push(
+        { kind: 'meta', text: 'Public reply under the comment' },
+        { kind: 'bot', text: publicReply },
+      )
     if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
     lines.push(...played.lines)
   }
@@ -756,6 +970,20 @@ export function StepsPreview({
             <div key={i} className="cardWrap">
               <div className="msgCard">
                 <p dir="auto">{m.text}</p>
+                {m.choices?.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    dir="auto"
+                    disabled={!c.live}
+                    onClick={() => {
+                      act({ t: 'tap', follows, choice: c.id })
+                      say('Tap ' + (taps + 1) + ': “' + c.title + '”. The reply is below.')
+                    }}
+                  >
+                    {c.title}
+                  </button>
+                ))}
                 {m.tap && (
                   <button
                     type="button"
