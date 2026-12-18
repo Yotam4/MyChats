@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { TriangleAlert, X, ExternalLink, Timer, Trash2 } from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
+import { TriangleAlert, ExternalLink, Timer, Trash2, Link2 } from 'lucide-react'
 import {
   buttonWords,
   plainText,
@@ -328,67 +328,86 @@ function FollowUpCard({
     </div>
   )
 }
-// A reply's link buttons: label and link, up to 3.
+// A message as one card: its text (children), then its link buttons as rows, up to 3.
+// Each row reads like the button they will see, with its link on a slim line below.
 function LinkList({
   links,
   set,
   name,
   long,
+  children,
 }: {
   links: Flow['links']
   set: (links: Flow['links']) => void
   // How each button is named for screen readers: "Button 1", "Reply 2 button 1".
   name: (i: number) => string
   long: boolean
+  children: React.ReactNode
 }) {
   const edit = (i: number, d: Partial<Flow['links'][number]>) =>
     set(links.map((l, j) => (j === i ? { ...l, ...d } : l)))
+  const add = useId()
   return (
-    <div className="links">
-      {links.map((l, i) => (
-        <div className="linkRow" key={i}>
-          <input
-            required
-            dir="auto"
-            aria-label={name(i) + ' label'}
-            placeholder="Button label"
-            value={l.label}
-            onChange={(e) => edit(i, { label: e.target.value })}
-          />
-          <input
-            required
-            type="url"
-            pattern="https://\S+"
-            title="A full https:// link"
-            aria-label={name(i) + ' link'}
-            placeholder="https://"
-            value={l.url}
-            onChange={(e) => edit(i, { url: e.target.value })}
-          />
+    <>
+      <div className="msgEdit">
+        {children}
+        {links.map((l, i) => (
+          <div className="linkBtn" key={i}>
+            <input
+              required
+              dir="auto"
+              aria-label={name(i) + ' label'}
+              placeholder="Button title"
+              value={l.label}
+              onChange={(e) => edit(i, { label: e.target.value })}
+            />
+            <button
+              type="button"
+              className="del"
+              aria-label={'Remove ' + name(i).toLowerCase()}
+              onClick={() => {
+                set(links.filter((_, j) => j !== i))
+                // The row and its button are gone: keep keyboard focus nearby.
+                requestAnimationFrame(() => document.getElementById(add)?.focus())
+              }}
+            >
+              <Trash2 size={17} aria-hidden="true" />
+            </button>
+            <div className="linkUrl">
+              <Link2 size={14} aria-hidden="true" />
+              <input
+                required
+                type="url"
+                pattern="https://\S+"
+                title="A full https:// link"
+                aria-label={name(i) + ' link'}
+                placeholder="https://"
+                value={l.url}
+                onChange={(e) => edit(i, { url: e.target.value })}
+              />
+            </div>
+          </div>
+        ))}
+        {links.length < 3 ? (
           <button
             type="button"
-            className="icon"
-            aria-label={'Remove ' + name(i).toLowerCase()}
-            onClick={() => set(links.filter((_, j) => j !== i))}
+            id={add}
+            className="addRow"
+            onClick={() => set([...links, { label: '', url: '' }])}
           >
-            <X size={16} />
+            + Add a link button
           </button>
-        </div>
-      ))}
+        ) : (
+          <p className="limit">Instagram allows 3 buttons on a message.</p>
+        )}
+      </div>
       {links.some((l) => length(l.label) > BUTTON_MAX) && (
         <small className="error">Button labels: up to {BUTTON_MAX} characters.</small>
-      )}
-      {links.length < 3 ? (
-        <button type="button" className="text" onClick={() => set([...links, { label: '', url: '' }])}>
-          + Add a link button
-        </button>
-      ) : (
-        <small>Up to 3 buttons.</small>
       )}
       {long && links.length > 0 && (
         <small className="error">With the links in the text this passes 1,000 bytes. Shorten it.</small>
       )}
-    </div>
+    </>
   )
 }
 const recently = (at: string | null | undefined) => !!at && Date.now() - Date.parse(at) < 7 * 86400000
@@ -653,18 +672,26 @@ export function StepsEditor({
               </span>
             </h4>
           )}
-          <label>
-            {flow.links.length ? 'Message with the link' : 'Message'}
-            <textarea
-              aria-label="Private reply"
-              aria-describedby={buttons ? 'final-count' : undefined}
-              required
-              rows={4}
-              dir="auto"
-              placeholder="Write the message to send"
-              value={reply}
-              onChange={(e) => setReply(e.target.value)}
-            />
+          <div className="msgField">
+            <label htmlFor="final-text">{flow.links.length ? 'Message with the link' : 'Message'}</label>
+            <LinkList
+              links={flow.links}
+              set={(links) => change({ links })}
+              name={(i) => 'Button ' + (i + 1)}
+              long={long.final}
+            >
+              <textarea
+                id="final-text"
+                aria-label="Private reply"
+                aria-describedby={buttons ? 'final-count' : undefined}
+                required
+                rows={3}
+                dir="auto"
+                placeholder="Write the message to send"
+                value={reply}
+                onChange={(e) => setReply(e.target.value)}
+              />
+            </LinkList>
             {buttons ? (
               <Count id="final-count" value={reply} max={MESSAGE_MAX} />
             ) : (
@@ -674,13 +701,7 @@ export function StepsEditor({
                   : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
               </small>
             )}
-          </label>
-          <LinkList
-            links={flow.links}
-            set={(links) => change({ links })}
-            name={(i) => 'Button ' + (i + 1)}
-            long={long.final}
-          />
+          </div>
         </div>
         {multi &&
           flow.more.map((c, i) => (
@@ -691,26 +712,30 @@ export function StepsEditor({
                   {c.button.trim() || 'Button ' + (i + 2)}
                 </span>
               </h4>
-              <label>
-                {c.links.length ? 'Message with the link' : 'Message'}
-                <textarea
-                  required
-                  rows={3}
-                  dir="auto"
-                  aria-label={'Reply to button ' + (i + 2)}
-                  aria-describedby={'choice-' + c.id + '-reply-count'}
-                  placeholder="Write the message to send"
-                  value={c.reply}
-                  onChange={(e) => setChoice(c.id, { reply: e.target.value })}
-                />
+              <div className="msgField">
+                <label htmlFor={'choice-' + c.id + '-text'}>
+                  {c.links.length ? 'Message with the link' : 'Message'}
+                </label>
+                <LinkList
+                  links={c.links}
+                  set={(links) => setChoice(c.id, { links })}
+                  name={(j) => 'Reply ' + (i + 2) + ' button ' + (j + 1)}
+                  long={!!long.choices[i]}
+                >
+                  <textarea
+                    id={'choice-' + c.id + '-text'}
+                    required
+                    rows={3}
+                    dir="auto"
+                    aria-label={'Reply to button ' + (i + 2)}
+                    aria-describedby={'choice-' + c.id + '-reply-count'}
+                    placeholder="Write the message to send"
+                    value={c.reply}
+                    onChange={(e) => setChoice(c.id, { reply: e.target.value })}
+                  />
+                </LinkList>
                 <Count id={'choice-' + c.id + '-reply-count'} value={c.reply} max={MESSAGE_MAX} />
-              </label>
-              <LinkList
-                links={c.links}
-                set={(links) => setChoice(c.id, { links })}
-                name={(j) => 'Reply ' + (i + 2) + ' button ' + (j + 1)}
-                long={!!long.choices[i]}
-              />
+              </div>
             </div>
           ))}
         {multi && (
