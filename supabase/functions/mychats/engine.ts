@@ -23,8 +23,17 @@ export type Rule = {
 export type FollowUp = { text: string; after: number }
 // The delays the editor offers; all inside Meta's 24 hours after the person's last tap.
 export const FOLLOW_UP_DELAYS = [30, 60, 180, 720, 1380] as const
+// Another button on the opening message, with its own reply and links. Its id (1 or 2) is in
+// the button's payload, so removing one choice never sends another's reply to an old button.
+export type Choice = {
+  id: number
+  button: string
+  reply: string
+  links: { label: string; url: string }[]
+}
 export type Steps = {
-  open: { text: string; button: string } | null
+  // more: up to 2 more buttons. Choice 0 is `button`, `Rule.reply` and `final.links`.
+  open: { text: string; button: string; more?: Choice[] } | null
   // remind: to someone who got the follow message and has not followed.
   gate: { text: string; button: string; again: string; remind?: FollowUp | null } | null
   // nudge: to someone who got the link and has not clicked it.
@@ -34,24 +43,48 @@ export type Button = { title: string; payload: string } | { title: string; url: 
 export type Message = { text: string; buttons?: Button[] }
 export type TapStep = 'open' | 'followed'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-// A postback button says which automation and which button: mc:<step>:<rule id>.
-export const tapPayload = (step: TapStep, rule: string) => 'mc:' + step + ':' + rule
+// A postback button says which automation and which button: mc:<step>:<rule id>, and
+// :<n> for an opening button past the first (choice 0 keeps the payload it always had).
+export const tapPayload = (step: TapStep, rule: string, choice = 0) =>
+  'mc:' + step + ':' + rule + (choice ? ':' + choice : '')
 export function parseTap(value: string | undefined) {
-  const [tag, step, rule] = (value ?? '').split(':')
+  const parts = (value ?? '').split(':')
+  const [tag, step, rule, n] = parts
   if (tag !== 'mc' || (step !== 'open' && step !== 'followed') || !UUID.test(rule ?? '')) return null
-  return { step: step as TapStep, rule: rule.toLowerCase() }
+  if (parts.length > 4 || (n !== undefined && (step !== 'open' || !/^[12]$/.test(n)))) return null
+  return { step: step as TapStep, rule: rule.toLowerCase(), choice: n ? Number(n) : 0 }
 }
+// An automation's choices: what each opening button sends. One for an automation without more.
+export function choicesOf(rule: Rule): Choice[] {
+  const first = {
+    id: 0,
+    button: rule.steps?.open?.button ?? '',
+    reply: rule.reply,
+    links: rule.steps?.final.links ?? [],
+  }
+  return [first, ...(rule.steps?.open?.more ?? [])]
+}
+const choiceOf = (rule: Rule, id: number) => choicesOf(rule).find((c) => c.id === id)
 export function openingOf(rule: Rule): Message | null {
   const open = rule.steps?.open
   if (!open || !rule.id) return null
-  return { text: open.text, buttons: [{ title: open.button, payload: tapPayload('open', rule.id) }] }
+  return {
+    text: open.text,
+    buttons: choicesOf(rule).map((c) => ({
+      title: c.button,
+      payload: tapPayload('open', rule.id!, c.id),
+    })),
+  }
 }
-export function finalOf(rule: Rule): Message {
-  const links = rule.steps?.final.links ?? []
-  return links.length
-    ? { text: rule.reply, buttons: links.map((l) => ({ title: l.label, url: l.url })) }
-    : { text: rule.reply }
+const linkButtons = (links: { label: string; url: string }[]) =>
+  links.map((l) => ({ title: l.label, url: l.url }))
+// The reply one choice sends (choice 0 for a button no longer in the automation).
+export function finalOf(rule: Rule, choice = 0): Message {
+  const c = choiceOf(rule, choice) ?? choicesOf(rule)[0]
+  return c.links.length ? { text: c.reply, buttons: linkButtons(c.links) } : { text: c.reply }
 }
+export const hasChoice = (rule: Rule, choice: number) =>
+  choice === 0 || (!!rule.steps?.open && !!choiceOf(rule, choice))
 // The reminder: its own text with the "I followed" button.
 export function remindOf(rule: Rule): Message | null {
   const gate = rule.steps?.gate
@@ -61,12 +94,13 @@ export function remindOf(rule: Rule): Message | null {
     buttons: [{ title: gate.button, payload: tapPayload('followed', rule.id) }],
   }
 }
-// The nudge: its own text with the link buttons. Needs the opening: without a tap, Meta
-// lets us send nothing more.
-export function nudgeOf(rule: Rule): Message | null {
+// The nudge: its own text with the link buttons of the choice they got. Needs the opening:
+// without a tap, Meta lets us send nothing more.
+export function nudgeOf(rule: Rule, choice = 0): Message | null {
   const final = rule.steps?.final
-  if (!final?.nudge || !rule.steps?.open || !final.links.length) return null
-  return { text: final.nudge.text, buttons: final.links.map((l) => ({ title: l.label, url: l.url })) }
+  const links = choiceOf(rule, choice)?.links ?? []
+  if (!final?.nudge || !rule.steps?.open || !links.length) return null
+  return { text: final.nudge.text, buttons: linkButtons(links) }
 }
 // The public reply for one comment: any of the automation's versions.
 export function publicReplyOf(rule: Rule, random = Math.random()) {

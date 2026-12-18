@@ -1,10 +1,12 @@
 import postgres from 'postgres'
 import { track } from './links.ts'
 import {
+  choicesOf,
   choose,
   command,
   day,
   finalOf,
+  hasChoice,
   nudgeOf,
   openingOf,
   remindOf,
@@ -172,7 +174,8 @@ export const GATE_TAPS = 5
 // moment to show a new follow: "not yet" after "I followed" is checked again this much later.
 export const GATE_WAIT = 5000
 export const RECHECK = 'Checking the follow again'
-type Reply = { step: 'final'; message: Message } | { step: 'gate'; due: Date } | { reason: string }
+type Reply =
+  { step: 'final'; message: Message; choice: number } | { step: 'gate'; due: Date } | { reason: string }
 // Lock this person's steps in an automation, so taps that arrive together are answered in turn.
 async function lockFlow(db: DB, thread: string, rule: string) {
   await db`insert into mychats.flows(thread,rule_id,stage) values(${thread},${rule},'opened')
@@ -181,34 +184,52 @@ async function lockFlow(db: DB, thread: string, rule: string) {
     await db`select * from mychats.flows where thread=${thread} and rule_id=${rule} for update`
   return flow
 }
-// The link is out, or on its way, since the steps last started.
-async function linkSent(db: DB, thread: string, rule: string, since: Date, except?: string) {
+// The link is out, or on its way, since the steps last started: any choice's, or one choice's.
+async function linkSent(
+  db: DB,
+  thread: string,
+  rule: string,
+  since: Date,
+  except?: string,
+  choice?: number,
+) {
   const [sent] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule}
     and step='final' and status in ('queued','sending','accepted','unknown') and created>=${since}
+    and (${choice ?? null}::int is null or coalesce(choice,0)=${choice ?? null}::int)
     and id<>coalesce(${except ?? null}::uuid,'00000000-0000-0000-0000-000000000000'::uuid) limit 1`
   return !!sent
 }
 // What a tap on an automation's button gets. Taps follow the live version of the automation.
-async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Promise<Reply> {
+// An opening button is one choice: each choice's reply goes once per run of the steps.
+async function answerTap(db: DB, thread: string, step: string, rule?: Rule, choice = 0): Promise<Reply> {
   if (!rule?.enabled || !rule.id) return { reason: 'Automation turned off' }
   const flow = await lockFlow(db, thread, rule.id)
   const gate = rule.steps?.gate
-  const set = (stage: string, taps = flow.taps) =>
-    db`update mychats.flows set stage=${stage},taps=${taps},updated=now() where thread=${thread} and rule_id=${rule.id!}`
-  if (step === 'open' ? !rule.steps?.open : !gate)
+  const set = (stage: string, taps = flow.taps, waiting = flow.choice) =>
+    db`update mychats.flows set stage=${stage},taps=${taps},choice=${waiting},updated=now() where thread=${thread} and rule_id=${rule.id!}`
+  if (step === 'open' ? !rule.steps?.open || !hasChoice(rule, choice) : !gate)
     return { reason: 'Button no longer in this automation' }
-  // A link that was skipped or failed does not count: the next tap sends it.
-  if (await linkSent(db, thread, rule.id, flow.started)) return { reason: 'Link already sent' }
+  // "I followed" asks for the choice that waits. A link that was skipped or failed does not
+  // count: the next tap sends it.
+  const want = step === 'open' ? choice : hasChoice(rule, flow.choice) ? flow.choice : 0
+  if (await linkSent(db, thread, rule.id, flow.started, undefined, want))
+    return { reason: 'Link already sent' }
+  const link: Reply = { step: 'final', message: finalOf(rule, want), choice: want }
   // A reminder being sent checks the follow too, and may send the link.
   const [checking] = await db`select 1 from mychats.events where thread=${thread} and rule_id=${rule.id}
     and (step in ('gate','follow','again') and status in ('queued','sending')
       or kind='followup' and status='sending' and created>=${flow.started}) limit 1`
-  // The first tap on the opening message; a later tap on it counts like "I followed".
-  if (step === 'open' && (flow.stage === 'opened' || !gate)) {
-    if (!gate) return { step: 'final', message: finalOf(rule) }
-    if (checking) return { reason: 'Already checking' }
-    await set('gating')
-    return { step: 'gate', due: new Date() }
+  if (step === 'open') {
+    // Without a follow step, or once a link went out after the check (they follow): at once.
+    if (!gate || flow.stage === 'done') return link
+    // Their first tap on the opening message is checked now.
+    if (flow.stage === 'opened') {
+      if (checking) return { reason: 'Already checking' }
+      await set('gating', flow.taps, choice)
+      return { step: 'gate', due: new Date() }
+    }
+    // A later tap on it counts like "I followed", and its choice is the one that waits.
+    if (flow.stage === 'gating' && choice !== flow.choice) await set('gating', flow.taps, choice)
   }
   if (flow.stage === 'quiet' || flow.taps >= GATE_TAPS) {
     await set('quiet')
@@ -216,7 +237,7 @@ async function answerTap(db: DB, thread: string, step: string, rule?: Rule): Pro
   }
   // A tap while the last one is still being checked is not counted.
   if (checking) return { reason: 'Already checking' }
-  await set('gating', flow.taps + 1)
+  await set('gating', flow.taps + 1, step === 'open' ? choice : flow.choice)
   return { step: 'gate', due: new Date() }
 }
 // Taps that are answered by design with nothing.
@@ -238,11 +259,11 @@ async function queueTap(
   // A tap that is meant to get no answer needs nothing from the owner. Any other
   // unanswered tap waits in review.
   const quiet = !queued && QUIET_TAPS.has(out.reason)
-  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason,next_attempt,outcome,review_note)
+  await db`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason,next_attempt,outcome,review_note,choice)
     values(${thread},${ev.external},${kind},'',${ev.body},${new Date(ev.time)},${rule?.id ?? null},${rule?.revision ?? null},
       ${final ? out.message.text : null},${queued ? out.step : null},${final && out.message.buttons ? db.json(out.message) : null},
       ${queued ? 'queued' : 'skipped'},${queued ? null : out.reason},${'due' in out ? out.due : null},${quiet ? 'resolved' : 'open'},
-      ${quiet ? 'Tap: ' + out.reason : null})`
+      ${quiet ? 'Tap: ' + out.reason : null},${final && out.choice ? out.choice : null})`
 }
 async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
   const button = parseTap(ev.payload)
@@ -253,24 +274,29 @@ async function tap(db: DB, ev: Inbound, thread: string, held: string | null) {
     ? { reason: held }
     : !button
       ? { reason: 'Not a MyChats button' }
-      : await answerTap(db, thread, button.step, rule as Rule | undefined)
+      : await answerTap(db, thread, button.step, rule as Rule | undefined, button.choice)
   await queueTap(db, thread, ev, 'tap', rule as Rule | undefined, out)
 }
 // A DM that spells out the button this person is waiting on counts as tapping it: only
 // after their opening message went out, and within the 7 days a private reply allows.
+// With choices, any opening button can still be typed once the link went out.
 async function typedTap(db: DB, ev: Inbound, thread: string) {
   const waiting =
     await db`select r.*, f.stage as flow_stage from mychats.flows f join mychats.rules r on r.id=f.rule_id
-    where f.thread=${thread} and f.stage in ('opened','gating') and r.enabled and r.steps is not null
+    where f.thread=${thread} and r.enabled and r.steps is not null
+      and (f.stage in ('opened','gating')
+        or f.stage='done' and jsonb_array_length(coalesce(r.steps->'open'->'more','[]'::jsonb)) > 0)
       and f.started > now() - interval '7 days'
       and exists(select 1 from mychats.events o where o.thread=f.thread and o.rule_id=f.rule_id
         and o.step='open' and o.status='accepted' and o.claimed>=f.started)
     order by f.updated desc limit 5`
   for (const row of waiting as unknown as (Rule & { flow_stage: string })[]) {
-    const step = row.flow_stage === 'opened' ? 'open' : 'followed'
-    const button = step === 'open' ? row.steps?.open?.button : row.steps?.gate?.button
-    if (!button || !sameWords(ev.body, button)) continue
-    await queueTap(db, thread, ev, 'dm', row, await answerTap(db, thread, step, row))
+    const buttons = choicesOf(row).map((c) => ({ step: 'open', title: c.button, choice: c.id }))
+    if (row.flow_stage === 'gating' && row.steps?.gate)
+      buttons.unshift({ step: 'followed', title: row.steps.gate.button, choice: 0 })
+    const hit = buttons.find((b) => b.title && sameWords(ev.body, b.title))
+    if (!hit) continue
+    await queueTap(db, thread, ev, 'dm', row, await answerTap(db, thread, hit.step, row, hit.choice))
     return true
   }
   return false
@@ -439,7 +465,9 @@ export async function drain() {
 // Instagram's answers that mean we may not read follow status (spec §6): the owner is warned.
 const FOLLOW_BLOCKED = new Set(['3', '10', '200', '230', 'no_follow_status'])
 type Gated =
-  { step: 'final' | 'follow' | 'again'; message: Message } | { skip: string } | { recheck: true }
+  | { step: 'final' | 'follow' | 'again'; message: Message; choice?: number }
+  | { skip: string }
+  | { recheck: true }
 async function gateMessage(
   event: Record<string, any>,
   thread: Record<string, any>,
@@ -449,14 +477,16 @@ async function gateMessage(
   if (!rule) throw new Problem('Automation turned off')
   const r = rule as unknown as Rule
   const [flow] =
-    await sql`select taps,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+    await sql`select taps,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
   if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
+  // The choice they tapped last; one the owner removed since falls back to the first.
+  const choice = flow && hasChoice(r, flow.choice) ? flow.choice : 0
   // A reminder may have sent the link meanwhile.
-  if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id)))
+  if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id, choice)))
     return { skip: 'Link already sent' }
   const gate = r.steps?.gate
-  const link = { step: 'final' as const, message: finalOf(r) }
+  const link = { step: 'final' as const, message: finalOf(r, choice), choice }
   // The owner removed the follow step meanwhile: send the link.
   if (!gate) return link
   let following = false
@@ -491,7 +521,7 @@ const FUNCTION_URL = Deno.env.get('SUPABASE_URL') + '/functions/v1/mychats'
 const bytes = (s: string) => new TextEncoder().encode(s).length
 const recently = (at: Date | null) => !!at && Date.now() - +at < 7 * day
 const FOLLOW_UP_MARGIN = 5 * 60000
-type Due = { step: 'remind' | 'nudge' | 'final'; message: Message } | { skip: string }
+type Due = { step: 'remind' | 'nudge' | 'final'; message: Message; choice?: number } | { skip: string }
 // What a follow-up that is due sends, checked now: it may no longer be wanted (spec § 7).
 async function followUpMessage(
   event: Record<string, any>,
@@ -501,10 +531,11 @@ async function followUpMessage(
   const kind = String(event.external).split(':')[0]
   const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
   const r = rule as unknown as Rule | undefined
-  const message = r && (kind === 'remind' ? remindOf(r) : nudgeOf(r))
+  // A nudge carries the links of the reply it follows.
+  const message = r && (kind === 'remind' ? remindOf(r) : nudgeOf(r, event.choice ?? 0))
   if (!r || !message) return { skip: 'Follow-up turned off' }
   const [flow] =
-    await sql`select stage,started from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+    await sql`select stage,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   if (!flow || +flow.started > +event.created) return { skip: 'Steps started over' }
   if (kind === 'nudge') {
     // A click on the link message or on an earlier nudge of these steps counts.
@@ -523,7 +554,8 @@ async function followUpMessage(
   try {
     const following = await follows(thread.account, token, thread.person)
     await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
-    if (following) return { step: 'final', message: finalOf(r) }
+    const choice = hasChoice(r, flow.choice) ? flow.choice : 0
+    if (following) return { step: 'final', message: finalOf(r, choice), choice }
   } catch (e) {
     // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
     if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
@@ -544,7 +576,9 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
   if (!row) return
   const r = row as unknown as Rule
   const after =
-    kind === 'remind' ? r.steps?.gate?.remind?.after : nudgeOf(r) && r.steps?.final.nudge?.after
+    kind === 'remind'
+      ? r.steps?.gate?.remind?.after
+      : nudgeOf(r, event.choice ?? 0) && r.steps?.final.nudge?.after
   if (!after) return
   // A nudge waits on a click: only a message whose links were tracked can have one.
   if (
@@ -553,10 +587,12 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
   )
     return
   const due = new Date(Date.now() + after * 60000)
-  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt)
-    values(${event.thread},${kind + ':' + r.id + ':' + +row.flow_started},'followup','',${due},${r.id!},${kind},'queued',2,${due})
-    on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred
-      where events.status='queued'`
+  // One nudge per run of the steps: a later reply moves it, with that reply's links.
+  const choice = kind === 'nudge' ? (event.choice ?? null) : null
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt,choice)
+    values(${event.thread},${kind + ':' + r.id + ':' + +row.flow_started},'followup','',${due},${r.id!},${kind},'queued',2,${due},${choice})
+    on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred,
+      choice=excluded.choice where events.status='queued'`
 }
 async function send20() {
   const lateAfter = await replyWindow(sql)
@@ -606,14 +642,18 @@ async function send20() {
       if (due) {
         Object.assign(message, due.message)
         await sql`update mychats.events set reply=${due.message.text},step=${due.step},
-          message=${sql.json(due.message)} where id=${event.id}`
+          message=${sql.json(due.message)},choice=${due.step === 'final' ? due.choice || null : (event.choice ?? null)}
+          where id=${event.id}`
+        if (due.step === 'final') event.choice = due.choice || null
       }
       const step: string | null = gated?.step ?? due?.step ?? event.step
       if (gated) {
         Object.assign(message, gated.message)
         // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
         await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
-          message=${sql.json(gated.message)} where id=${event.id}`
+          message=${sql.json(gated.message)},choice=${gated.choice || null} where id=${event.id}`
+        // The nudge after it carries this choice's links.
+        event.choice = gated.choice || null
       }
       // Link buttons go through our redirect so a click can be counted. If that fails, the
       // link still goes out untracked: sending it matters more than counting it.

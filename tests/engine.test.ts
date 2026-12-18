@@ -12,6 +12,7 @@ import {
   payload,
   openingOf,
   finalOf,
+  nudgeOf,
   parseTap,
   sameWords,
   verify,
@@ -679,6 +680,7 @@ test('Steps: opening and final messages come from the automation', () => {
   assert.deepEqual(parseTap('mc:open:' + '0'.repeat(8) + '-0000-4000-8000-' + '0'.repeat(12)), {
     step: 'open',
     rule: '00000000-0000-4000-8000-000000000000',
+    choice: 0,
   })
   assert.equal(parseTap('mc:open:not-a-uuid'), null)
   assert.equal(parseTap('GET_STARTED'), null)
@@ -751,4 +753,53 @@ test('follow status: true, false, and missing status refuses instead of guessing
     '77',
   )
   assert.match(String(mock.mock.calls[3].arguments[0]), /graph\.facebook\.com/)
+})
+
+test('Choices: each opening button has its own reply and links; old payloads still parse', () => {
+  const U = '00000000-0000-4000-8000-000000000001'
+  const r: Rule = {
+    ...rule,
+    id: U,
+    reply: 'Here is the map',
+    steps: {
+      open: {
+        text: 'What should I send?',
+        button: 'Trail map',
+        more: [
+          {
+            id: 1,
+            button: 'Gear list',
+            reply: 'What to bring',
+            links: [{ label: 'List', url: 'https://e.co/g' }],
+          },
+          { id: 2, button: 'Parking', reply: 'Park here', links: [] },
+        ],
+      },
+      gate: null,
+      final: {
+        links: [{ label: 'Map', url: 'https://e.co/m' }],
+        nudge: { text: 'Still there', after: 60 },
+      },
+    },
+  }
+  assert.deepEqual(openingOf(r)!.buttons, [
+    { title: 'Trail map', payload: 'mc:open:' + U },
+    { title: 'Gear list', payload: 'mc:open:' + U + ':1' },
+    { title: 'Parking', payload: 'mc:open:' + U + ':2' },
+  ])
+  assert.deepEqual(finalOf(r, 1), {
+    text: 'What to bring',
+    buttons: [{ title: 'List', url: 'https://e.co/g' }],
+  })
+  assert.deepEqual(finalOf(r, 2), { text: 'Park here' })
+  // A choice removed since the button went out falls back to the first.
+  assert.equal(finalOf(r, 5).text, 'Here is the map')
+  // The nudge carries the links of the reply it follows; none for a reply without links.
+  assert.deepEqual(nudgeOf(r, 1)!.buttons, [{ title: 'List', url: 'https://e.co/g' }])
+  assert.deepEqual(nudgeOf(r, 0)!.buttons, [{ title: 'Map', url: 'https://e.co/m' }])
+  assert.equal(nudgeOf(r, 2), null)
+  assert.deepEqual(parseTap('mc:open:' + U + ':2'), { step: 'open', rule: U, choice: 2 })
+  assert.deepEqual(parseTap('mc:open:' + U), { step: 'open', rule: U, choice: 0 })
+  for (const bad of [':3', ':0', ':x', ':1:1']) assert.equal(parseTap('mc:open:' + U + bad), null)
+  assert.equal(parseTap('mc:followed:' + U + ':1'), null)
 })

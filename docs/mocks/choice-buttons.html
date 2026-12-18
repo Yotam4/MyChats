@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats choice buttons mock</title>
+<meta name="claude:search" content="An interactive mock of choice buttons in an Instagram comment-to-DM automation editor: the opening message carries up to three buttons, and each button has its own reply card with link buttons. A live chat preview lets you tap any choice, pass a follow check once, and see each choice answered once, with the matching Activity log.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bg:#f8f9fc;--bad:#c53030;--ok:#2f7d4f;--soft:#f7f6ff;--softline:#d8d4fb}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#15173570;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+h2,h3,p{margin:0}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea{width:100%;font-size:16px}
+textarea{resize:vertical;min-height:64px}
+input:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+button{cursor:pointer;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.text{border:none;background:none;color:var(--accent);padding:6px 4px}
+.text:disabled{color:var(--sub);cursor:default}
+label{display:grid;gap:6px;font-weight:550}
+small{color:var(--sub);font-size:12.5px;font-weight:400}
+.dialog{background:#fff;max-width:1120px;margin:24px auto;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0003}
+.dialog>header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--line);gap:12px;flex-wrap:wrap}
+.dialog>header h2{font-size:20px}
+.builder{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.form{padding:24px 30px;display:grid;gap:20px;align-content:start}
+.preview{background:#f5f5fb;border-left:1px solid var(--line);padding:28px;display:grid;gap:14px;align-content:start}
+.step{display:grid;gap:14px;border-top:1px solid var(--line);padding-top:18px}
+.step:first-child{border-top:none;padding-top:0}
+.step h3{font-size:16px}
+.summary{color:var(--sub);font-size:13px}
+.row{display:flex;align-items:center;gap:12px}
+.row>div{flex:1}
+.row strong{font-size:15px}
+.row small{display:block}
+.switch{border:none;width:38px;height:22px;min-height:22px;flex-shrink:0;background:#c5c8d6;padding:3px;border-radius:32px;justify-content:flex-start}
+.switch i{background:#fff;width:16px;height:16px;border-radius:50%}
+.switch[aria-checked=true]{background:var(--accent);justify-content:flex-end}
+/* the first message as one card: text on top, its buttons as rows inside it (ManyChat's message block) */
+.msg{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+.msg textarea{border:none;border-radius:0;min-height:72px}
+.msg textarea:focus{outline-offset:-2px}
+.brow{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;border-top:1px solid var(--line)}
+.brow input{border:none;border-radius:0;text-align:center;color:var(--accent);font-weight:600;padding:12px 4px}
+.brow input::placeholder{color:#a9a3ef;font-weight:500}
+.del{border:none;background:none;color:var(--sub);padding:0;opacity:0;transition:opacity .12s}
+.brow:hover .del,.brow:focus-within .del,.del:focus-visible{opacity:1}
+@media(hover:none){.del{opacity:1}}
+.del:hover{color:var(--bad)}
+.addrow{display:flex;width:100%;border:none;border-top:1px dashed #c9cbe0;border-radius:0;color:var(--accent);background:#fbfbfe}
+.limit{font-size:12.5px;color:var(--sub);text-align:center;padding:10px;border-top:1px dashed #c9cbe0;background:#fbfbfe}
+/* one reply card per choice */
+.choice{display:grid;gap:12px;padding:14px;border:1px solid var(--softline);border-radius:12px;background:var(--soft);scroll-margin-top:16px}
+.choice:target{outline:2px solid var(--accent);outline-offset:2px}
+.choice h4{margin:0;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tag{display:inline-flex;align-items:center;background:#fff;border:1px solid var(--softline);border-radius:999px;padding:2px 10px;font-weight:600}
+.links{display:grid;gap:8px}
+.link{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:8px}
+.shared{display:grid;gap:10px;padding:14px;border:1px dashed #c9cbe0;border-radius:12px;background:#fbfbfe}
+.why{font-size:13px;color:var(--sub)}
+/* preview */
+.sim{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;width:100%;max-width:380px;margin:0 auto}
+.sim header{display:flex;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.sim header .av{width:30px;height:30px;border-radius:50%;background:#2f8f6b}
+.sim header small{display:block}
+.chat{padding:14px;display:flex;flex-direction:column;gap:6px;min-height:380px}
+.meta{font-size:11.5px;color:var(--sub);text-align:center;margin:8px 0 2px}
+.bubble{padding:10px 13px;border-radius:15px;max-width:86%;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content}
+.bubble.me{margin-left:auto;background:var(--accent);color:#fff}
+.card{border:1px solid var(--line);border-radius:15px;max-width:86%;overflow:hidden;width:fit-content;min-width:220px}
+.card p{padding:10px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.card button{display:flex;width:100%;border:none;border-top:1px solid var(--line);border-radius:0;color:var(--accent);background:#fff}
+.card button.got::after{content:"Sent";font-size:11px;color:var(--ok);font-weight:600;margin-left:6px}
+.card button.clicked::after{content:"Clicked";font-size:11px;color:var(--ok);font-weight:600;margin-left:6px}
+.quiet{font-size:12px;color:var(--sub);text-align:center;margin-top:4px}
+.simbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;max-width:380px;width:100%;margin:0 auto}
+.who{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--sub)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:none;border-radius:0;min-height:36px;padding:4px 11px;font-size:13px;background:#fff}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.log{max-width:380px;width:100%;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.log h3{font-size:13px;color:var(--sub);font-weight:600;margin-bottom:6px}
+.log ol{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:13px}
+.log li{display:flex;gap:8px}
+.log b{font-weight:600;min-width:84px}
+.log .skipped{color:var(--sub)}
+footer{display:flex;align-items:center;gap:10px;justify-content:flex-end;padding:14px 24px;border-top:1px solid var(--line);flex-wrap:wrap}
+footer span{margin-right:auto;color:var(--sub);font-size:13px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(max-width:820px){.builder{grid-template-columns:minmax(0,1fr)}.preview{border-left:none;border-top:1px solid var(--line)}.form{padding:20px}.dialog{margin:0;border-radius:0}}
+@media(prefers-reduced-motion:no-preference){.new{animation:in .18s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<div class="dialog" role="dialog" aria-labelledby="t">
+  <header>
+    <h2 id="t">Trail kit · comment “מסלול”</h2>
+    <small>Steps editor</small>
+  </header>
+  <div class="builder">
+    <div class="form" id="form"></div>
+    <div class="preview">
+      <div class="simbar">
+        <div class="who">They follow you
+          <span class="seg" role="group" aria-label="They follow you">
+            <button id="fNo" aria-pressed="true">No</button><button id="fYes" aria-pressed="false">Yes</button>
+          </span>
+        </div>
+        <button class="text" id="restart">Start over</button>
+      </div>
+      <div class="sim">
+        <header><span class="av"></span><div><b>ela.maayan</b><small>Instagram</small></div></header>
+        <div class="chat" id="chat" aria-live="polite"></div>
+      </div>
+      <div class="log"><h3>In Activity</h3><ol id="log"></ol></div>
+    </div>
+  </div>
+  <footer><span>Sample content</span><button>Save</button><button class="primary">Go live</button></footer>
+</div>
+<p class="sr" id="sr" aria-live="polite"></p>
+<script>
+{
+const MAX=3
+const S={
+  multi:true,
+  open:'היי! מה לשלוח לך? 👇',
+  gate:{on:true,text:'כמעט! עקבו אחרינו ואז לחצו למטה',button:'עקבתי ✅',again:'עוד לא רואים את המעקב. עקבו ונסו שוב'},
+  nudge:'הקישור עדיין מחכה לך 👇',
+  choices:[
+    {id:1,button:'מפת המסלול',text:'הנה המפה של המסלול 👇',links:[{label:'למפה',url:'https://elamaayan.co.il/map'}]},
+    {id:2,button:'רשימת ציוד',text:'זה מה שכדאי לקחת 🎒',links:[{label:'לרשימה',url:'https://elamaayan.co.il/gear'}]},
+  ]
+}
+let nextId=3
+const $=id=>document.getElementById(id)
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const sw=(id,on)=>`<button class="switch" role="switch" id="${id}" aria-checked="${on}"><i></i></button>`
+const letter=i=>'ABC'[i]
+const shownChoices=()=>S.multi?S.choices:S.choices.slice(0,1)
+const TRASH='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+function form(){
+  const n=shownChoices().length
+  $('form').innerHTML=`
+  <section class="step"><h3>They will get</h3>
+    <div class="row"><div><strong>Give them a choice</strong><small>Up to 3 buttons, each with its own reply.</small></div>${sw('choiceOn',S.multi)}</div>
+    <div class="msg">
+      <label class="sr" for="open">First message</label>
+      <textarea id="open" dir="auto">${esc(S.open)}</textarea>
+      ${shownChoices().map((c,i)=>`<div class="brow">
+        <span></span>
+        <input id="b${c.id}" aria-label="Button ${i+1}" value="${esc(c.button)}" placeholder="Button title" dir="auto" maxlength="20">
+        ${shownChoices().length>1?`<button class="del" data-rm="${c.id}" aria-label="Remove button “${esc(c.button)}”">${TRASH}</button>`:'<span></span>'}
+      </div>`).join('')}
+      ${S.multi?(S.choices.length<MAX?`<button class="addrow" id="add">+ Add button</button>`:'<p class="limit">Instagram allows 3 buttons on a message.</p>'):''}
+    </div>
+    <div class="row"><div><strong>Ask them to follow first</strong><small>Asked once, whichever button they tap. After “${esc(S.gate.button)}” they get the reply for the button they chose.</small></div>${sw('gateOn',S.gate.on)}</div>
+    ${S.gate.on?`<p class="summary" dir="auto">${esc(S.gate.text)} · [${esc(S.gate.button)}]</p>`:''}
+  </section>
+  <section class="step"><h3>${n>1?'Each button gets its own reply':'And then they get'}</h3>
+    ${shownChoices().map((c,i)=>`<div class="choice" id="c${c.id}">
+      <h4>${n>1?`When they tap <span class="tag" dir="auto">${esc(c.button||'…')}</span>`:'Message with the link'}</h4>
+      <label class="sr" for="t${c.id}">Reply text for button ${i+1}</label>
+      <textarea id="t${c.id}" dir="auto">${esc(c.text)}</textarea>
+      <div class="links">${c.links.map((l,j)=>`<div class="link"><input aria-label="Reply ${i+1} link ${j+1} label" value="${esc(l.label)}" dir="auto"><input aria-label="Reply ${i+1} link ${j+1} address" value="${esc(l.url)}" dir="ltr"></div>`).join('')}</div>
+      <button class="text" style="justify-self:start" disabled>+ Add a link button</button>
+    </div>`).join('')}
+    ${n>1?`<p class="why">Each reply goes once per person. A second tap on the same button stays quiet; another button gets its own reply.</p>`:''}
+    <div class="shared"><div class="row"><div><strong>Nudge them if they don’t open the link</strong><small>One text for every reply. It carries the link buttons of the last reply they got.</small></div>${sw('nudgeOn',true)}</div>
+      <textarea id="nudge" dir="auto" aria-label="Nudge text">${esc(S.nudge)}</textarea></div>
+  </section>`
+  bind()
+}
+function bind(){
+  $('open').oninput=e=>{S.open=e.target.value;restart()}
+  $('add')&&($('add').onclick=()=>{S.choices.push({id:nextId++,button:'',text:'',links:[{label:'',url:''}]});form();restart();$('b'+S.choices.at(-1).id).focus()})
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{S.choices=S.choices.filter(c=>c.id!=b.dataset.rm);form();restart();$('sr').textContent='Button removed'})
+  for(const c of shownChoices()){
+    $('b'+c.id).oninput=e=>{c.button=e.target.value;const tag=document.querySelector(`#c${c.id} .tag`);if(tag)tag.textContent=c.button||'…';restart()}
+    $('t'+c.id).oninput=e=>{c.text=e.target.value;restart()}
+  }
+  $('choiceOn').onclick=()=>{S.multi=!S.multi;if(S.multi&&S.choices.length<2)S.choices.push({id:nextId++,button:'',text:'',links:[{label:'',url:''}]});form();restart()}
+  $('gateOn').onclick=()=>{S.gate.on=!S.gate.on;form();restart()}
+}
+/* preview */
+let P,shown=0
+function restart(){shown=0;P={items:[],follows:P?.follows??false,passed:false,waiting:null,got:new Set(),log:[]};start()}
+const add=(...x)=>P.items.push(...x)
+const log=(step,what,skipped)=>P.log.push({step,what,skipped})
+const choiceBtns=()=>shownChoices().map(c=>({l:c.button||'…',a:'choice',c:c.id}))
+function start(){
+  add({t:'meta',text:'Commented “מסלול” on your reel'})
+  add({t:'card',text:S.open,btns:choiceBtns()});log('Opening','sent with '+shownChoices().length+' button'+(shownChoices().length>1?'s':''))
+  render()
+}
+function reply(c){
+  const i=S.choices.indexOf(c)
+  add({t:'card',text:c.text||'…',btns:c.links.map(l=>({l:l.label||'…',a:'link'}))})
+  P.got.add(c.id);log('Reply','sent · “'+(c.button||'…')+'”')
+}
+function ask(again){
+  add({t:'card',text:again?S.gate.again:S.gate.text,btns:[{l:S.gate.button,a:'followed'}]});log(again?'Not yet':'Follow','sent')
+}
+function tap(b){
+  if(b.a==='link'){b.clicked=true;log('Click','opened the link');$('sr').textContent='Opened the link';render();return}
+  add({t:'me',text:b.l})
+  if(b.a==='choice'){
+    const c=S.choices.find(x=>x.id===b.c);if(!c){render();return}
+    if(P.got.has(c.id)){add({t:'quiet',text:'Already sent: “'+c.button+'”'});log('Tap','already sent “'+c.button+'”',true)}
+    else if(!S.gate.on||P.passed||P.follows){P.passed=P.passed||S.gate.on;reply(c);b.got=true}
+    else if(P.waiting){P.waiting=c.id;add({t:'quiet',text:'Waiting on the follow · they’ll get “'+c.button+'”'});log('Tap','now waiting for “'+c.button+'”',true)}
+    else{P.waiting=c.id;ask(false)}
+  }
+  if(b.a==='followed'){
+    if(!P.waiting){add({t:'quiet',text:'Nothing waiting'})}
+    else if(P.follows){P.passed=true;const c=S.choices.find(x=>x.id===P.waiting);P.waiting=null;reply(c);markGot(c.id)}
+    else ask(true)
+  }
+  render()
+}
+function markGot(id){for(const x of P.items)if(x.btns)for(const b of x.btns)if(b.a==='choice'&&b.c===id)b.got=true}
+function render(){
+  const n=i=>i>=shown?' new':''
+  $('chat').innerHTML=P.items.map((x,i)=>
+    x.t==='meta'?`<p class="meta${n(i)}">${esc(x.text)}</p>`:
+    x.t==='quiet'?`<p class="quiet${n(i)}">${esc(x.text)}</p>`:
+    x.t==='me'?`<p class="bubble me${n(i)}" dir="auto">${esc(x.text)}</p>`:
+    `<div class="card${n(i)}"><p dir="auto">${esc(x.text)}</p>${x.btns.map((b,j)=>`<button data-i="${i}" data-j="${j}" class="${b.clicked?'clicked':b.got?'got':''}" dir="auto">${b.a==='link'?'↗ ':''}${esc(b.l)}</button>`).join('')}</div>`).join('')
+  $('chat').querySelectorAll('button').forEach(el=>el.onclick=()=>tap(P.items[el.dataset.i].btns[el.dataset.j]))
+  shown=P.items.length
+  $('log').innerHTML=P.log.map(l=>`<li class="${l.skipped?'skipped':''}"><b>${esc(l.step)}</b><span>${esc(l.what)}</span></li>`).join('')
+}
+$('fNo').onclick=()=>{P.follows=false;$('fNo').ariaPressed='true';$('fYes').ariaPressed='false'}
+$('fYes').onclick=()=>{P.follows=true;$('fYes').ariaPressed='true';$('fNo').ariaPressed='false'}
+$('restart').onclick=()=>restart()
+form();restart()
+}
+</script>
+</body>
+</html>
