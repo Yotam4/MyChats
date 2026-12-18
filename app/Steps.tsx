@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { TriangleAlert, X, ExternalLink, Timer, Trash2, Link2 } from 'lucide-react'
+import { TriangleAlert, ExternalLink, Timer, Trash2, Link2 } from 'lucide-react'
 import {
   buttonWords,
   plainText,
