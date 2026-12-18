@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats link buttons mock</title>
+<meta name="claude:search" content="An interactive mock of the link-button editor in an Instagram comment-to-DM automation builder. The message and its link buttons sit in one card: each button shows its title as people will see it, with its link in a slim pill below. Add, rename, re-link and remove buttons and watch the live Instagram chat preview update; tap a button there to see where it goes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bg:#f8f9fc;--bad:#c53030;--pill:#f4f4fa}
+:root[data-theme=dark]{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#2a2c4a;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh;padding:24px 16px}
+h2,h3,p{margin:0}
+button,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea{width:100%}
+textarea{resize:vertical}
+button{cursor:pointer;font-weight:550}
+button:focus-visible,a:focus-visible{outline:3px solid #9286ff;outline-offset:2px}
+.modal{max-width:1080px;margin:0 auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0005}
+.top{display:flex;justify-content:space-between;align-items:center;padding:18px 24px;border-bottom:1px solid var(--line)}
+.top h2{font-size:19px;font-weight:650}
+.top small{color:var(--sub)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.edit{padding:22px 24px 28px;display:grid;gap:8px;align-content:start}
+.edit h3{font-size:17px;font-weight:650;margin-bottom:6px}
+.lab{font-size:13px;font-weight:560}
+.count{font-size:12px;color:var(--sub)}
+.count.bad,.err{color:var(--bad)}
+.err{font-size:12.5px}
+/* The message card */
+.card{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+.card:focus-within{border-color:#c9c3f7}
+.card textarea{border:0;border-radius:0;min-height:72px;font-size:14px;display:block}
+.card textarea:focus,.card input:focus{outline:0}
+.btn{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;border-top:1px solid var(--line);animation:in .16s ease-out}
+.btn:focus-within{background:#fbfaff}
+.btn>input{grid-column:2;border:0;border-radius:0;text-align:center;color:var(--accent);font-weight:600;min-height:30px;padding:6px 6px 0;background:none}
+.btn>input::placeholder{color:#a9a3ef;font-weight:500}
+.del{grid-column:3;grid-row:1;border:0;background:none;padding:0;min-height:30px;color:var(--sub);opacity:0;transition:opacity .12s}
+.btn:hover .del,.btn:focus-within .del{opacity:1}
+@media(hover:none){.del{opacity:1}}
+.del:hover{color:var(--bad)}
+.url{grid-column:1/-1;justify-self:center;display:flex;align-items:center;gap:4px;max-width:calc(100% - 28px);margin-bottom:7px;padding:0 10px 0 8px;border-radius:999px;background:var(--pill);color:var(--sub)}
+.url:focus-within{box-shadow:0 0 0 2px #6556e640}
+.url.bad{background:#fdecec;color:var(--bad)}
+.url input{border:0;background:none;min-height:22px;padding:0 2px;font-size:12px;color:inherit;direction:ltr;field-sizing:content;min-width:14ch}
+.url svg{flex:none}
+.add{display:flex;justify-content:center;width:100%;min-height:44px;border:0;border-top:1px dashed #c9cbe0;border-radius:0;color:var(--accent);background:#fbfbfe}
+.add:hover{background:#f3f2ff}
+.limit{font-size:12.5px;color:var(--sub);text-align:center;padding:10px;border-top:1px dashed #c9cbe0;background:#fbfbfe}
+/* Preview */
+.prev{background:#f3f3fa;border-inline-start:1px solid var(--line);padding:22px 24px;display:grid;gap:12px;align-content:start}
+.prev h3{font-size:16px;font-weight:650}
+.phone{background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;max-width:370px;width:100%;justify-self:center}
+.who{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.ig{width:36px;height:36px;border-radius:10px;background:linear-gradient(45deg,#f9a03f,#e1306c 50%,#833ab4);display:grid;place-items:center;color:#fff}
+.who b{display:block;font-size:14px}.who small{color:var(--sub);font-size:12px}
+.chat{padding:16px;display:grid;gap:8px;min-height:300px;align-content:start}
+.meta{text-align:center;font-size:11.5px;color:var(--sub)}
+.bub{max-width:78%;padding:9px 13px;border-radius:18px;background:#efeff4;justify-self:start}
+.msg{max-width:78%;border:1px solid var(--line);border-radius:16px;overflow:hidden;justify-self:end;width:210px}
+.msg p{padding:9px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg a{display:flex;justify-content:center;align-items:center;gap:6px;border-top:1px solid var(--line);padding:10px;color:var(--accent);font-weight:600;text-decoration:none;min-height:40px}
+.msg a:hover{background:#f7f6ff}
+.msg a.off{color:#b4b0d8;pointer-events:none}
+.toast{justify-self:center;background:#202139;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;opacity:0;transform:translateY(4px);transition:.18s;direction:ltr}
+.toast.on{opacity:1;transform:none}
+.note{font-size:12.5px;color:var(--sub);text-align:center}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 24px;border-top:1px solid var(--line);color:var(--sub);font-size:13px}
+.reset{background:none;border:1px solid var(--line)}
+@keyframes in{from{opacity:0;transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.btn,.toast,.del{animation:none;transition:none}}
+@media(max-width:760px){body{padding:0}.modal{border-radius:0}.grid{grid-template-columns:minmax(0,1fr)}.prev{border-inline-start:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div class="modal">
+  <div class="top"><h2>New automation</h2><small>Mock: sample Hebrew content</small></div>
+  <div class="grid">
+    <section class="edit">
+      <h3>And then they get</h3>
+      <label class="lab" for="text" id="lab">Message with the link</label>
+      <div id="card" class="card"></div>
+      <span class="count" id="count"></span>
+      <span class="err" id="err" hidden></span>
+    </section>
+    <section class="prev" aria-label="Live preview">
+      <h3>Live preview</h3>
+      <div class="phone">
+        <div class="who"><span class="ig" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg></span><div><b>@ela.maayan</b><small>Hidden spring</small></div></div>
+        <div class="chat">
+          <span class="meta">Comment</span>
+          <span class="bub" dir="auto">מסלול?</span>
+          <span class="meta">Private reply</span>
+          <div class="msg" id="msg"></div>
+          <span class="toast" id="toast" role="status"></span>
+        </div>
+      </div>
+      <p class="note">Tap a button in the preview to see where it goes.</p>
+    </section>
+  </div>
+  <div class="foot"><span>Try it: add a button, rename one, break a link, remove one.</span><button class="reset" id="reset">Reset sample</button></div>
+</div>
+<script>
+{
+const MAX = 3, TITLE = 20
+const sample = () => ({ text: 'הנה כל מה שצריך למסלול 👇', links: [{ label: 'למפה', url: 'https://example.com/map' }, { label: 'הזמנת מקום', url: 'https://example.com/book' }] })
+let s = window.claude?.hot?.data?.text !== undefined ? window.claude.hot.data : sample()
+window.claude?.hot?.snapshot?.(() => s)
+const $ = (i) => document.getElementById(i)
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const ok = (u) => /^https:\/\/\S+\.\S+/.test(u)
+const linkIcon = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" y1="12" x2="16" y2="12"/></svg>'
+const trash = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+const ext = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>'
+
+function card() {
+  $('card').innerHTML =
+    `<textarea id="text" rows="3" dir="auto" aria-label="Message text" placeholder="Write the message to send">${esc(s.text)}</textarea>` +
+    s.links.map((l, i) => `<div class="btn">
+      <input id="t${i}" dir="auto" aria-label="Button ${i + 1} title" placeholder="Button title" value="${esc(l.label)}" data-i="${i}" data-k="label">
+      <button class="del" data-del="${i}" aria-label="Remove button ${i + 1}">${trash}</button>
+      <div class="url${l.url && !ok(l.url) ? ' bad' : ''}">${linkIcon}<input id="u${i}" type="url" aria-label="Button ${i + 1} link" placeholder="https://" value="${esc(l.url)}" data-i="${i}" data-k="url"></div>
+    </div>`).join('') +
+    (s.links.length < MAX ? '<button class="add" id="add">+ Add a link button</button>' : '<p class="limit">Instagram allows 3 buttons on a message.</p>')
+}
+function side() {
+  $('lab').textContent = s.links.length ? 'Message with the link' : 'Message'
+  $('count').textContent = [...s.text].length + ' / 640'
+  const errs = []
+  if (s.links.some((l) => [...l.label].length > TITLE)) errs.push('Button titles: up to 20 characters.')
+  if (s.links.some((l) => l.url && !ok(l.url))) errs.push('Each link needs a full https:// address.')
+  $('err').hidden = !errs.length
+  $('err').textContent = errs.join(' ')
+  document.querySelectorAll('.url').forEach((u, i) => u.classList.toggle('bad', !!s.links[i]?.url && !ok(s.links[i].url)))
+  $('msg').innerHTML = `<p dir="auto">${esc(s.text || ' ')}</p>` +
+    s.links.map((l, i) => `<a href="#" data-go="${i}" class="${ok(l.url) && l.label.trim() ? '' : 'off'}" dir="auto">${ext}${esc(l.label.trim() || 'Button title')}</a>`).join('')
+}
+function all() { card(); side() }
+
+document.addEventListener('input', (e) => {
+  const t = e.target
+  if (t.id === 'text') s.text = t.value
+  else if (t.dataset.k) s.links[+t.dataset.i][t.dataset.k] = t.value
+  side()
+})
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button,a')
+  if (!b) return
+  if (b.id === 'add') {
+    s.links.push({ label: '', url: '' })
+    all()
+    $('t' + (s.links.length - 1)).focus()
+  } else if (b.dataset.del !== undefined) {
+    s.links.splice(+b.dataset.del, 1)
+    all()
+    ;($('add') || $('text')).focus()
+  } else if (b.dataset.go !== undefined) {
+    e.preventDefault()
+    const t = $('toast')
+    t.textContent = 'Opens ' + s.links[+b.dataset.go].url
+    t.classList.add('on')
+    clearTimeout(t.h)
+    t.h = setTimeout(() => t.classList.remove('on'), 1800)
+  } else if (b.id === 'reset') {
+    s = sample()
+    all()
+  }
+})
+all()
+}
+</script>
+</body>
+</html>
