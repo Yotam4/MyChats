@@ -553,6 +553,47 @@ test('Hebrew prefixes, endings switch, emoji keywords and explanations', () => {
   assert.equal(explain(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר למדריך').excludedBy, 'מחיר')
 })
 
+test('Spelling and word forms, both ways, in Hebrew and English', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  // One ו or י is the same as two, and a held letter is one: always, both ways.
+  assert.ok(matches(r(['אל המעיין']), 'אל המעין'))
+  assert.ok(matches(r(['אל המעין']), 'בהצלחה אל המעיין'))
+  assert.ok(matches(r(['אל המעיין']), 'אללל המעיין'))
+  assert.ok(matches(r(['ואו']), 'ואווו'))
+  assert.ok(matches(r(['link']), 'linkkk'))
+  assert.ok(matches(r(['good']), 'goooood'))
+  assert.ok(!matches(r(['good']), 'god'))
+  assert.ok(matches(r(['מעיין'], { mode: 'exact' }), 'מעין'))
+  assert.equal(explain(r(['מעיין']), 'מעין').via, 'spelling')
+  // Word forms, with the switch: singular, plural and feminine share a core, both ways.
+  const f = { endings: true }
+  for (const [k, t] of [
+    ['יפה', 'יפים'],
+    ['יפה', 'יפות'],
+    ['יפים', 'יפה'],
+    ['יפות', 'יפה'],
+    ['מלכה', 'מלך'],
+    ['מלך', 'המלכה'],
+    ['links', 'link'],
+    ['shoes', 'shoe'],
+    ['party', 'parties'],
+    ['parties', 'party'],
+  ])
+    assert.ok(matches(r([k], f), t), k + ' → ' + t)
+  assert.equal(explain(r(['יפה'], f), 'יפות').via, 'form')
+  // Without the switch a form is another word; and a shared start is not a form.
+  assert.ok(!matches(r(['יפה']), 'יפים'))
+  assert.ok(!matches(r(['יפה'], f), 'יפו'))
+  assert.ok(!matches(r(['יפה'], f), 'יפן'))
+  assert.ok(!matches(r(['שאלה'], f), 'שלה'))
+  assert.ok(!matches(r(['info'], f), 'information'))
+})
+
 test('Review round 1: emoji never break words, commands or saved rules', () => {
   const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
     ...rule,

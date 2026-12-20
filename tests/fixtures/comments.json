@@ -252,7 +252,7 @@
 {
 "rule": "spring",
 "text": "מעין",
-"expect": false
+"expect": true
 },
 {
 "rule": "spring",
@@ -592,6 +592,111 @@
 {
 "rule": "guideEndings",
 "text": "guidelines",
+"expect": false
+},
+{
+"rule": "app",
+"text": "אל המעיין",
+"expect": true
+},
+{
+"rule": "app",
+"text": "אל המעין",
+"expect": true
+},
+{
+"rule": "app",
+"text": "אל המעין אשמח",
+"expect": true
+},
+{
+"rule": "app",
+"text": "בהצלחה אל המעיין",
+"expect": true
+},
+{
+"rule": "app",
+"text": "אללל המעיין",
+"expect": true
+},
+{
+"rule": "app",
+"text": "👏👏👏 אל המעיין !!!",
+"expect": true
+},
+{
+"rule": "app",
+"text": "אל המעיין. מבורכים אתם חברה 👏👏👏",
+"expect": true
+},
+{
+"rule": "app",
+"text": "כל הכבוד לכם אל המעיין",
+"expect": true
+},
+{
+"rule": "app",
+"text": "ואווו",
+"expect": false
+},
+{
+"rule": "app",
+"text": "קמפינג",
+"expect": false
+},
+{
+"rule": "app",
+"text": "אין על הגולן",
+"expect": false
+},
+{
+"rule": "pretty",
+"text": "יפה",
+"expect": true
+},
+{
+"rule": "pretty",
+"text": "יפים!!",
+"expect": true
+},
+{
+"rule": "pretty",
+"text": "כמה יפות",
+"expect": true
+},
+{
+"rule": "pretty",
+"text": "יפיפה",
+"expect": false
+},
+{
+"rule": "pretty",
+"text": "ביפו",
+"expect": false
+},
+{
+"rule": "pretty",
+"text": "יפן",
+"expect": false
+},
+{
+"rule": "queen",
+"text": "מלך",
+"expect": true
+},
+{
+"rule": "queen",
+"text": "המלכה",
+"expect": true
+},
+{
+"rule": "queen",
+"text": "מלכים",
+"expect": true
+},
+{
+"rule": "queen",
+"text": "מלאכים",
 "expect": false
 }
 ]

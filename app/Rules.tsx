@@ -34,6 +34,8 @@ const fresh: Rule = {
   exclusions: [],
   media: '',
   reply: '',
+  // New automations catch other forms of a word (יפה, יפים, יפות) unless switched off.
+  endings: true,
 }
 const split = (s: string) =>
   s
@@ -47,11 +49,13 @@ function describe(v: Verdict) {
   const how =
     v.via === 'prefix'
       ? ' (with a Hebrew prefix)'
-      : v.via === 'ending'
-        ? ' (word ending)'
-        : v.via === 'exact'
-          ? ' (exact)'
-          : ''
+      : v.via === 'ending' || v.via === 'form'
+        ? ' (another form of the word)'
+        : v.via === 'spelling'
+          ? ' (spelled another way)'
+          : v.via === 'exact'
+            ? ' (exact)'
+            : ''
   return 'Matched “' + v.keyword + '” in “' + v.token + '”' + how
 }
 type Media = { id: string; caption: string; date: string; url: string; thumbnail?: string }
@@ -510,7 +514,7 @@ function Editor({
                       checked={!!r.endings}
                       onChange={(e) => patch({ endings: e.target.checked })}
                     />
-                    Also match word endings (מעיין → מעיינות, link → links)
+                    Also match other forms of the word (יפה → יפים, יפות · מלכה → מלך · link ↔ links)
                   </label>
                 )}
                 <details open={!!r.exclusions.length || r.priority !== 50}>
