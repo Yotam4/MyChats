@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyChats keyword chips mock</title>
+<meta name="claude:search" content="An interactive mock of a keyword picker for a comment-to-DM automation: type a word or phrase and press Enter to add it as a chip, tap a chip to see the other forms and spellings it also catches, and try a comment to see whether it would match.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--soft:#efedff;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bad:#c53030;--ok:#2f7d4f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#2a2c4a;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh;padding:24px 16px}
+h3,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #9286ff;outline-offset:1px}
+.card{max-width:440px;margin:0 auto;background:#fff;border-radius:18px;box-shadow:0 20px 60px #0005;overflow:hidden}
+.head{padding:14px 20px;border-bottom:1px solid var(--line);background:#fafafd;display:flex;justify-content:space-between;align-items:center}
+.head b{font-size:15px}.head small{color:var(--sub)}
+.body{padding:20px;display:grid;gap:18px}
+h3{font-size:17px;font-weight:650}
+.lbl{font-size:13px;font-weight:600;display:block;margin-bottom:6px}
+select{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+/* The chip box: chips and the typing spot share one field. */
+.box{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:6px;min-height:48px;cursor:text;background:#fff}
+.box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px #5746dd22}
+.box.ex .chip{background:#fff1f1;color:#8a2323}
+.chip{display:inline-flex;align-items:center;gap:2px;border-radius:99px;background:var(--soft);color:#3a2fa8;font-weight:560;padding:0 2px 0 12px;min-height:34px;max-width:100%;border:1px solid transparent;transition:box-shadow .15s,transform .15s}
+.chip span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.chip[aria-current=true]{border-color:var(--accent)}
+.chip.hot{box-shadow:0 0 0 2px var(--bad)}
+.chip.flash{animation:flash .5s}
+@keyframes flash{30%{transform:scale(1.08)}}
+.chip.new{animation:pop .18s ease-out}
+@keyframes pop{from{transform:scale(.8);opacity:0}}
+.x{border:0;background:none;border-radius:50%;width:30px;height:30px;display:grid;place-items:center;color:inherit;opacity:.7;position:relative}
+.x::after{content:'';position:absolute;inset:-7px}
+.x:hover{opacity:1;background:#0000000d}
+.typing{flex:1 1 120px;display:flex;gap:6px;align-items:center}
+.typing input{flex:1;border:0;outline:0;padding:6px;min-height:34px;background:none}
+.add{border:0;border-radius:99px;background:var(--accent);color:#fff;font-weight:600;font-size:12.5px;padding:0 12px;min-height:34px;white-space:nowrap}
+.hint{font-size:12.5px;color:var(--sub);margin-top:6px;min-height:18px}
+.hint.bad{color:var(--bad)}
+/* What a chip also catches */
+.also{margin-top:8px;border-radius:12px;background:#f6f6fb;padding:10px 12px;font-size:12.5px;color:var(--sub);display:grid;gap:6px}
+.also b{color:var(--ink);font-weight:600}
+.also .vs{display:flex;flex-wrap:wrap;gap:5px}
+.also .vs i{font-style:normal;background:#fff;border:1px solid var(--line);border-radius:99px;padding:2px 9px;color:var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.row strong{display:block;font-size:14px;font-weight:600}
+.row small{color:var(--sub);font-size:12.5px}
+.sw{flex:none;width:44px;height:26px;border-radius:99px;border:0;padding:3px;background:#c9cbe0;display:flex;position:relative}
+.sw::after{content:'';position:absolute;inset:-9px 0}
+.sw i{width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.sw[aria-checked=true]{background:var(--accent)}.sw[aria-checked=true] i{transform:translateX(18px)}
+details{border-top:1px solid var(--line);padding-top:14px}
+summary{cursor:pointer;color:var(--accent);font-weight:560;font-size:13px;min-height:32px;display:flex;align-items:center}
+details[open] summary{margin-bottom:8px}
+.try{border-top:1px solid var(--line);padding-top:16px;display:grid;gap:8px}
+.try input{border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+.verdict{font-size:13px;font-weight:560;color:var(--sub)}
+.verdict.yes{color:var(--ok)}.verdict.no{color:var(--bad)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media(prefers-reduced-motion:reduce){.chip.new,.chip.flash{animation:none}.sw i{transition:none}}
+@media(max-width:480px){body{padding:0}.card{border-radius:0;min-height:100vh}}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head"><b>1 · Trigger</b><small>Mock: sample content</small></div>
+  <div class="body">
+    <h3>Which comments</h3>
+    <div><span class="lbl" id="replyLbl">Reply to</span>
+      <select aria-labelledby="replyLbl" id="mode"><option value="kw">Comments with these words</option><option value="any">Any comment</option></select></div>
+    <div id="kwWrap">
+      <span class="lbl" id="kwLbl">Keywords</span>
+      <div class="box" id="kw"></div>
+      <p class="hint" id="kwHint"></p>
+      <div class="also" id="also" hidden></div>
+    </div>
+    <div class="row" id="formsRow"><div><strong>Catch other forms of the word</strong><small><bdi>יפה · יפים · יפות</bdi> · <bdi>link · links</bdi></small></div>
+      <button class="sw" role="switch" id="forms" aria-checked="true" aria-label="Catch other forms of the word"><i></i></button></div>
+    <details id="more"><summary>Don’t reply when a comment has…</summary>
+      <div class="box ex" id="ex"></div>
+      <p class="hint" id="exHint"></p>
+    </details>
+    <div class="try"><span class="lbl" id="tryLbl">Try a comment</span>
+      <input id="test" dir="auto" aria-labelledby="tryLbl" placeholder="Type a comment" value="אל המעין 🙏">
+      <p class="verdict" id="verdict" aria-live="polite"></p></div>
+  </div>
+</div>
+<p class="sr" aria-live="polite" id="say"></p>
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const saved = window.claude?.hot?.data
+const s = saved?.kw ? saved : { kw: ['אל המעיין', 'יפה', 'guide'], ex: ['מחיר'], cur: 'אל המעיין', forms: true, any: false }
+window.claude?.hot?.snapshot?.(() => s)
+
+// The matcher, as the app reads words: one ו/י is two, a held letter is one, forms share a core.
+const HE = /^[\u05d0-\u05ea]/
+const FIN = { ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' }
+const reg = (t) => t.replace(/[ךםןףץ]/g, (c) => FIN[c])
+const spell = (t) => HE.test(t) ? t.replace(/([וי])\1+/g, '$1').replace(/(\p{L})\1{2,}/gu, '$1') : t.replace(/(\p{L})\1{2,}/gu, '$1$1')
+const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
+const key = (t) => norm(t).map(spell).join(' ')
+function forms(t) {
+  const out = [reg(t)]
+  if (HE.test(t)) { if (/(ים|ות)$/.test(t) && t.length > 3) out.push(reg(t.slice(0, -2))); else if (t.endsWith('ה') && t.length > 2) out.push(reg(t.slice(0, -1))) }
+  else { if (t.endsWith('ies')) out.push(t.slice(0, -3) + 'y'); if (t.endsWith('es') && t.length > 4) out.push(t.slice(0, -2)); if (/[^s]s$/.test(t) && t.length > 3) out.push(t.slice(0, -1)) }
+  return out
+}
+const PRE = /^(ו?(ש|כש)?([בלכ]|מ?ה?))$/
+function wordHit(w, k, first, last) {
+  w = spell(w); k = spell(k)
+  if (w === k) return w === k && 'same'
+  if (first && HE.test(k) && k.length >= 3 && w.endsWith(k) && PRE.test(w.slice(0, -k.length))) return 'prefix'
+  if (!last || !s.forms) return
+  for (let i = 0; i <= 3 && i < w.length; i++) {
+    if (i && !(first && HE.test(k) && PRE.test(w.slice(0, i)))) continue
+    const rest = w.slice(i), f = forms(k)
+    if (forms(rest).some((x) => f.includes(x)) || (rest.length - k.length > 0 && rest.length - k.length <= 4 && (rest.startsWith(k) || rest.startsWith(reg(k))))) return 'form'
+  }
+}
+function find(text, kw) {
+  const t = norm(text), k = norm(kw)
+  for (let i = 0; i + k.length <= t.length; i++) {
+    let how = 'same'
+    if (k.every((x, j) => { const h = wordHit(t[i + j], x, j === 0, j === k.length - 1); if (h && h !== 'same') how = h; return h }))
+      return { how, raw: t.slice(i, i + k.length).join(' ') }
+  }
+}
+// A few of the words a chip also catches, to show rather than explain.
+function examples(kw) {
+  const k = norm(kw), last = k.at(-1), head = k.slice(0, -1).join(' ')
+  const out = new Set()
+  const put = (w) => out.add((head ? head + ' ' : '') + w)
+  if (HE.test(last)) {
+    // One ו/י inside the word reads as two, and two as one.
+    const one = last.replace(/([וי])\1/, '$1')
+    if (one !== last) put(one)
+    else if (/.[וי]./.test(last)) put(last.replace(/(?<=.)([וי])(?=.)/, '$1$1'))
+    if (k.length === 1) { out.add('ה' + last); out.add('ל' + last) }
+    if (s.forms) { const c = last.replace(/(ה|ים|ות)$/, ''); if (c !== last || last.length >= 3) { const r = reg(c); put(r + 'ים'); put(r + 'ות') } }
+  } else if (s.forms) { put(last.endsWith('s') ? last.slice(0, -1) : last + 's') }
+  out.delete(kw)
+  return [...out].slice(0, 4)
+}
+
+function chips(list, id) {
+  const ex = id === 'ex'
+  $(id).innerHTML = list.map((k) => `<span class="chip" role="listitem" data-k="${esc(k)}" ${!ex && s.cur === k ? 'aria-current="true"' : ''}><span dir="auto" ${ex ? '' : 'data-show'}>${esc(k)}</span><button class="x" aria-label="Remove ${esc(k)}">✕</button></span>`).join('')
+    + `<div class="typing"><input id="${id}In" dir="auto" ${ex ? 'aria-label="Don’t reply when a comment has"' : 'aria-labelledby="kwLbl"'} placeholder="${list.length ? (ex ? 'Add a word' : 'Add another') : (ex ? 'e.g. price' : 'Type a word, press Enter')}" enterkeyhint="done"><button class="add" hidden aria-label="Add">+ Add</button></div>`
+  $(id).setAttribute('role', 'list')
+}
+function render() {
+  $('kwWrap').hidden = $('formsRow').hidden = s.any
+  $('mode').value = s.any ? 'any' : 'kw'
+  chips(s.kw, 'kw'); chips(s.ex, 'ex')
+  $('forms').setAttribute('aria-checked', s.forms)
+  hint('kw', s.kw.length ? 'One word or phrase per chip. Hebrew prefixes count: <bdi>מעיין</bdi> catches <bdi>במעיין</bdi>.' : 'Add at least one keyword.', !s.kw.length)
+  hint('ex', 'A comment with any of these gets no reply.')
+  also(); test()
+}
+function hint(id, text, bad) { $(id + 'Hint').innerHTML = text; $(id + 'Hint').className = 'hint' + (bad ? ' bad' : '') }
+function also() {
+  const k = s.kw.includes(s.cur) ? s.cur : null
+  const v = k && examples(k)
+  $('also').hidden = !v?.length
+  if (v?.length) $('also').innerHTML = `<span><b dir="auto">${esc(k)}</b> also catches</span><div class="vs">${v.map((x) => `<i dir="auto">${esc(x)}</i>`).join('')}</div>`
+}
+function test() {
+  const t = $('test').value
+  const out = $('verdict')
+  if (!norm(t).length) { out.className = 'verdict'; out.textContent = 'Nothing is sent during a test.'; return }
+  const x = s.ex.find((k) => find(t, k))
+  if (x) { out.className = 'verdict no'; out.innerHTML = `No reply: it has “<bdi>${esc(x)}</bdi>”`; return }
+  if (s.any) { out.className = 'verdict yes'; out.textContent = '✓ Replies: this automation answers every comment'; return }
+  for (const k of s.kw) {
+    const h = find(t, k)
+    if (h) { out.className = 'verdict yes'; out.innerHTML = `✓ Replies: “<bdi>${esc(h.raw)}</bdi>” is “<bdi>${esc(k)}</bdi>”` + (h.how === 'prefix' ? ' with a prefix' : h.how === 'form' ? ' in another form' : h.raw !== norm(k).join(' ') ? ' spelled another way' : ''); return }
+  }
+  out.className = 'verdict no'; out.textContent = 'No reply: none of the keywords'
+}
+// Add what was typed: commas or new lines make several chips; a repeat lights up the one there.
+function add(id, text, keep) {
+  const list = s[id]
+  const parts = text.split(/[,،\n]/).map((x) => x.trim()).filter(Boolean)
+  let added = 0, last
+  for (const p of parts) {
+    const dup = list.find((k) => key(k) === key(p))
+    if (dup) { flash(id, dup); hint(id, `“<bdi>${esc(dup)}</bdi>” is already there.`, true); continue }
+    list.push(p); added++; last = p
+  }
+  if (!added) { if (!keep) $(id + 'In').value = ''; return }
+  if (id === 'kw') s.cur = last
+  render()
+  const c = $(id).querySelector(`.chip[data-k="${CSS.escape(last)}"]`); c?.classList.add('new')
+  $('say').textContent = 'Added ' + parts.join(', ')
+  $(id + 'In').focus()
+}
+function flash(id, k) { const c = $(id).querySelector(`.chip[data-k="${CSS.escape(k)}"]`); if (c) { c.classList.remove('flash'); void c.offsetWidth; c.classList.add('flash') } }
+function remove(id, k) {
+  s[id] = s[id].filter((x) => x !== k); if (s.cur === k) s.cur = s.kw.at(-1)
+  render(); $('say').textContent = 'Removed ' + k; $(id + 'In').focus()
+}
+for (const id of ['kw', 'ex']) {
+  const box = $(id)
+  box.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip')
+    if (e.target.closest('.x')) return remove(id, chip.dataset.k)
+    if (e.target.closest('.add')) return add(id, $(id + 'In').value)
+    if (chip && id === 'kw') { s.cur = chip.dataset.k; render(); return }
+    $(id + 'In').focus()
+  })
+  box.addEventListener('input', (e) => {
+    const v = e.target.value
+    if (/[,،\n]/.test(v)) { add(id, v); return }
+    e.target.nextElementSibling.hidden = !v.trim()
+    box.querySelector('.hot')?.classList.remove('hot')
+  })
+  box.addEventListener('keydown', (e) => {
+    const inp = e.target; if (!inp.matches('input')) return
+    if (e.key === 'Enter') { e.preventDefault(); if (inp.value.trim()) add(id, inp.value) }
+    // Backspace on an empty spot: the first press marks the last chip, the second removes it.
+    if (e.key === 'Backspace' && !inp.value && s[id].length) {
+      const last = box.querySelector('.chip:last-of-type')
+      if (last.classList.contains('hot')) remove(id, last.dataset.k)
+      else { last.classList.add('hot'); $('say').textContent = 'Press Backspace again to remove ' + last.dataset.k }
+    }
+  })
+  box.addEventListener('focusout', (e) => {
+    if (e.target.matches('input') && e.target.value.trim() && !box.contains(e.relatedTarget)) add(id, e.target.value, true)
+  })
+  box.addEventListener('paste', (e) => {
+    const t = e.clipboardData?.getData('text') ?? ''
+    if (/[,،\n]/.test(t)) { e.preventDefault(); add(id, e.target.value + t) }
+  })
+}
+$('forms').addEventListener('click', () => { s.forms = !s.forms; render() })
+$('mode').addEventListener('change', (e) => { s.any = e.target.value === 'any'; render() })
+$('test').addEventListener('input', test)
+render()
+}
+</script>
+</body>
+</html>
