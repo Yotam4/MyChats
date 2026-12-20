@@ -553,6 +553,93 @@ test('Hebrew prefixes, endings switch, emoji keywords and explanations', () => {
   assert.equal(explain(r(['מדריך'], { exclusions: ['מחיר'] }), 'המחיר למדריך').excludedBy, 'מחיר')
 })
 
+test('Spelling and word forms, both ways, in Hebrew and English', () => {
+  const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
+    ...rule,
+    keywords: k,
+    exclusions: [],
+    ...extra,
+  })
+  // One ו or י is the same as two, and a held letter is one: always, both ways.
+  assert.ok(matches(r(['אל המעיין']), 'אל המעין'))
+  assert.ok(matches(r(['אל המעין']), 'בהצלחה אל המעיין'))
+  assert.ok(matches(r(['אל המעיין']), 'אללל המעיין'))
+  assert.ok(matches(r(['ואו']), 'ואווו'))
+  assert.ok(matches(r(['link']), 'linkkk'))
+  assert.ok(matches(r(['good']), 'goooood'))
+  assert.ok(!matches(r(['good']), 'god'))
+  assert.ok(matches(r(['מעיין'], { mode: 'exact' }), 'מעין'))
+  assert.equal(explain(r(['מעיין']), 'מעין').via, 'spelling')
+  // Word forms, with the switch: singular, plural and feminine share a core, both ways.
+  const f = { endings: true }
+  for (const [k, t] of [
+    ['יפה', 'יפים'],
+    ['יפה', 'יפות'],
+    ['יפים', 'יפה'],
+    ['יפות', 'יפה'],
+    ['מלך', 'המלכה'],
+    ['ילדים', 'ילד'],
+    ['ילדים', 'ילדי'],
+    ['תמונה', 'תמונת'],
+    ['party', 'parties'],
+    ['classes', 'class'],
+    ['courses', 'course'],
+    ['buses', 'bus'],
+    ['lenses', 'lens'],
+    ['gases', 'gas'],
+    ['houses', 'house'],
+    ['ילדים', 'ילד'],
+    ['תמונה', 'תמונות'],
+    ['יין', 'היין'],
+    ['יין', 'יינות'],
+    ['סבבה', 'סבבבבה'],
+    ['links', 'link'],
+    ['shoes', 'shoe'],
+    ['parties', 'party'],
+  ])
+    assert.ok(matches(r([k], f), t), k + ' → ' + t)
+  assert.equal(explain(r(['יפה'], f), 'יפות').via, 'form')
+  // Without the switch a form is another word; and a shared start is not a form.
+  assert.ok(!matches(r(['יפה']), 'יפים'))
+  assert.ok(!matches(r(['יפה'], f), 'יפו'))
+  assert.ok(!matches(r(['יפה'], f), 'יפן'))
+  assert.ok(!matches(r(['שאלה'], f), 'שלה'))
+  assert.ok(!matches(r(['info'], f), 'information'))
+  // Forms are listed whole, never a shared start: these are other words.
+  for (const [k, t] of [
+    ['כמה', 'לכם'],
+    ['כמה', 'שלכם'],
+    ['יפה', 'כיף'],
+    ['בנות', 'לבן'],
+    ['ימים', 'בים'],
+    ['חנות', 'חן'],
+    ['מתנה', 'ומתן'],
+    ['הזמנה', 'מה הזמן'],
+    ['הדרכה', 'איפה הדרך'],
+    ['תוכנה', 'תוכן'],
+    ['עצה', 'עץ'],
+    ['news', 'whats new'],
+    ['notes', 'not for me'],
+    ['good', 'goddd'],
+    ['pool', 'pollll'],
+    ['ערכות', 'בערך כמה זה עולה'],
+    ['הזמנות', 'לא היה לי הזמן'],
+    ['מתנות', 'שלחתי למתן'],
+    ['מלכות', 'מלך'],
+    ['חברה', 'תייגתי חברים'],
+    ['הזמנה', 'הזמנים'],
+    ['יין', 'בין'],
+    ['יין', 'שינה'],
+    ['יין', 'ינואר'],
+    ['ספרים', 'לספר'],
+    ['שירים', 'לשיר'],
+    ['ערכים', 'בערך'],
+  ])
+    assert.ok(!matches(r([k], f), t), k + ' is not ' + t)
+  // The preview shows what they typed.
+  assert.equal(explain(r(['אל המעין'], { mode: 'exact' }), 'אל המעיין').token, 'אל המעיין')
+})
+
 test('Review round 1: emoji never break words, commands or saved rules', () => {
   const r = (k: string[], extra: Partial<Rule> = {}): Rule => ({
     ...rule,
@@ -608,7 +695,8 @@ test('Review round 2: bare מ needs a long keyword, long comments stay fast', ()
     ),
   )
   const started = performance.now()
-  choose(rules, { ...event, body: long + ' שלום '.repeat(1000) })
+  // Words that pass the cheap reject (they hold the keywords' first letters), behind prefixes.
+  choose(rules, { ...event, body: long + ' והמילים '.repeat(1000) })
   assert.ok(performance.now() - started < 1500, 'choose took ' + (performance.now() - started))
 })
 
