@@ -585,6 +585,8 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['classes', 'class'],
     ['courses', 'course'],
     ['buses', 'bus'],
+    ['houses', 'house'],
+    ['ילדים', 'ילד'],
     ['תמונה', 'תמונות'],
     ['יין', 'היין'],
     ['יין', 'יינות'],
@@ -624,6 +626,12 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['מלכות', 'מלך'],
     ['חברה', 'תייגתי חברים'],
     ['הזמנה', 'הזמנים'],
+    ['יין', 'בין'],
+    ['יין', 'שינה'],
+    ['יין', 'ינואר'],
+    ['ספרים', 'לספר'],
+    ['שירים', 'לשיר'],
+    ['ערכים', 'בערך'],
   ])
     assert.ok(!matches(r([k], f), t), k + ' is not ' + t)
   // The preview shows what they typed.
