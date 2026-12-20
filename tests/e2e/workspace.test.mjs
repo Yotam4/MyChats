@@ -681,6 +681,15 @@ test('Private workspace in Chromium', async (t) => {
       await field('Reply to button 3').fill('חונים בחניון הכחול')
       await visible('Give each button different words.')
       await needsFix('Messages')
+      // On the last step Save stays off, and "Show me" goes back to the button.
+      await click('Next: Go live →')
+      assert.ok(await btn('Save rule').isDisabled())
+      await click('Show the problem')
+      assert.equal(await steps().filter({ hasText: 'Messages' }).getAttribute('aria-current'), 'step')
+      assert.equal(
+        await page.evaluate(() => document.activeElement.getAttribute('aria-label')),
+        'Opening button',
+      )
       await field('Button 3 on the opening message').fill('איפה חונים')
       // Remove the middle one, then add it back: it takes the free id.
       await page.getByRole('button', { name: 'Remove button “רשימת ציוד”' }).click()
@@ -718,7 +727,20 @@ test('Private workspace in Chromium', async (t) => {
         }
         await page.setViewportSize({ width: 1280, height: 900 })
       }
+      // Back and Next walk the steps; Save from the last one opens a step with a missing field.
+      await click('← Trigger')
+      await field('Keywords').fill(' , ,')
+      await click('Next: Messages →')
+      await click('Next: Go live →')
+      await click('Save rule')
+      assert.equal(await steps().filter({ hasText: 'Trigger' }).getAttribute('aria-current'), 'step')
+      assert.equal(
+        await page.evaluate(() => document.activeElement.getAttribute('aria-label')),
+        'Keywords',
+      )
+      await field('Keywords').fill('מסלול')
       await toLast()
+      await visible('3 replies')
       await click('Save rule')
       await settle()
       const toggle = page.getByRole('switch', { name: 'Enable Trail kit' })

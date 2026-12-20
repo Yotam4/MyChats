@@ -2185,8 +2185,8 @@ nav.stepBar {
   border: 0;
   background: none;
   color: var(--accent);
-  padding: 0 4px;
-  min-height: 32px;
+  padding: 0 8px;
+  min-height: 44px;
 }
 .manage {
   gap: 10px;

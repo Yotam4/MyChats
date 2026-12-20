@@ -95,7 +95,12 @@ function showProblem(form: HTMLFormElement | null, message: string) {
     bad = fields.filter((f) => f instanceof HTMLTextAreaElement && f.required && empty(f))
   }
   // Otherwise a count or note in red (too long) names it: go to the field it belongs to.
-  const line = bad.length ? null : form.querySelector<HTMLElement>('.step small.error')
+  // Only a line on the open step: the others are hidden.
+  const line = bad.length
+    ? null
+    : ([...form.querySelectorAll<HTMLElement>('.step small.error')].find(
+        (e) => e.getClientRects().length > 0,
+      ) ?? null)
   const owner = line
     ? (line.id && form.querySelector<HTMLElement>(`[aria-describedby~="${CSS.escape(line.id)}"]`)) ||
       line
@@ -169,9 +174,11 @@ function Editor({
   const bytes = new TextEncoder().encode(r.reply).length
   const messagesBad = rule.steps
     ? stepsProblem(rule.steps, r.reply)
-    : bytes > 1000
-      ? 'The message is too long to send. Shorten it.'
-      : ''
+    : !r.reply.trim()
+      ? 'Write every message before saving.'
+      : bytes > 1000
+        ? 'The message is too long to send. Shorten it.'
+        : ''
   const publicBad = publicProblem(pub, comment)
   const invalid = messagesBad || publicBad
   const STEPS = [
@@ -216,16 +223,17 @@ function Editor({
     },
     {
       label: 'Messages',
+      // From what is saved, not the switches: a step the channel can't send is left out.
       parts: rule.steps
         ? [
             [
-              flow.open && 'Opening',
-              flow.open && flow.gate && 'follow check',
-              flow.open && flow.multi ? flow.more.length + 1 + ' replies' : 'reply',
+              rule.steps.open && 'Opening',
+              rule.steps.gate && 'follow check',
+              rule.steps.open?.more?.length ? rule.steps.open.more.length + 1 + ' replies' : 'reply',
             ]
               .filter(Boolean)
               .join(' → '),
-            ...(flow.remind.on || flow.nudge.on ? ['follow-up'] : []),
+            ...(rule.steps.gate?.remind || rule.steps.final.nudge ? ['follow-up'] : []),
           ]
         : ['One message'],
     },
@@ -319,7 +327,8 @@ function Editor({
           <input
             className="nameField"
             aria-label="Automation name"
-            autoFocus
+            // A saved one opens on its summary: no keyboard over it.
+            autoFocus={!initial.id}
             required
             maxLength={80}
             dir="auto"
@@ -356,6 +365,7 @@ function Editor({
               data-step={0}
               hidden={step !== 0}
               tabIndex={-1}
+              role="group"
               aria-label="Trigger"
             >
               <section className="step">
@@ -478,6 +488,9 @@ function Editor({
                       aria-label="Keywords"
                       aria-describedby="keyword-hint"
                       required
+                      // Commas and spaces alone are no keyword.
+                      pattern=".*[^\s,].*"
+                      title="Enter at least one keyword."
                       dir="auto"
                       value={keys}
                       onChange={(e) => setKeys(e.target.value)}
@@ -533,6 +546,7 @@ function Editor({
               data-step={1}
               hidden={step !== 1}
               tabIndex={-1}
+              role="group"
               aria-label="Messages"
             >
               <StepsEditor
@@ -550,6 +564,7 @@ function Editor({
               data-step={2}
               hidden={step !== 2}
               tabIndex={-1}
+              role="group"
               aria-label={STEPS[2].name}
             >
               {comment && <PublicReplyCard value={pub} set={setPub} />}
