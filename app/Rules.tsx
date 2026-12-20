@@ -187,6 +187,8 @@ function Editor({
     { name: comment ? 'Public reply & go live' : 'Go live', short: 'Go live' },
   ]
   const last = step === STEPS.length - 1
+  // A new automation's empty reply is not yet a mistake: its dot says so, the footer waits for the last step.
+  const said = invalid && !(!rule.steps && !r.reply.trim() && !last) ? invalid : ''
   // What each step still needs: a red dot on its tab.
   const needs = [!any && !rule.keywords.length, !!messagesBad, !!publicBad]
   // Move to a step: open it at its top, or hand over to `then` (which goes to a field).
@@ -489,7 +491,7 @@ function Editor({
                       aria-describedby="keyword-hint"
                       required
                       // Commas and spaces alone are no keyword.
-                      pattern=".*[^\s,].*"
+                      pattern=".*[^\s,،].*"
                       title="Enter at least one keyword."
                       dir="auto"
                       value={keys}
@@ -676,24 +678,24 @@ function Editor({
           </aside>
         </div>
         <footer className="stepFoot">
-          <span className={invalid ? 'error' : undefined} role={invalid ? 'alert' : undefined}>
-            {invalid && (
+          <span className={said ? 'error' : undefined} role={said ? 'alert' : undefined}>
+            {said && (
               <>
-                {invalid}{' '}
+                {said}{' '}
                 <button
                   type="button"
                   className="text showMe"
                   aria-label="Show the problem"
                   onClick={(e) => {
                     const form = e.currentTarget.form
-                    go(messagesBad ? 1 : 2, () => showProblem(form, invalid))
+                    go(messagesBad ? 1 : 2, () => showProblem(form, said))
                   }}
                 >
                   Show me
                 </button>
               </>
             )}
-            {!invalid &&
+            {!said &&
               (!ready
                 ? 'Connect ' + names[r.channel] + ' before going live.'
                 : live

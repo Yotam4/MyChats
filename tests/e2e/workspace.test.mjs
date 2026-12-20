@@ -235,6 +235,14 @@ test('Private workspace in Chromium', async (t) => {
       )
     await field('Keywords').fill('link, קישור')
     await click('Next: Messages →')
+    // The empty reply waits quietly until the last step, where "Show me" goes back to it.
+    assert.equal(await btn('Show the problem').count(), 0)
+    await toLast()
+    await click('Show the problem')
+    assert.equal(
+      await page.evaluate(() => document.activeElement.getAttribute('aria-label')),
+      'Private reply',
+    )
     await page.getByLabel(/^Private reply/).fill(reply)
     await field('Test input').fill('no')
     await visible('No match')
