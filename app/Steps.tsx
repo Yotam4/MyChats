@@ -628,47 +628,54 @@ export function StepsEditor({
                 )}
                 {gate && (
                   <div className="inset">
-                    <label>
-                      Follow message
-                      <textarea
-                        required
-                        rows={3}
-                        dir="auto"
-                        aria-label="Follow message"
-                        aria-describedby="follow-text-count"
-                        value={flow.followText}
-                        onChange={(e) => change({ followText: e.target.value })}
-                        placeholder="Write the follow message"
-                      />
+                    {/* The follow message as one card, its button inside it (ManyChat's block). */}
+                    <div className="msgField">
+                      <label htmlFor="follow-text">Follow message</label>
+                      <div className="msgEdit">
+                        <textarea
+                          id="follow-text"
+                          required
+                          rows={2}
+                          dir="auto"
+                          aria-label="Follow message"
+                          aria-describedby="follow-text-count"
+                          value={flow.followText}
+                          onChange={(e) => change({ followText: e.target.value })}
+                          placeholder="Write the follow message"
+                        />
+                        <div className="btnRow">
+                          <input
+                            required
+                            dir="auto"
+                            aria-label="Follow button"
+                            aria-describedby="follow-button-count"
+                            value={flow.followButton}
+                            onChange={(e) => change({ followButton: e.target.value })}
+                            placeholder="Button title"
+                          />
+                          <Count id="follow-button-count" value={flow.followButton} max={BUTTON_MAX} />
+                          <span />
+                        </div>
+                      </div>
                       <Count id="follow-text-count" value={flow.followText} max={MESSAGE_MAX} />
-                    </label>
-                    <label>
-                      Button
-                      <input
-                        required
-                        dir="auto"
-                        aria-label="Follow button"
-                        aria-describedby="follow-button-count"
-                        value={flow.followButton}
-                        onChange={(e) => change({ followButton: e.target.value })}
-                        placeholder="Button title"
-                      />
-                      <Count id="follow-button-count" value={flow.followButton} max={BUTTON_MAX} />
-                    </label>
-                    <label>
-                      If they tap but don’t follow yet
-                      <textarea
-                        required
-                        rows={2}
-                        dir="auto"
-                        aria-label="If they tap but don’t follow yet"
-                        aria-describedby="again-count"
-                        value={flow.again}
-                        onChange={(e) => change({ again: e.target.value })}
-                        placeholder="Write what they get if they don’t follow yet"
-                      />
+                    </div>
+                    <div className="msgField">
+                      <label htmlFor="again-text">If they tap but don’t follow yet</label>
+                      <div className="msgEdit soft">
+                        <textarea
+                          id="again-text"
+                          required
+                          rows={2}
+                          dir="auto"
+                          aria-label="If they tap but don’t follow yet"
+                          aria-describedby="again-count"
+                          value={flow.again}
+                          onChange={(e) => change({ again: e.target.value })}
+                          placeholder="Write what they get if they don’t follow yet"
+                        />
+                      </div>
                       <Count id="again-count" value={flow.again} max={MESSAGE_MAX} />
-                    </label>
+                    </div>
                     <p className="note">
                       Each tap checks again. After 5 taps we stop answering; a new comment starts over.
                     </p>
@@ -1087,22 +1094,19 @@ export function StepsPreview({
           ),
         )}
       </div>
+      {gate && hit && (
+        // Who the preview plays: one small switch under the chat, like ManyChat's preview tabs.
+        <div className="seg" role="group" aria-label="Preview as">
+          <button type="button" aria-pressed={!follows} onClick={() => setFollows(false)}>
+            Not following
+          </button>
+          <button type="button" aria-pressed={follows} onClick={() => setFollows(true)}>
+            Following
+          </button>
+        </div>
+      )}
       <div className="simBar">
-        {gate && hit ? (
-          <div className="who">
-            This person
-            <span className="seg">
-              <button type="button" aria-pressed={!follows} onClick={() => setFollows(false)}>
-                doesn’t follow
-              </button>
-              <button type="button" aria-pressed={follows} onClick={() => setFollows(true)}>
-                follows
-              </button>
-            </span>
-          </div>
-        ) : (
-          <span />
-        )}
+        <span />
         {(remindOn || nudgeOn) && hit && (
           <button
             type="button"
