@@ -12,6 +12,12 @@ test('Private workspace in Chromium', async (t) => {
   }
   const visible = async (text) => page.getByText(text, { exact: false }).first().waitFor()
   const field = (name) => page.getByLabel(name, { exact: true })
+  // The words in a chip box, in order.
+  const chips = (name) =>
+    page
+      .getByRole('list', { name: name + ': added', exact: true })
+      .locator('.kwText')
+      .allTextContents()
   // The editor is three steps: open one from the step bar, or check its tab for a red dot.
   const steps = () => page.getByRole('navigation', { name: 'Steps' }).getByRole('button')
   const toStep = (name) => steps().filter({ hasText: name }).click()
@@ -268,14 +274,45 @@ test('Private workspace in Chromium', async (t) => {
       // A saved automation opens on its summary, one tap from publishing.
       await visible('Ready to go')
       await click('Edit trigger')
+      // A comma finishes a chip; a word already there lights up instead of repeating.
       await field('Keywords').fill('link, קישור, לינק')
+      await visible('“link” is already there.')
+      assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק'])
+      // Enter adds a chip, and the newest one shows what else it catches, checked by the matcher.
+      await field('Keywords').fill('קורס')
+      await field('Keywords').press('Enter')
+      await visible('also catches')
+      assert.ok((await page.locator('.kwAlso i').allTextContents()).includes('הקורס'))
+      if (process.env.SCREENSHOTS)
+        for (const width of [390, 1280]) {
+          await page.setViewportSize({ width, height: 900 })
+          await page
+            .locator('.kwGroup')
+            .first()
+            .screenshot({
+              path: process.env.SCREENSHOTS + '/chips-' + width + '.png',
+            })
+        }
+      await page.setViewportSize({ width: 1280, height: 900 })
+      // Backspace on the empty field marks the last chip, a second press removes it.
+      await field('Keywords').press('Backspace')
+      assert.equal(await chips('Keywords').then((c) => c.length), 4)
+      await field('Keywords').press('Backspace')
+      assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק'])
+      // Typed and left without Enter: kept as a chip, removed again with its ✕.
+      await field('Keywords').fill('מפה')
+      await field('Automation name').click()
+      assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק', 'מפה'])
+      await btn('Remove מפה').click()
       await toLast()
       await click('Save draft')
       await row.getByTitle('Unpublished changes').waitFor()
       const live = page.getByRole('switch', { name: 'Enable Spring map' })
       assert.equal(await live.getAttribute('aria-checked'), 'true')
       await row.getByRole('button', { name: 'Edit' }).click()
-      assert.equal(await field('Keywords').inputValue(), 'link, קישור, לינק')
+      await click('Edit trigger')
+      assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק'])
+      await toLast()
       await click('Publish changes')
       await visible('Changes published')
       assert.equal(await row.getByTitle('Unpublished changes').count(), 0)
@@ -737,6 +774,7 @@ test('Private workspace in Chromium', async (t) => {
       }
       // Back and Next walk the steps; Save from the last one opens a step with a missing field.
       await click('← Trigger')
+      await btn('Remove מסלול').click()
       await field('Keywords').fill(' , ,')
       await click('Next: Messages →')
       await click('Next: Go live →')

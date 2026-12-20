@@ -2222,3 +2222,193 @@ nav.stepBar {
     min-height: 44px;
   }
 }
+
+/* Keyword chips: chips and the typing spot share one field. */
+.kwGroup {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.kwLabel {
+  font-size: 13px;
+  font-weight: 560;
+}
+.chipField {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.chipBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  cursor: text;
+}
+.chipBox:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.chipBox ul {
+  display: contents;
+  list-style: none;
+}
+.kwChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 34px;
+  padding-inline-start: 4px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: #efedff;
+  color: #3a2fa8;
+  font-size: 14px;
+  font-weight: 560;
+  animation: kwPop 0.18s ease-out;
+}
+.chipBox.block .kwChip {
+  background: #fff1f1;
+  color: #8a2323;
+}
+.kwChip[aria-current='true'] {
+  border-color: var(--accent);
+}
+.kwChip[data-marked] {
+  box-shadow: 0 0 0 2px #c53030;
+}
+.kwChip[data-lit] {
+  animation: kwFlash 0.5s;
+}
+.kwText {
+  margin: 0;
+  padding: 0 4px 0 8px;
+  min-height: 32px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+  line-height: 32px;
+}
+button.kwText {
+  display: block;
+  border-radius: 999px;
+  cursor: pointer;
+}
+button.kwText:hover {
+  background: none;
+}
+.kwX {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+/* A 44px tap around the small ✕. */
+.kwX::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.kwX:hover {
+  opacity: 1;
+  background: #0000000d;
+}
+.kwTyping {
+  flex: 1 1 120px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.kwTyping input,
+.kwTyping input:focus {
+  flex: 1;
+  box-shadow: none;
+  min-width: 0;
+  min-height: 34px;
+  margin: 0;
+  padding: 6px;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 14px;
+}
+.kwAdd,
+.kwAdd:hover {
+  margin: 0;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kwNote.bad {
+  color: #c53030;
+}
+.kwAlso {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f6f6fb;
+  color: var(--sub);
+  font-size: 12.5px;
+}
+.kwAlso b {
+  color: #202139;
+  font-weight: 600;
+}
+.kwAlso div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.kwAlso i {
+  font-style: normal;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #202139;
+}
+@keyframes kwPop {
+  from {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+}
+@keyframes kwFlash {
+  30% {
+    transform: scale(1.08);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kwChip,
+  .kwChip[data-lit] {
+    animation: none;
+  }
+}

@@ -23,6 +23,7 @@ import {
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
+import { alsoCatches, Chips } from './Chips'
 import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
 const fresh: Rule = {
   name: '',
@@ -37,11 +38,6 @@ const fresh: Rule = {
   // New automations catch other forms of a word (יפה, יפים, יפות) unless switched off.
   endings: true,
 }
-const split = (s: string) =>
-  s
-    .split(/[,،\n]/)
-    .map((x) => x.trim())
-    .filter(Boolean)
 function describe(v: Verdict) {
   if (v.excludedBy) return 'Blocked by exclusion “' + v.excludedBy + '”'
   if (!v.matched) return 'No match'
@@ -136,8 +132,10 @@ function Editor({
   const [r, set] = useState(initial)
   const [flow, setFlow] = useState(() => flowOf(initial.steps))
   const [pub, setPub] = useState<Public>(() => publicOf(initial.public_replies))
-  const [keys, setKeys] = useState(initial.keywords.join(', '))
-  const [exclude, setExclude] = useState(initial.exclusions.join(', '))
+  const [keys, setKeys] = useState(initial.keywords)
+  const [exclude, setExclude] = useState(initial.exclusions)
+  // The keyword whose other forms show under the chips: the last one added or tapped.
+  const [shown, show] = useState(initial.keywords.at(-1) ?? '')
   const [test, setTest] = useState('')
   const [items, setItems] = useState<Media[]>([])
   const [problem, warn] = useState('')
@@ -169,8 +167,8 @@ function Editor({
   }
   const rule = {
     ...r,
-    keywords: r.mode === 'any' ? [] : split(keys),
-    exclusions: split(exclude),
+    keywords: r.mode === 'any' ? [] : keys,
+    exclusions: exclude,
     steps: stepsOf(flow, r.channel),
     public_replies: publicReplies(pub, comment),
   }
@@ -295,7 +293,7 @@ function Editor({
         if (!any && !rule.keywords.length)
           throw Error('Enter at least one keyword, or choose any comment.')
         if (![...rule.keywords, ...rule.exclusions].every((s) => normalize(s)))
-          throw Error('Enter valid keywords. Separate phrases with commas.')
+          throw Error('Enter valid keywords.')
         const saved = await api<{ id: string; revision: string }>('save', { rule })
         // If the next step fails, a retry must update this saved rule, not insert another.
         patch(saved)
@@ -488,24 +486,29 @@ function Editor({
                   )}
                 </label>
                 {!any && (
-                  <label>
-                    Keywords
-                    <input
-                      aria-label="Keywords"
-                      aria-describedby="keyword-hint"
+                  <div className="kwGroup">
+                    <span className="kwLabel" aria-hidden>
+                      Keywords
+                    </span>
+                    <Chips
+                      label="Keywords"
+                      values={keys}
+                      change={setKeys}
                       required
-                      // Commas and spaces alone are no keyword.
-                      pattern=".*[^\s,،].*"
-                      title="Enter at least one keyword."
-                      dir="auto"
-                      value={keys}
-                      onChange={(e) => setKeys(e.target.value)}
-                      placeholder="Separate words or phrases with commas"
+                      placeholder="Type a word, press Enter"
+                      empty="Add at least one keyword."
+                      describedBy="keyword-hint"
+                      current={r.mode === 'phrase' ? shown : undefined}
+                      pick={show}
                     />
+                    {r.mode === 'phrase' && keys.includes(shown) && (
+                      <AlsoCatches rule={rule} kw={shown} />
+                    )}
                     <small id="keyword-hint">
-                      Hebrew prefixes count: מדריך also matches המדריך and למדריך.
+                      One word or phrase per chip. Hebrew prefixes count: <bdi>מדריך</bdi> also matches{' '}
+                      <bdi>המדריך</bdi> and <bdi>למדריך</bdi>.
                     </small>
-                  </label>
+                  </div>
                 )}
                 {r.mode === 'phrase' && (
                   <label className="check">
@@ -535,15 +538,19 @@ function Editor({
                       />
                     </label>
                   </div>
-                  <label>
-                    Exclude words or phrases
-                    <input
-                      dir="auto"
-                      value={exclude}
-                      onChange={(e) => setExclude(e.target.value)}
-                      placeholder="Optional"
+                  <div className="kwGroup">
+                    <span className="kwLabel" aria-hidden>
+                      Don’t reply when it has
+                    </span>
+                    <Chips
+                      label="Don’t reply when it has"
+                      values={exclude}
+                      change={setExclude}
+                      tone="block"
+                      placeholder="Optional, e.g. price"
+                      empty={(comment ? 'A comment' : 'A message') + ' with any of these gets no reply.'}
                     />
-                  </label>
+                  </div>
                 </details>
               </section>
             </div>
@@ -941,6 +948,26 @@ export default function Rules({
           ws={ws}
         />
       )}
+    </div>
+  )
+}
+
+// A few words the chosen keyword also catches, each checked with the real matcher.
+function AlsoCatches({ rule, kw }: { rule: Rule; kw: string }) {
+  const words = alsoCatches(rule, kw)
+  if (!words.length) return null
+  return (
+    <div className="kwAlso">
+      <span>
+        <b dir="auto">{kw}</b> also catches
+      </span>
+      <div>
+        {words.map((w) => (
+          <i key={w} dir="auto">
+            {w}
+          </i>
+        ))}
+      </div>
     </div>
   )
 }
