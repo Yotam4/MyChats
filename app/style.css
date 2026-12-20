@@ -1244,30 +1244,47 @@ footer > span {
   gap: 8px;
   flex-wrap: wrap;
 }
-.who {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  font-size: 13px;
-  color: var(--sub);
-}
+/* The preview's follow switch: a small pill, like ManyChat's preview tabs. */
 .seg {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  overflow: hidden;
+  display: flex;
+  width: fit-content;
+  margin: 0 auto 8px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: #e7e7f0;
 }
 .seg button {
+  position: relative;
   border: none;
-  border-radius: 0;
-  min-height: 44px;
-  padding: 4px 12px;
+  border-radius: 999px;
+  min-height: 34px;
+  padding: 4px 14px;
   font-size: 13px;
-  background: white;
+  color: var(--sub);
+  background: none;
+}
+/* The pill looks slim; each half still takes a 44px tap. */
+.seg button::after {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
 }
 .seg button[aria-pressed='true'] {
-  background: #24223d;
-  color: white;
+  background: white;
+  color: #202139;
+  box-shadow: 0 1px 2px #0002;
+}
+/* The message for a tap that comes too early: a lighter card. */
+.msgEdit.soft {
+  border-style: dashed;
+  background: #fbfbfe;
+}
+.msgEdit.soft textarea {
+  min-height: 56px;
+}
+.msgEdit.soft textarea:not([data-bad]) {
+  background: none;
 }
 button.text {
   border: none;
