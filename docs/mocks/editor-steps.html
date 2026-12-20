@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyChats editor steps mock</title>
+<meta name="claude:search" content="An interactive mock of a comment-to-DM automation editor split into three steps: Trigger, Messages, and Public reply and go live. A step bar on top shows progress and problems, Back and Next move between steps, and a live Instagram preview beside it switches between the post, the comments and the DM to match the step, like ManyChat's quick automation.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--bad:#c53030;--ok:#2f7d4f}
+:root[data-theme=dark]{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#2a2c4a;color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh;padding:24px 16px}
+h2,h3,p{margin:0}
+button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 13px}
+input,textarea,select{width:100%}
+textarea{resize:vertical}
+button{cursor:pointer;font-weight:550}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #9286ff;outline-offset:1px}
+label{display:grid;gap:6px;font-size:13px;font-weight:560}
+label small{font-weight:400;color:var(--sub)}
+.modal{max-width:1080px;margin:0 auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0005;display:flex;flex-direction:column;min-height:min(860px,94vh)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--line)}
+.top input{border:0;padding:4px 0;font-size:19px;font-weight:650;max-width:360px}
+.top input:focus-visible{outline:0;box-shadow:inset 0 -2px 0 var(--accent)}
+.top small{color:var(--sub);white-space:nowrap}
+/* Step bar */
+.bar{display:flex;gap:4px;padding:10px 20px;border-bottom:1px solid var(--line);background:#fafafd;overflow-x:auto}
+.tab{display:flex;align-items:center;gap:8px;border:0;background:none;border-radius:99px;padding:6px 14px 6px 6px;min-height:44px;color:var(--sub);white-space:nowrap;flex:none}
+.tab b{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:#e7e7f0;font-size:12.5px;color:var(--sub)}
+.tab[aria-current=step]{background:#efedff;color:var(--ink)}
+.tab[aria-current=step] b{background:var(--accent);color:#fff}
+.tab.done b{background:#e3f3ea;color:var(--ok)}
+.tab .dot{width:7px;height:7px;border-radius:50%;background:var(--bad)}
+.line{flex:1 1 16px;min-width:12px;align-self:center;height:1px;background:var(--line)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:1}
+.edit{padding:22px 24px 28px;display:grid;gap:16px;align-content:start}
+.edit h3{font-size:17px;font-weight:650}
+.edit .lead{color:var(--sub);font-size:13px;margin-top:-10px}
+.posts{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.post{flex:none;width:78px;height:98px;border-radius:10px;border:2px solid transparent;padding:0;overflow:hidden;background:linear-gradient(160deg,#4b5d8a,#1d2340)}
+.post:nth-child(2){background:linear-gradient(160deg,#8aa0b8,#556)}
+.post:nth-child(3){background:linear-gradient(160deg,#c9a46b,#6b4f2c)}
+.post:nth-child(4){background:linear-gradient(160deg,#6aa58a,#2b4c3d)}
+.post[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px #fff inset}
+.row{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.row strong{display:block;font-size:14.5px;font-weight:620}
+.row small{color:var(--sub);font-size:12.5px}
+.sw{flex:none;width:44px;height:26px;border-radius:99px;border:0;padding:3px;background:#c9cbe0;display:flex}
+.sw i{width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .15s}
+.sw[aria-checked=true]{background:var(--accent)}.sw[aria-checked=true] i{transform:translateX(18px)}
+.card{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.card textarea{border:0;border-radius:0;min-height:64px}
+.card textarea:focus-visible,.card input:focus-visible{outline:0;background:#fbfaff}
+.card input{border:0;border-top:1px solid var(--line);border-radius:0;text-align:center;color:var(--accent);font-weight:600}
+.card input.url{color:var(--sub);font-size:12.5px;border-top:0;padding-top:0;direction:ltr}
+.bad{box-shadow:inset 0 0 0 2px var(--bad);background:#fff6f6}
+.part{border-top:1px solid var(--line);padding-top:16px;display:grid;gap:12px}
+.sum{display:grid;gap:8px;border:1px solid var(--line);border-radius:14px;padding:14px}
+.sum div{display:flex;justify-content:space-between;gap:12px;font-size:13px}
+.sum span{color:var(--sub)}
+.sum button{border:0;background:none;color:var(--accent);padding:0;font-size:13px}
+/* Preview */
+.prev{background:#f3f3fa;border-inline-start:1px solid var(--line);padding:22px 24px;display:grid;gap:12px;align-content:start;justify-items:center}
+.prev h3{font-size:16px;font-weight:650;justify-self:start}
+.phone{background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;max-width:360px;width:100%;min-height:420px}
+.who{display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.ig{width:34px;height:34px;border-radius:10px;background:linear-gradient(45deg,#f9a03f,#e1306c 50%,#833ab4)}
+.who b{display:block;font-size:14px}.who small{color:var(--sub);font-size:12px}
+.pane{padding:14px;display:grid;gap:8px;align-content:start}
+.pic{height:220px;border-radius:10px;background:linear-gradient(160deg,#4b5d8a,#1d2340)}
+.meta{text-align:center;font-size:11.5px;color:var(--sub)}
+.them{max-width:80%;padding:8px 12px;border-radius:16px;background:#efeff4;justify-self:start}
+.cm{display:flex;gap:8px;align-items:flex-start;font-size:13px}.cm i{width:26px;height:26px;border-radius:50%;background:#dcdce6;flex:none}
+.cm.reply{margin-inline-start:34px}
+.msg{width:220px;max-width:85%;border:1px solid var(--line);border-radius:16px;overflow:hidden;justify-self:start}
+.msg p{padding:8px 12px;white-space:pre-wrap}
+.msg span{display:block;text-align:center;border-top:1px solid var(--line);padding:9px;color:var(--accent);font-weight:600}
+.seg{display:flex;background:#e7e7f0;border-radius:99px;padding:3px;gap:2px}
+.seg button{border:0;border-radius:99px;padding:6px 14px;min-height:34px;background:none;color:var(--sub);font-size:13px}
+.seg button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0002}
+/* Footer */
+.foot{display:flex;align-items:center;gap:10px;padding:12px 24px;border-top:1px solid var(--line);position:sticky;bottom:0;background:#fff;z-index:2}
+.foot .msgline{flex:1;color:var(--sub);font-size:13px}
+.foot .msgline.err{color:var(--bad)}
+.foot .msgline button{border:0;background:none;padding:0;color:inherit;font-weight:650;text-decoration:underline}
+.primary{background:var(--accent);color:#fff;border-color:transparent}
+.primary:disabled{opacity:.5;cursor:default}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){.sw i{transition:none}}
+@media(max-width:760px){body{padding:0}.modal{border-radius:0;min-height:100vh}.grid{grid-template-columns:minmax(0,1fr)}.prev{border-inline-start:0;border-top:1px solid var(--line)}.tab span{display:none}.tab[aria-current=step] span{display:inline}.foot{flex-wrap:wrap}.foot .msgline{flex-basis:100%}}
+</style>
+</head>
+<body>
+<div class="modal">
+  <div class="top"><input id="name" aria-label="Automation name" value="מסלול: שליחת המפה"><small>Mock: sample content</small></div>
+  <nav class="bar" aria-label="Steps" id="bar"></nav>
+  <div class="grid">
+    <section class="edit" id="edit"></section>
+    <section class="prev" aria-label="Live preview">
+      <h3>Live preview</h3>
+      <div class="phone"><div class="who"><span class="ig"></span><div><b>@ela.maayan</b><small id="whoSub">Post</small></div></div><div class="pane" id="pane"></div></div>
+      <div class="seg" role="group" aria-label="Show"><button data-v="post">Post</button><button data-v="comments">Comments</button><button data-v="dm">DM</button></div>
+    </section>
+  </div>
+  <div class="foot">
+    <span class="msgline" id="line"></span>
+    <button id="back">Back</button>
+    <button id="next" class="primary">Next</button>
+  </div>
+</div>
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const saved = window.claude?.hot?.data
+let s = saved?.step !== undefined ? saved : {
+  step: 0, view: 'post', post: 0, which: 'keywords', keywords: 'מסלול, מפה',
+  openText: 'היי! לחצו למטה ואשלח לכם את הקישור 👇', openButton: 'שלחו לי את הקישור',
+  gate: false, reply: 'הנה כל מה שצריך למסלול 👇', label: 'למפה', url: 'https://example.com/map',
+  pub: true, pubText: 'שלחנו לך הודעה בפרטי 📩', live: false,
+}
+window.claude?.hot?.snapshot?.(() => s)
+const STEPS = [
+  { name: 'Trigger', view: 'post' },
+  { name: 'Messages', view: 'dm' },
+  { name: 'Public reply & go live', view: 'comments' },
+]
+// What blocks each step: shown as a red dot on its tab and in the footer.
+const problems = () => [
+  s.which === 'keywords' && !s.keywords.trim() ? { step: 0, id: 'keywords', text: 'Add at least one keyword.' } : null,
+  !s.openText.trim() ? { step: 1, id: 'openText', text: 'Write the opening message.' } : null,
+  !s.openButton.trim() ? { step: 1, id: 'openButton', text: 'Give every button a title.' } : null,
+  !s.reply.trim() ? { step: 1, id: 'reply', text: 'Write the message with the link.' } : null,
+  !s.label.trim() ? { step: 1, id: 'label', text: 'Give every button a title.' } : null,
+  s.pub && !s.pubText.trim() ? { step: 2, id: 'pubText', text: 'Write a public reply, or turn it off.' } : null,
+].filter(Boolean)
+const sw = (id, on, label) => `<button class="sw" role="switch" id="${id}" aria-checked="${on}" aria-label="${label}"><i></i></button>`
+const field = (id, attrs = '') => `id="${id}" dir="auto" ${attrs} value="${esc(s[id])}"`
+function editor() {
+  if (s.step === 0) return `<h3>When someone comments on</h3>
+    <div class="posts" role="group" aria-label="Post or Reel">${[0, 1, 2, 3].map((i) => `<button class="post" data-post="${i}" aria-pressed="${s.post === i}" aria-label="Post ${i + 1}"></button>`).join('')}</div>
+    <label>Reply to<select id="which"><option value="keywords" ${s.which === 'keywords' ? 'selected' : ''}>Comments with keywords</option><option value="any" ${s.which === 'any' ? 'selected' : ''}>Any comment</option></select></label>
+    ${s.which === 'keywords' ? `<label>Keywords <small>Separate with commas. Keyword chips come in a later step.</small><input ${field('keywords')}></label>` : ''}`
+  if (s.step === 1) return `<h3>They will get</h3><p class="lead">The opening message, then the link after they tap.</p>
+    <div class="card"><textarea id="openText" rows="2" dir="auto" aria-label="Opening message">${esc(s.openText)}</textarea><input ${field('openButton', 'aria-label="Opening button" placeholder="Button title"')}></div>
+    <div class="row"><div><strong>Ask them to follow first</strong><small>They get the link only after they follow you.</small></div>${sw('gate', s.gate, 'Ask to follow first')}</div>
+    <div class="part"><h3>And then they get</h3>
+    <div class="card"><textarea id="reply" rows="2" dir="auto" aria-label="Message with the link">${esc(s.reply)}</textarea><input ${field('label', 'aria-label="Button 1 label" placeholder="Button title"')}><input class="url" ${field('url', 'aria-label="Button 1 link"')}></div></div>`
+  return `<div class="row"><div><strong>Reply publicly too</strong><small>Under their comment, next to the DM.</small></div>${sw('pub', s.pub, 'Reply publicly too')}</div>
+    ${s.pub ? `<label>Public reply<input ${field('pubText')}></label>` : ''}
+    <div class="part"><h3>Ready to go</h3>
+    <div class="sum">
+      <div><span>Trigger</span><b dir="auto">${s.which === 'any' ? 'Any comment' : esc(s.keywords || '—')} · Post ${s.post + 1}</b><button data-go="0">Edit</button></div>
+      <div><span>Messages</span><b>Opening → ${s.gate ? 'follow check → ' : ''}link</b><button data-go="1">Edit</button></div>
+      <div><span>Public reply</span><b>${s.pub ? 'On' : 'Off'}</b><button data-go="2">Edit</button></div>
+    </div></div>`
+}
+function preview() {
+  const v = s.view
+  document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v))
+  $('whoSub').textContent = { post: 'Post', comments: 'Comments', dm: 'Direct message' }[v]
+  const kw = s.which === 'any' ? 'יפה!' : (s.keywords.split(',')[0] || '').trim() || '…'
+  $('pane').innerHTML = v === 'post'
+    ? `<div class="pic" style="background:${getComputedStyle(document.querySelectorAll('.post')[s.post] || document.body).backgroundImage}"></div><p class="meta">Comments on this post start the automation.</p>`
+    : v === 'comments'
+      ? `<div class="cm"><i></i><span dir="auto"><b>dana.k</b> ${esc(kw)}</span></div>${s.pub ? `<div class="cm reply"><i></i><span dir="auto"><b>ela.maayan</b> ${esc(s.pubText)}</span></div>` : ''}`
+      : `<span class="meta">Private reply</span><div class="msg"><p dir="auto">${esc(s.openText)}</p><span dir="auto">${esc(s.openButton || 'Button title')}</span></div><div class="them" style="justify-self:end;background:var(--accent);color:#fff" dir="auto">${esc(s.openButton || '…')}</div><div class="msg"><p dir="auto">${esc(s.reply)}</p><span dir="auto">${esc(s.label || 'Button title')} ↗</span></div>`
+}
+function bar() {
+  const p = problems()
+  $('bar').innerHTML = STEPS.map((st, i) => {
+    const bad = p.some((x) => x.step === i)
+    const done = i < s.step && !bad
+    return (i ? '<span class="line"></span>' : '') + `<button class="tab${done ? ' done' : ''}" data-go="${i}" ${i === s.step ? 'aria-current="step"' : ''}><b>${done ? '✓' : i + 1}</b><span>${st.name}</span>${bad ? '<i class="dot" aria-label="needs a fix"></i>' : ''}</button>`
+  }).join('')
+}
+function foot() {
+  const p = problems()
+  const last = s.step === STEPS.length - 1
+  $('back').hidden = s.step === 0
+  $('next').textContent = last ? (s.live ? 'Live ✓' : 'Go live') : 'Next'
+  $('next').disabled = last && (p.length > 0 || s.live)
+  const here = p.find((x) => x.step === s.step) || (last && p[0])
+  $('line').className = 'msgline' + (here ? ' err' : '')
+  $('line').innerHTML = here ? `${esc(here.text)} <button id="show">Show me</button>` : s.live ? 'Live. Edits wait as a draft until you publish.' : 'Off. Nothing is sent until it goes live.'
+}
+function render(focus) {
+  $('edit').innerHTML = editor()
+  bar(); foot(); preview()
+  if (focus) { const el = $(focus); el?.focus(); el?.classList.add('bad') }
+}
+function go(i, focus) { s.step = i; s.view = STEPS[i].view; render(focus); if (!focus) $('edit').querySelector('input,textarea,select,button')?.focus({ preventScroll: true }) }
+$('edit').addEventListener('input', (e) => { const t = e.target; if (t.id in s) { s[t.id] = t.value; t.classList.remove('bad'); bar(); foot(); preview() } })
+$('name').addEventListener('input', () => {})
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return
+  if (b.dataset.go) go(+b.dataset.go)
+  else if (b.dataset.post) { s.post = +b.dataset.post; s.view = 'post'; render() }
+  else if (b.dataset.v) { s.view = b.dataset.v; preview() }
+  else if (b.classList.contains('sw')) { s[b.id] = !s[b.id]; render() }
+  else if (b.id === 'back') go(s.step - 1)
+  else if (b.id === 'next') { if (s.step < STEPS.length - 1) go(s.step + 1); else { s.live = true; foot() } }
+  else if (b.id === 'show') { const x = problems().find((x) => x.step === s.step) || problems()[0]; go(x.step, x.id) }
+})
+document.addEventListener('change', (e) => { if (e.target.id === 'which') { s.which = e.target.value; render() } })
+render()
+}
+</script>
+</body>
+</html>
