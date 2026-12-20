@@ -585,6 +585,8 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['classes', 'class'],
     ['courses', 'course'],
     ['buses', 'bus'],
+    ['lenses', 'lens'],
+    ['gases', 'gas'],
     ['houses', 'house'],
     ['ילדים', 'ילד'],
     ['תמונה', 'תמונות'],

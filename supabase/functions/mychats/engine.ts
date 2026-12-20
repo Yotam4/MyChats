@@ -228,9 +228,11 @@ function forms(k: string): string[] {
     else if (/(x|z|ch|sh|ss)es$/.test(k)) out.push(k.slice(0, -2))
     // buses → bus, houses → house
     else if (k.endsWith('uses')) out.push(k.slice(0, -2), k.slice(0, -1))
-    // courses → course, cases → case
-    else if (k.endsWith('ses')) out.push(k.slice(0, -1))
-    else if (k.endsWith('s') && !k.endsWith('ss')) out.push(k.slice(0, -1))
+    // courses → course, cases → case; lenses, gases, aliases → lens, gas, alias
+    else if (k.endsWith('ses')) {
+      out.push(k.slice(0, -1))
+      if (/(as|is|ns)es$/.test(k)) out.push(k.slice(0, -2))
+    } else if (k.endsWith('s') && !k.endsWith('ss')) out.push(k.slice(0, -1))
   }
   return out
 }
