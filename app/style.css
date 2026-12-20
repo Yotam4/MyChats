@@ -2255,8 +2255,16 @@ nav.stepBar {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .chipBox ul {
-  display: contents;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
   list-style: none;
+  max-width: 100%;
+}
+.chipBox ul:empty {
+  display: none;
 }
 .kwChip {
   display: inline-flex;
@@ -2276,7 +2284,7 @@ nav.stepBar {
   background: #fff1f1;
   color: #8a2323;
 }
-.kwChip[aria-current='true'] {
+.kwChip[data-current] {
   border-color: var(--accent);
 }
 .kwChip[data-marked] {

@@ -23,7 +23,7 @@ import {
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
-import { alsoCatches, Chips } from './Chips'
+import { alsoCatches, Chips, dedupe } from './Chips'
 import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
 const fresh: Rule = {
   name: '',
@@ -132,8 +132,8 @@ function Editor({
   const [r, set] = useState(initial)
   const [flow, setFlow] = useState(() => flowOf(initial.steps))
   const [pub, setPub] = useState<Public>(() => publicOf(initial.public_replies))
-  const [keys, setKeys] = useState(initial.keywords)
-  const [exclude, setExclude] = useState(initial.exclusions)
+  const [keys, setKeys] = useState(() => dedupe(initial.keywords))
+  const [exclude, setExclude] = useState(() => dedupe(initial.exclusions))
   // The keyword whose other forms show under the chips: the last one added or tapped.
   const [shown, show] = useState(initial.keywords.at(-1) ?? '')
   const [test, setTest] = useState('')
@@ -487,9 +487,6 @@ function Editor({
                 </label>
                 {!any && (
                   <div className="kwGroup">
-                    <span className="kwLabel" aria-hidden>
-                      Keywords
-                    </span>
                     <Chips
                       label="Keywords"
                       values={keys}
@@ -539,9 +536,6 @@ function Editor({
                     </label>
                   </div>
                   <div className="kwGroup">
-                    <span className="kwLabel" aria-hidden>
-                      Don’t reply when it has
-                    </span>
                     <Chips
                       label="Don’t reply when it has"
                       values={exclude}

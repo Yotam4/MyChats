@@ -297,6 +297,7 @@ test('Private workspace in Chromium', async (t) => {
       // Backspace on the empty field marks the last chip, a second press removes it.
       await field('Keywords').press('Backspace')
       assert.equal(await chips('Keywords').then((c) => c.length), 4)
+      assert.equal(await page.locator('.kwChip[data-marked]').textContent(), 'קורס')
       await field('Keywords').press('Backspace')
       assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק'])
       // Typed and left without Enter: kept as a chip, removed again with its ✕.
@@ -304,6 +305,17 @@ test('Private workspace in Chromium', async (t) => {
       await field('Automation name').click()
       assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק', 'מפה'])
       await btn('Remove מפה').click()
+      // Escape clears what was typed and keeps the editor open.
+      await field('Keywords').fill('טיוטה')
+      await field('Keywords').press('Escape')
+      assert.equal(await field('Keywords').inputValue(), '')
+      assert.deepEqual(await chips('Keywords'), ['link', 'קישור', 'לינק'])
+      // Words that block a reply are chips too.
+      await page.getByText('Matching options').click()
+      await field('Don’t reply when it has').fill('מחיר, price')
+      assert.deepEqual(await chips('Don’t reply when it has'), ['מחיר', 'price'])
+      await btn('Remove price').click()
+      assert.deepEqual(await chips('Don’t reply when it has'), ['מחיר'])
       await toLast()
       await click('Save draft')
       await row.getByTitle('Unpublished changes').waitFor()
@@ -781,7 +793,7 @@ test('Private workspace in Chromium', async (t) => {
       await click('Save rule')
       assert.equal(await steps().filter({ hasText: 'Trigger' }).getAttribute('aria-current'), 'step')
       assert.equal(
-        await page.evaluate(() => document.activeElement.getAttribute('aria-label')),
+        await page.evaluate(() => document.activeElement.labels?.[0]?.textContent),
         'Keywords',
       )
       await field('Keywords').fill('מסלול')
