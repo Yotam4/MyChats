@@ -190,11 +190,9 @@ type Via = 'whole' | 'prefix' | 'ending' | 'spelling' | 'form'
 const FINALS: Record<string, string> = { ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' }
 const stem = (kw: string) => kw.replace(/[ךםןףץ]$/, (c) => FINALS[c])
 const regular = (t: string) => t.replace(/[ךםןףץ]/g, (c) => FINALS[c])
-// Spelling: in Hebrew one ו or י is the same as two (מעין, מעיין), and a letter held
-// three times or more is one (אללל). Both sides are read this way.
-const spell = (t: string) =>
-  HEBREW.test(t) ? t.replace(/([וי])\1+/g, '$1').replace(/(\p{L})\1{2,}/gu, '$1') : t
-// A letter held three times or more (linkkk, goooood) may stand for one or two of it.
+// Spelling: in Hebrew one ו or י is the same as two (מעין, מעיין). Both sides are read this way.
+const spell = (t: string) => (HEBREW.test(t) ? t.replace(/([וי])\1+/g, '$1') : t)
+// A letter held three times or more (אללל, סבבבבה, linkkk, goooood) may stand for one or two of it.
 const unheld = (t: string) =>
   /(\p{L})\1{2,}/u.test(t)
     ? [t.replace(/(\p{L})\1{2,}/gu, '$1'), t.replace(/(\p{L})\1{2,}/gu, '$1$1')]
@@ -208,15 +206,18 @@ function forms(k: string): string[] {
   const n = [...k].length
   if (HEBREW.test(k)) {
     if (k.endsWith('ה') && n >= 3) {
-      // יפה → יפים, יפות; תמונה → תמונת
+      // יפה → יפות, יפים; תמונה → תמונות, תמונת. A longer noun keeps its own plural:
+      // חברה is not חברים, הזמנה is not הזמנים.
       const core = k.slice(0, -1)
-      out.push(core + 'ים', core + 'ות')
-      if (n >= 4) out.push(core + 'ת')
+      out.push(core + 'ות')
+      if (n === 3) out.push(core + 'ים')
+      else out.push(core + 'ת')
     } else if ((k.endsWith('ים') || k.endsWith('ות')) && n >= 4) {
-      // יפים ↔ יפות → יפה; ילדים → ילד, ילדי
+      // יפים ↔ יפות → יפה; ילדים → ילד, ילדי. Only ים drops to the bare word:
+      // ערכות is not בערך, הזמנות is not הזמן.
       const core = k.slice(0, -2)
       out.push(core + 'ה', core + (k.endsWith('ים') ? 'ות' : 'ים'))
-      if (n >= 5) out.push(final(core), core + 'י')
+      if (n >= 5 && k.endsWith('ים')) out.push(final(core), core + 'י')
     }
   } else if (/^\p{L}+$/u.test(k) && n >= 4 && /[^aeiou]y$/.test(k)) {
     // party → parties (the endings check can't: the y goes)
@@ -224,20 +225,39 @@ function forms(k: string): string[] {
   } else if (/^\p{L}+$/u.test(k) && n >= 5) {
     // parties → party; classes, wishes, boxes → class, wish, box; shoes, notes → shoe, note
     if (k.endsWith('ies')) out.push(k.slice(0, -3) + 'y')
-    else if (/(s|x|z|ch|sh)es$/.test(k)) out.push(k.slice(0, -2))
+    else if (/(x|z|ch|sh)es$/.test(k)) out.push(k.slice(0, -2))
+    // buses → bus, courses → course
+    else if (k.endsWith('ses')) out.push(k.slice(0, -2), k.slice(0, -1))
     else if (k.endsWith('s') && !k.endsWith('ss')) out.push(k.slice(0, -1))
   }
   return out
 }
 // A keyword word, read once: a comment is checked against every keyword of every rule.
-type Want = { k: string; size: number; hebrew: boolean; forms: string[]; number: boolean }
+// size: as spelled, for counting extra letters; gate: as written, for what a word may take
+// (יין keeps its prefixes and endings though it reads ין; בין stays without).
+type Want = {
+  k: string
+  size: number
+  gate: number
+  hebrew: boolean
+  forms: string[]
+  number: boolean
+}
 const wants = new Map<string, Want>()
 function want(kw: string): Want {
   let w = wants.get(kw)
   if (!w) {
     const k = spell(kw)
     const size = [...k].length
-    w = { k, size, hebrew: size >= 3 && HEBREW.test(k), forms: forms(k), number: /^\p{N}+$/u.test(k) }
+    const gate = [...kw].length
+    w = {
+      k,
+      size,
+      gate,
+      hebrew: gate >= 3 && HEBREW.test(k),
+      forms: forms(k),
+      number: /^\p{N}+$/u.test(k),
+    }
     if (wants.size > 5000) wants.clear()
     wants.set(kw, w)
   }
@@ -256,13 +276,13 @@ function tokenHit(
 ): Via | undefined {
   if (word === kw) return 'whole'
   if (isEmoji(kw)) return
-  const { k, size, forms, number } = want(kw)
+  const { k, size, gate, forms, number } = want(kw)
   const hebrew = first && want(kw).hebrew
   if (w === k || unheld(w).includes(k)) return 'spelling'
   // A bare מ ("from") before a short word is usually part of another word (מקום, מספר).
-  const prefix = (head: string) => PREFIX.test(head) && (size >= 4 || !head.endsWith('מ'))
+  const prefix = (head: string) => PREFIX.test(head) && (gate >= 4 || !head.endsWith('מ'))
   if (hebrew && w.endsWith(k) && prefix(w.slice(0, -k.length))) return 'prefix'
-  if (!last || !endings || size < 3 || number) return
+  if (!last || !endings || gate < 3 || number) return
   for (let i = 0; i <= 4 && i < w.length; i++) {
     if (i && !(hebrew && prefix(w.slice(0, i)))) continue
     const rest = w.slice(i)

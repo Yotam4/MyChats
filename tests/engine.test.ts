@@ -583,6 +583,12 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['תמונה', 'תמונת'],
     ['party', 'parties'],
     ['classes', 'class'],
+    ['courses', 'course'],
+    ['buses', 'bus'],
+    ['תמונה', 'תמונות'],
+    ['יין', 'היין'],
+    ['יין', 'יינות'],
+    ['סבבה', 'סבבבבה'],
     ['links', 'link'],
     ['shoes', 'shoe'],
     ['parties', 'party'],
@@ -612,6 +618,12 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['notes', 'not for me'],
     ['good', 'goddd'],
     ['pool', 'pollll'],
+    ['ערכות', 'בערך כמה זה עולה'],
+    ['הזמנות', 'לא היה לי הזמן'],
+    ['מתנות', 'שלחתי למתן'],
+    ['מלכות', 'מלך'],
+    ['חברה', 'תייגתי חברים'],
+    ['הזמנה', 'הזמנים'],
   ])
     assert.ok(!matches(r([k], f), t), k + ' is not ' + t)
   // The preview shows what they typed.
