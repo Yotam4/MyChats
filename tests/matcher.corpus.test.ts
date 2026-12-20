@@ -30,7 +30,7 @@ const rules: Record<string, Rule> = {
   // Real comments from the owner's account: the app's name, spelled with one י or two.
   app: { ...base, keywords: ['אל המעיין'] },
   pretty: { ...base, keywords: ['יפה'], endings: true },
-  queen: { ...base, keywords: ['מלכה'], endings: true },
+  queen: { ...base, keywords: ['מלך'], endings: true },
 }
 const rows: { rule: string; text: string; expect: boolean }[] = JSON.parse(
   readFileSync('tests/fixtures/comments.json', 'utf8'),

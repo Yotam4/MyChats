@@ -577,11 +577,14 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
     ['יפה', 'יפות'],
     ['יפים', 'יפה'],
     ['יפות', 'יפה'],
-    ['מלכה', 'מלך'],
     ['מלך', 'המלכה'],
+    ['ילדים', 'ילד'],
+    ['ילדים', 'ילדי'],
+    ['תמונה', 'תמונת'],
+    ['party', 'parties'],
+    ['classes', 'class'],
     ['links', 'link'],
     ['shoes', 'shoe'],
-    ['party', 'parties'],
     ['parties', 'party'],
   ])
     assert.ok(matches(r([k], f), t), k + ' → ' + t)
@@ -592,6 +595,27 @@ test('Spelling and word forms, both ways, in Hebrew and English', () => {
   assert.ok(!matches(r(['יפה'], f), 'יפן'))
   assert.ok(!matches(r(['שאלה'], f), 'שלה'))
   assert.ok(!matches(r(['info'], f), 'information'))
+  // Forms are listed whole, never a shared start: these are other words.
+  for (const [k, t] of [
+    ['כמה', 'לכם'],
+    ['כמה', 'שלכם'],
+    ['יפה', 'כיף'],
+    ['בנות', 'לבן'],
+    ['ימים', 'בים'],
+    ['חנות', 'חן'],
+    ['מתנה', 'ומתן'],
+    ['הזמנה', 'מה הזמן'],
+    ['הדרכה', 'איפה הדרך'],
+    ['תוכנה', 'תוכן'],
+    ['עצה', 'עץ'],
+    ['news', 'whats new'],
+    ['notes', 'not for me'],
+    ['good', 'goddd'],
+    ['pool', 'pollll'],
+  ])
+    assert.ok(!matches(r([k], f), t), k + ' is not ' + t)
+  // The preview shows what they typed.
+  assert.equal(explain(r(['אל המעין'], { mode: 'exact' }), 'אל המעיין').token, 'אל המעיין')
 })
 
 test('Review round 1: emoji never break words, commands or saved rules', () => {
@@ -649,7 +673,8 @@ test('Review round 2: bare מ needs a long keyword, long comments stay fast', ()
     ),
   )
   const started = performance.now()
-  choose(rules, { ...event, body: long + ' שלום '.repeat(1000) })
+  // Words that pass the cheap reject (they hold the keywords' first letters), behind prefixes.
+  choose(rules, { ...event, body: long + ' והמילים '.repeat(1000) })
   assert.ok(performance.now() - started < 1500, 'choose took ' + (performance.now() - started))
 })
 

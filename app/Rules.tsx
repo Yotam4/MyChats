@@ -514,7 +514,7 @@ function Editor({
                       checked={!!r.endings}
                       onChange={(e) => patch({ endings: e.target.checked })}
                     />
-                    Also match other forms of the word (יפה → יפים, יפות · מלכה → מלך · link ↔ links)
+                    Also match other forms of the word (יפה ↔ יפים, יפות · מלך → מלכה · link ↔ links)
                   </label>
                 )}
                 <details open={!!r.exclusions.length || r.priority !== 50}>

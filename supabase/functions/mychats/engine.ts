@@ -158,20 +158,26 @@ export function normalize(text: string) {
 }
 const isEmoji = (t: string) => EMOJI.test(t)
 // Split once per text: a comment is read for every keyword of every rule.
-type Split = { all: string[]; words: string[]; allText: string; wordText: string; rough: string }
+// spelled: each word as `spell` reads it; hay: those words with regular letters, for the cheap reject.
+// plain: spelled with regular letters, where the cheap checks look.
+type Split = {
+  all: string[]
+  words: string[]
+  spelled: string[]
+  plain: string[]
+  allText: string
+  hay: string
+}
 const memo = new Map<string, Split>()
 function split(text: string): Split {
   let hit = memo.get(text)
   if (!hit) {
     const all = normalize(text).split(' ').filter(Boolean)
     const words = all.filter((t) => !isEmoji(t))
-    hit = {
-      all,
-      words,
-      allText: ' ' + all.join(' '),
-      wordText: ' ' + words.join(' '),
-      rough: ' ' + words.map(rough).join(' '),
-    }
+    const spelled = words.map(spell)
+    // A held letter is read both ways here too (goooood: god, good).
+    const plain = spelled.map((w) => [w, ...unheld(w)].map(regular).join(' '))
+    hit = { all, words, spelled, plain, allText: ' ' + all.join(' '), hay: ' ' + plain.join(' ') }
     if (memo.size > 5000) memo.clear()
     memo.set(text, hit)
   }
@@ -188,34 +194,61 @@ const regular = (t: string) => t.replace(/[ךםןףץ]/g, (c) => FINALS[c])
 // three times or more is one (אללל). Both sides are read this way.
 const spell = (t: string) =>
   HEBREW.test(t) ? t.replace(/([וי])\1+/g, '$1').replace(/(\p{L})\1{2,}/gu, '$1') : t
-// Every repeated letter as one: a held English letter (linkkk, pleeease) matches this way.
-const loose = (t: string) => t.replace(/(\p{L})\1+/gu, '$1')
-const held = (t: string) => /(\p{L})\1{2,}/u.test(t)
-// What a comment word must contain to match: its first two letters, read loosely.
-const rough = (t: string) => loose(regular(spell(t)))
-// Word forms share a core: Hebrew drops a final ה, ים or ות (יפה, יפים, יפות; מלך, מלכה),
-// English a final s, es or ies (link, links; party, parties). Either side may be the plural.
-function forms(t: string): string[] {
-  const out = [regular(t)]
-  const cut = (n: number, add = '', min = 3) => {
-    const core = t.slice(0, -n) + add
-    if ([...core].length >= min) out.push(regular(core))
-  }
-  if (HEBREW.test(t)) {
-    if (t.endsWith('ים') || t.endsWith('ות')) cut(2, '', 2)
-    else if (t.endsWith('ה')) cut(1, '', 2)
-  } else if (/^\p{L}+$/u.test(t)) {
-    if (t.endsWith('ies')) cut(3, 'y')
-    if (t.endsWith('es')) cut(2)
-    if (t.endsWith('s') && !t.endsWith('ss')) cut(1)
+// A letter held three times or more (linkkk, goooood) may stand for one or two of it.
+const unheld = (t: string) =>
+  /(\p{L})\1{2,}/u.test(t)
+    ? [t.replace(/(\p{L})\1{2,}/gu, '$1'), t.replace(/(\p{L})\1{2,}/gu, '$1$1')]
+    : []
+// The other forms of a keyword word, listed whole: never a shared start, so כמה is not לכם
+// and הזמנה is not הזמן. Longer forms (מלך → מלכים, link → links) are the endings check.
+const FINAL_OF: Record<string, string> = { כ: 'ך', מ: 'ם', נ: 'ן', פ: 'ף', צ: 'ץ' }
+const final = (t: string) => t.replace(/[כמנפצ]$/, (c) => FINAL_OF[c])
+function forms(k: string): string[] {
+  const out: string[] = []
+  const n = [...k].length
+  if (HEBREW.test(k)) {
+    if (k.endsWith('ה') && n >= 3) {
+      // יפה → יפים, יפות; תמונה → תמונת
+      const core = k.slice(0, -1)
+      out.push(core + 'ים', core + 'ות')
+      if (n >= 4) out.push(core + 'ת')
+    } else if ((k.endsWith('ים') || k.endsWith('ות')) && n >= 4) {
+      // יפים ↔ יפות → יפה; ילדים → ילד, ילדי
+      const core = k.slice(0, -2)
+      out.push(core + 'ה', core + (k.endsWith('ים') ? 'ות' : 'ים'))
+      if (n >= 5) out.push(final(core), core + 'י')
+    }
+  } else if (/^\p{L}+$/u.test(k) && n >= 4 && /[^aeiou]y$/.test(k)) {
+    // party → parties (the endings check can't: the y goes)
+    out.push(k.slice(0, -1) + 'ies')
+  } else if (/^\p{L}+$/u.test(k) && n >= 5) {
+    // parties → party; classes, wishes, boxes → class, wish, box; shoes, notes → shoe, note
+    if (k.endsWith('ies')) out.push(k.slice(0, -3) + 'y')
+    else if (/(s|x|z|ch|sh)es$/.test(k)) out.push(k.slice(0, -2))
+    else if (k.endsWith('s') && !k.endsWith('ss')) out.push(k.slice(0, -1))
   }
   return out
 }
+// A keyword word, read once: a comment is checked against every keyword of every rule.
+type Want = { k: string; size: number; hebrew: boolean; forms: string[]; number: boolean }
+const wants = new Map<string, Want>()
+function want(kw: string): Want {
+  let w = wants.get(kw)
+  if (!w) {
+    const k = spell(kw)
+    const size = [...k].length
+    w = { k, size, hebrew: size >= 3 && HEBREW.test(k), forms: forms(k), number: /^\p{N}+$/u.test(k) }
+    if (wants.size > 5000) wants.clear()
+    wants.set(kw, w)
+  }
+  return w
+}
 // A comment word matches a keyword word whole or spelled another way, behind Hebrew
-// prefixes (first word only) or, with endings, followed by up to four letters or in another
-// form of the word (last word only).
+// prefixes (first word only) or, with endings, followed by up to four letters or as
+// another form of the word (last word only).
 function tokenHit(
   word: string,
+  w: string,
   kw: string,
   first: boolean,
   last: boolean,
@@ -223,22 +256,19 @@ function tokenHit(
 ): Via | undefined {
   if (word === kw) return 'whole'
   if (isEmoji(kw)) return
-  const w = spell(word)
-  const k = spell(kw)
-  if (w === k || (held(word) && loose(w) === loose(k))) return 'spelling'
-  const size = [...k].length
-  const hebrew = first && size >= 3 && HEBREW.test(k)
+  const { k, size, forms, number } = want(kw)
+  const hebrew = first && want(kw).hebrew
+  if (w === k || unheld(w).includes(k)) return 'spelling'
   // A bare מ ("from") before a short word is usually part of another word (מקום, מספר).
   const prefix = (head: string) => PREFIX.test(head) && (size >= 4 || !head.endsWith('מ'))
   if (hebrew && w.endsWith(k) && prefix(w.slice(0, -k.length))) return 'prefix'
-  if (!last || !endings || size < 3 || /^\p{N}+$/u.test(k)) return
-  const mine = forms(k)
+  if (!last || !endings || size < 3 || number) return
   for (let i = 0; i <= 4 && i < w.length; i++) {
     if (i && !(hebrew && prefix(w.slice(0, i)))) continue
     const rest = w.slice(i)
     const extra = [...rest].length - size
     if (extra > 0 && extra <= 4 && (rest.startsWith(k) || rest.startsWith(stem(k)))) return 'ending'
-    if (forms(rest).some((f) => mine.includes(f))) return 'form'
+    if (forms.includes(rest)) return 'form'
   }
 }
 function find(comment: string, phrase: string, endings: boolean) {
@@ -248,17 +278,20 @@ function find(comment: string, phrase: string, endings: boolean) {
   const kw = emoji ? all : all.filter((t) => !isEmoji(t))
   const text = split(comment)
   const list = emoji ? text.all : text.words
+  const spelled = emoji ? text.all : text.spelled
   if (!kw.length) return
-  // Cheap reject: every match contains the first keyword word's first two letters, read loosely.
-  if (
-    emoji ? !text.allText.includes(kw[0]) : !text.rough.includes([...rough(kw[0])].slice(0, 2).join(''))
-  )
-    return
+  // Cheap reject: every match holds the first keyword word, or one of its forms, as spelled.
+  const first = want(kw[0])
+  const needles = [first.k, ...first.forms].map(regular)
+  const holds = (t: string) => needles.some((n) => t.includes(n))
+  if (emoji ? !text.allText.includes(kw[0]) : !holds(text.hay)) return
   for (let i = 0; i + kw.length <= list.length; i++) {
+    // The same check per word: a first word without those letters can't start a match.
+    if (!emoji && !holds(text.plain[i])) continue
     let via: Via = 'whole'
     const ok = kw.every((k, j) => {
-      const hit = tokenHit(list[i + j], k, j === 0, j === kw.length - 1, endings)
-      if (hit && hit !== 'whole') via = hit
+      const hit = tokenHit(list[i + j], spelled[i + j], k, j === 0, j === kw.length - 1, endings)
+      if (hit && hit !== 'whole' && via === 'whole') via = hit
       return !!hit
     })
     if (ok) return { token: list.slice(i, i + kw.length).join(' '), via }
@@ -281,9 +314,12 @@ export function explain(rule: Rule, body: string): Verdict {
     if (rule.mode === 'exact') {
       const kw = tokens(k)
       const emoji = kw.every(isEmoji)
-      const text = (emoji ? tokens(body) : words(body)).map(spell).join(' ')
-      const want = (emoji ? kw : kw.filter((t) => !isEmoji(t))).map(spell).join(' ')
-      if (want && want === text) return { matched: true, keyword: k, token: text, via: 'exact' }
+      const typed = emoji ? tokens(body) : words(body)
+      const text = (emoji ? typed : split(body).spelled).join(' ')
+      const wanted = (emoji ? kw : kw.filter((t) => !isEmoji(t))).map(spell).join(' ')
+      // Report what they typed, not how it was read.
+      if (wanted && wanted === text)
+        return { matched: true, keyword: k, token: typed.join(' '), via: 'exact' }
     } else {
       const hit = find(body, k, endings)
       if (hit) return { matched: true, keyword: k, ...hit }
