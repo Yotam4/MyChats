@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   CirclePlay,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   ArrowRight,
   SlidersHorizontal,
   Pencil,
+  Check,
 } from 'lucide-react'
 import {
   channels,
@@ -130,6 +132,9 @@ function Editor({
   const [test, setTest] = useState('')
   const [items, setItems] = useState<Media[]>([])
   const [problem, warn] = useState('')
+  // Three steps, one screen each. A saved rule opens on the last one: its summary, one tap from publishing.
+  const [step, setStep] = useState(initial.id ? 2 : 0)
+  const scroller = useRef<HTMLDivElement>(null)
   const account = ws.connections.find((c) => c.channel === r.channel)
   const ready = usable(account)
   const selected = items.find((i) => i.id === r.media)
@@ -162,12 +167,70 @@ function Editor({
   }
   const any = r.mode === 'any'
   const bytes = new TextEncoder().encode(r.reply).length
-  const invalid =
-    (rule.steps
-      ? stepsProblem(rule.steps, r.reply)
-      : bytes > 1000
-        ? 'The message is too long to send. Shorten it.'
-        : '') || publicProblem(pub, comment)
+  const messagesBad = rule.steps
+    ? stepsProblem(rule.steps, r.reply)
+    : bytes > 1000
+      ? 'The message is too long to send. Shorten it.'
+      : ''
+  const publicBad = publicProblem(pub, comment)
+  const invalid = messagesBad || publicBad
+  const STEPS = [
+    { name: 'Trigger', short: 'Trigger' },
+    { name: 'Messages', short: 'Messages' },
+    { name: comment ? 'Public reply & go live' : 'Go live', short: 'Go live' },
+  ]
+  const last = step === STEPS.length - 1
+  // What each step still needs: a red dot on its tab.
+  const needs = [!any && !rule.keywords.length, !!messagesBad, !!publicBad]
+  // Move to a step: open it at its top, or hand over to `then` (which goes to a field).
+  function go(i: number, then?: () => void) {
+    const back = i < step
+    const moved = i !== step
+    flushSync(() => setStep(i))
+    const pane = scroller.current?.querySelector<HTMLElement>(`[data-step="${i}"]`)
+    if (pane && moved) {
+      pane.classList.remove('enter', 'back')
+      void pane.offsetWidth
+      pane.classList.add('enter', ...(back ? ['back'] : []))
+    }
+    if (then) return then()
+    scroller.current?.scrollTo({ top: 0 })
+    pane?.focus({ preventScroll: true })
+  }
+  // A field the browser would refuse may sit on a hidden step: open that step first.
+  function check(form: HTMLFormElement | null) {
+    if (!form) return false
+    const bad = form.querySelector<HTMLElement>('input:invalid, select:invalid, textarea:invalid')
+    const at = bad?.closest<HTMLElement>('[data-step]')
+    if (at?.hidden) go(Number(at.dataset.step), () => {})
+    return form.reportValidity()
+  }
+  const summary = [
+    {
+      label: 'Trigger',
+      // Each part on its own, so Hebrew keywords and an English post name keep their order.
+      parts: [
+        any ? (comment ? 'Any comment' : 'Any message') : rule.keywords.join(', ') || '—',
+        ...(comment ? [r.media ? selected?.caption || 'One post' : 'All posts'] : []),
+      ],
+    },
+    {
+      label: 'Messages',
+      parts: rule.steps
+        ? [
+            [
+              flow.open && 'Opening',
+              flow.open && flow.gate && 'follow check',
+              flow.open && flow.multi ? flow.more.length + 1 + ' replies' : 'reply',
+            ]
+              .filter(Boolean)
+              .join(' → '),
+            ...(flow.remind.on || flow.nudge.on ? ['follow-up'] : []),
+          ]
+        : ['One message'],
+    },
+    ...(comment ? [{ label: 'Public reply', parts: [pub.on ? 'On' : 'Off'] }] : []),
+  ]
   const sample = test || rule.keywords[0] || ''
   // Nothing blocks saving any more: drop the marks from "Show me".
   useEffect(() => {
@@ -252,198 +315,295 @@ function Editor({
           save()
         }}
       >
-        <div className="builder">
+        <div className="editTop">
+          <input
+            className="nameField"
+            aria-label="Automation name"
+            autoFocus
+            required
+            maxLength={80}
+            dir="auto"
+            value={r.name}
+            onChange={(e) => patch({ name: e.target.value })}
+            placeholder="Name this automation"
+          />
+          <nav className="stepBar" aria-label="Steps">
+            {STEPS.map((s, i) => {
+              const done = i < step && !needs[i]
+              return (
+                <Fragment key={s.name}>
+                  {i > 0 && <span className="stepLine" />}
+                  <button
+                    type="button"
+                    className={'stepTab' + (done ? ' done' : '')}
+                    aria-current={i === step ? 'step' : undefined}
+                    aria-label={s.name + (needs[i] ? ', needs a fix' : done ? ', done' : '')}
+                    onClick={() => go(i)}
+                  >
+                    <b>{done ? <Check size={14} /> : i + 1}</b>
+                    <span>{s.name}</span>
+                    {needs[i] && <i className="stepDot" />}
+                  </button>
+                </Fragment>
+              )
+            })}
+          </nav>
+        </div>
+        <div className="builder" ref={scroller}>
           <div className="stack">
-            <label>
-              Automation name
-              <input
-                autoFocus
-                required
-                maxLength={80}
-                value={r.name}
-                onChange={(e) => patch({ name: e.target.value })}
-                placeholder="Give this rule a name"
-              />
-            </label>
-            <section className="step">
-              <h3>Choose a trigger</h3>
-              <div className="pair">
-                <label>
-                  Channel
-                  <select
-                    aria-label="Channel"
-                    disabled={live}
-                    title={live ? 'Turn the automation off to change its channel' : undefined}
-                    value={r.channel}
-                    onChange={(e) =>
-                      patch({
-                        channel: e.target.value as Channel,
-                        trigger: e.target.value === 'instagram' ? 'comment' : 'dm',
-                        media: '',
-                      })
-                    }
-                  >
-                    {channels.map((k) => (
-                      <option key={k} value={k}>
-                        {names[k]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  When someone
-                  <select
-                    aria-label="When someone"
-                    value={r.trigger}
-                    onChange={(e) => patch({ trigger: e.target.value as Rule['trigger'], media: '' })}
-                  >
-                    {r.channel === 'instagram' && <option value="comment">Comments on media</option>}
-                    <option value="dm">Sends a DM</option>
-                  </select>
-                </label>
-              </div>
-              {comment && (
-                <label>
-                  Post or Reel
-                  <select
-                    aria-label="Post or Reel"
-                    value={r.media}
-                    onChange={(e) => patch({ media: e.target.value })}
-                  >
-                    <option value="">All eligible posts and Reels</option>
-                    {r.media && !items.some((i) => i.id === r.media) && (
-                      <option value={r.media}>{r.media}</option>
-                    )}
-                    {items.map((i) => (
-                      <option key={i.id} value={i.id}>
-                        {i.date?.slice(0, 10)} · {i.caption || i.id}
-                      </option>
-                    ))}
-                  </select>
-                  <small>
-                    {problem ||
-                      (!ready
-                        ? 'Connect Instagram to pick a specific post.'
-                        : r.media
-                          ? 'Only comments on the selected post will match.'
-                          : 'This includes future posts. Select a post to limit the audience.')}
-                  </small>
-                </label>
-              )}
-              {comment && ready && items.some((i) => i.thumbnail) && (
-                <div className="mediaStrip">
-                  {items
-                    .filter((i) => i.thumbnail)
-                    .slice(0, 8)
-                    .map((i) => (
-                      <button
-                        type="button"
-                        key={i.id}
-                        aria-pressed={r.media === i.id}
-                        aria-label={'Choose ' + (i.caption || i.id)}
-                        onClick={() => patch({ media: i.id })}
-                      >
-                        <img
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          src={i.thumbnail}
-                          onError={(e) => {
-                            e.currentTarget.parentElement!.hidden = true
-                          }}
-                          alt=""
-                        />
-                      </button>
-                    ))}
-                </div>
-              )}
-            </section>
-            <section className="step">
-              <h3>{comment ? 'Which comments' : 'Which messages'}</h3>
-              <label>
-                Reply to
-                <select
-                  aria-describedby={r.mode === 'any' ? 'any-hint' : undefined}
-                  value={r.mode}
-                  onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
-                >
-                  <option value="phrase">
-                    {comment ? 'Comments with keywords' : 'Messages with keywords'}
-                  </option>
-                  <option value="any">{comment ? 'Any comment' : 'Any message'}</option>
-                  <option value="exact">{comment ? 'Exact comment' : 'Exact message'}</option>
-                </select>
-                {any && (
-                  <small id="any-hint">
-                    Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
-                  </small>
-                )}
-              </label>
-              {!any && (
-                <label>
-                  Keywords
-                  <input
-                    aria-label="Keywords"
-                    aria-describedby="keyword-hint"
-                    required
-                    dir="auto"
-                    value={keys}
-                    onChange={(e) => setKeys(e.target.value)}
-                    placeholder="Separate words or phrases with commas"
-                  />
-                  <small id="keyword-hint">
-                    Hebrew prefixes count: מדריך also matches המדריך and למדריך.
-                  </small>
-                </label>
-              )}
-              {r.mode === 'phrase' && (
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={!!r.endings}
-                    onChange={(e) => patch({ endings: e.target.checked })}
-                  />
-                  Also match word endings (מעיין → מעיינות, link → links)
-                </label>
-              )}
-              <details open={!!r.exclusions.length || r.priority !== 50}>
-                <summary>
-                  <SlidersHorizontal size={15} />
-                  Matching options
-                </summary>
+            <div
+              className="stepPane"
+              data-step={0}
+              hidden={step !== 0}
+              tabIndex={-1}
+              aria-label="Trigger"
+            >
+              <section className="step">
+                <h3>Choose a trigger</h3>
                 <div className="pair">
                   <label>
-                    Priority · highest wins
-                    <input
-                      required
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={r.priority}
-                      onChange={(e) => patch({ priority: Number(e.target.value) })}
-                    />
+                    Channel
+                    <select
+                      aria-label="Channel"
+                      disabled={live}
+                      title={live ? 'Turn the automation off to change its channel' : undefined}
+                      value={r.channel}
+                      onChange={(e) =>
+                        patch({
+                          channel: e.target.value as Channel,
+                          trigger: e.target.value === 'instagram' ? 'comment' : 'dm',
+                          media: '',
+                        })
+                      }
+                    >
+                      {channels.map((k) => (
+                        <option key={k} value={k}>
+                          {names[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    When someone
+                    <select
+                      aria-label="When someone"
+                      value={r.trigger}
+                      onChange={(e) => patch({ trigger: e.target.value as Rule['trigger'], media: '' })}
+                    >
+                      {r.channel === 'instagram' && <option value="comment">Comments on media</option>}
+                      <option value="dm">Sends a DM</option>
+                    </select>
                   </label>
                 </div>
+                {comment && (
+                  <label>
+                    Post or Reel
+                    <select
+                      aria-label="Post or Reel"
+                      value={r.media}
+                      onChange={(e) => patch({ media: e.target.value })}
+                    >
+                      <option value="">All eligible posts and Reels</option>
+                      {r.media && !items.some((i) => i.id === r.media) && (
+                        <option value={r.media}>{r.media}</option>
+                      )}
+                      {items.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.date?.slice(0, 10)} · {i.caption || i.id}
+                        </option>
+                      ))}
+                    </select>
+                    <small>
+                      {problem ||
+                        (!ready
+                          ? 'Connect Instagram to pick a specific post.'
+                          : r.media
+                            ? 'Only comments on the selected post will match.'
+                            : 'This includes future posts. Select a post to limit the audience.')}
+                    </small>
+                  </label>
+                )}
+                {comment && ready && items.some((i) => i.thumbnail) && (
+                  <div className="mediaStrip">
+                    {items
+                      .filter((i) => i.thumbnail)
+                      .slice(0, 8)
+                      .map((i) => (
+                        <button
+                          type="button"
+                          key={i.id}
+                          aria-pressed={r.media === i.id}
+                          aria-label={'Choose ' + (i.caption || i.id)}
+                          onClick={() => patch({ media: i.id })}
+                        >
+                          <img
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            src={i.thumbnail}
+                            onError={(e) => {
+                              e.currentTarget.parentElement!.hidden = true
+                            }}
+                            alt=""
+                          />
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </section>
+              <section className="step">
+                <h3>{comment ? 'Which comments' : 'Which messages'}</h3>
                 <label>
-                  Exclude words or phrases
-                  <input
-                    dir="auto"
-                    value={exclude}
-                    onChange={(e) => setExclude(e.target.value)}
-                    placeholder="Optional"
-                  />
+                  Reply to
+                  <select
+                    aria-describedby={r.mode === 'any' ? 'any-hint' : undefined}
+                    value={r.mode}
+                    onChange={(e) => patch({ mode: e.target.value as Rule['mode'] })}
+                  >
+                    <option value="phrase">
+                      {comment ? 'Comments with keywords' : 'Messages with keywords'}
+                    </option>
+                    <option value="any">{comment ? 'Any comment' : 'Any message'}</option>
+                    <option value="exact">{comment ? 'Exact comment' : 'Exact message'}</option>
+                  </select>
+                  {any && (
+                    <small id="any-hint">
+                      Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
+                    </small>
+                  )}
                 </label>
-              </details>
-            </section>
-            <StepsEditor
-              flow={flow}
-              change={(d: Partial<Flow>) => setFlow({ ...flow, ...d })}
-              channel={r.channel}
-              reply={r.reply}
-              setReply={(reply) => patch({ reply })}
-              account={account}
-              comment={comment}
-            />
-            {comment && <PublicReplyCard value={pub} set={setPub} />}
+                {!any && (
+                  <label>
+                    Keywords
+                    <input
+                      aria-label="Keywords"
+                      aria-describedby="keyword-hint"
+                      required
+                      dir="auto"
+                      value={keys}
+                      onChange={(e) => setKeys(e.target.value)}
+                      placeholder="Separate words or phrases with commas"
+                    />
+                    <small id="keyword-hint">
+                      Hebrew prefixes count: מדריך also matches המדריך and למדריך.
+                    </small>
+                  </label>
+                )}
+                {r.mode === 'phrase' && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={!!r.endings}
+                      onChange={(e) => patch({ endings: e.target.checked })}
+                    />
+                    Also match word endings (מעיין → מעיינות, link → links)
+                  </label>
+                )}
+                <details open={!!r.exclusions.length || r.priority !== 50}>
+                  <summary>
+                    <SlidersHorizontal size={15} />
+                    Matching options
+                  </summary>
+                  <div className="pair">
+                    <label>
+                      Priority · highest wins
+                      <input
+                        required
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={r.priority}
+                        onChange={(e) => patch({ priority: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                  <label>
+                    Exclude words or phrases
+                    <input
+                      dir="auto"
+                      value={exclude}
+                      onChange={(e) => setExclude(e.target.value)}
+                      placeholder="Optional"
+                    />
+                  </label>
+                </details>
+              </section>
+            </div>
+            <div
+              className="stepPane"
+              data-step={1}
+              hidden={step !== 1}
+              tabIndex={-1}
+              aria-label="Messages"
+            >
+              <StepsEditor
+                flow={flow}
+                change={(d: Partial<Flow>) => setFlow({ ...flow, ...d })}
+                channel={r.channel}
+                reply={r.reply}
+                setReply={(reply) => patch({ reply })}
+                account={account}
+                comment={comment}
+              />
+            </div>
+            <div
+              className="stepPane"
+              data-step={2}
+              hidden={step !== 2}
+              tabIndex={-1}
+              aria-label={STEPS[2].name}
+            >
+              {comment && <PublicReplyCard value={pub} set={setPub} />}
+              <section className="step">
+                <h3>Ready to go</h3>
+                <dl className="summary">
+                  {summary.map((x, i) => (
+                    <div key={x.label}>
+                      <dt>{x.label}</dt>
+                      <dd>
+                        {x.parts.map((t, j) => (
+                          <Fragment key={j}>
+                            {j > 0 && ' · '}
+                            <bdi>{t}</bdi>
+                          </Fragment>
+                        ))}
+                      </dd>
+                      <button
+                        type="button"
+                        className="text"
+                        aria-label={'Edit ' + x.label.toLowerCase()}
+                        onClick={() => go(i)}
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  ))}
+                </dl>
+                {(hasDraft || (r.id && !r.enabled)) && (
+                  <div className="line manage">
+                    {hasDraft && (
+                      <button type="button" onClick={discard}>
+                        Discard draft
+                      </button>
+                    )}
+                    {r.id && !r.enabled && (
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => {
+                          if (confirm('Delete this rule?'))
+                            void run(async () => {
+                              await api('delete', r)
+                              close()
+                            }, 'Rule deleted.')
+                        }}
+                      >
+                        <Trash2 size={16} /> Delete
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
           </div>
           <aside className="preview">
             <div className="testPanel stack">
@@ -500,27 +660,7 @@ function Editor({
             </div>
           </aside>
         </div>
-        <footer>
-          {r.id && !r.enabled && (
-            <button
-              type="button"
-              className="danger"
-              onClick={() => {
-                if (confirm('Delete this rule?'))
-                  void run(async () => {
-                    await api('delete', r)
-                    close()
-                  }, 'Rule deleted.')
-              }}
-            >
-              <Trash2 size={16} /> Delete
-            </button>
-          )}
-          {hasDraft && (
-            <button type="button" onClick={discard}>
-              Discard draft
-            </button>
-          )}
+        <footer className="stepFoot">
           <span className={invalid ? 'error' : undefined} role={invalid ? 'alert' : undefined}>
             {invalid && (
               <>
@@ -529,7 +669,10 @@ function Editor({
                   type="button"
                   className="text showMe"
                   aria-label="Show the problem"
-                  onClick={(e) => showProblem(e.currentTarget.form, invalid)}
+                  onClick={(e) => {
+                    const form = e.currentTarget.form
+                    go(messagesBad ? 1 : 2, () => showProblem(form, invalid))
+                  }}
                 >
                   Show me
                 </button>
@@ -542,18 +685,42 @@ function Editor({
                   ? 'Live. Edits wait as a draft until you publish.'
                   : 'Off. Nothing is sent until it goes live.')}
           </span>
-          <button disabled={!!invalid}>{live ? 'Save draft' : 'Save rule'}</button>
-          <button
-            type="button"
-            className="primary"
-            disabled={!!invalid || !ready || (live && !dirty && !hasDraft)}
-            onClick={(e) => {
-              if (!e.currentTarget.form?.reportValidity()) return
-              save(live ? 'publish' : 'live')
-            }}
-          >
-            {live ? 'Publish changes' : 'Go live'}
-          </button>
+          {step > 0 && (
+            <button type="button" className="stepBack" onClick={() => go(step - 1)}>
+              ← {STEPS[step - 1].short}
+            </button>
+          )}
+          <div className="stepNext">
+            {last ? (
+              <>
+                {/* Keys: Next must never turn into this submit button under the same click. */}
+                <button
+                  key="save"
+                  disabled={!!invalid}
+                  onClick={(e) => {
+                    if (!check(e.currentTarget.form)) e.preventDefault()
+                  }}
+                >
+                  {live ? 'Save draft' : 'Save rule'}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!!invalid || !ready || (live && !dirty && !hasDraft)}
+                  onClick={(e) => {
+                    if (!check(e.currentTarget.form)) return
+                    save(live ? 'publish' : 'live')
+                  }}
+                >
+                  {live ? 'Publish changes' : 'Go live'}
+                </button>
+              </>
+            ) : (
+              <button key="next" type="button" className="primary" onClick={() => go(step + 1)}>
+                Next: {STEPS[step + 1].short} →
+              </button>
+            )}
+          </div>
         </footer>
       </form>
     </Dialog>

@@ -12,6 +12,15 @@ test('Private workspace in Chromium', async (t) => {
   }
   const visible = async (text) => page.getByText(text, { exact: false }).first().waitFor()
   const field = (name) => page.getByLabel(name, { exact: true })
+  // The editor is three steps: open one from the step bar, or check its tab for a red dot.
+  const steps = () => page.getByRole('navigation', { name: 'Steps' }).getByRole('button')
+  const toStep = (name) => steps().filter({ hasText: name }).click()
+  const toLast = () => steps().last().click()
+  const needsFix = async (name) =>
+    assert.equal(
+      await steps().filter({ hasText: name }).getAttribute('aria-label'),
+      name + ', needs a fix',
+    )
   const credentials = async () => {
     await page.locator('[name=email]').fill(email)
     await page.locator('[name=password]').fill('fixture-password')
@@ -225,6 +234,7 @@ test('Private workspace in Chromium', async (t) => {
         1,
       )
     await field('Keywords').fill('link, קישור')
+    await click('Next: Messages →')
     await page.getByLabel(/^Private reply/).fill(reply)
     await field('Test input').fill('no')
     await visible('No match')
@@ -232,6 +242,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Matched “קישור” in “הקישור” (with a Hebrew prefix)')
     await field('Test input').fill('🔥')
     await visible('No match')
+    await toLast()
     await click('Save rule')
     const toggle = page.getByRole('switch', { name: 'Enable ' + name })
     assert.equal(await toggle.getAttribute('aria-checked'), 'false')
@@ -246,7 +257,11 @@ test('Private workspace in Chromium', async (t) => {
       // Editing a live automation saves a draft; it stays live until published.
       const row = page.locator('.ruleRow', { hasText: 'Spring map' })
       await row.getByRole('button', { name: 'Edit' }).click()
+      // A saved automation opens on its summary, one tap from publishing.
+      await visible('Ready to go')
+      await click('Edit trigger')
       await field('Keywords').fill('link, קישור, לינק')
+      await toLast()
       await click('Save draft')
       await row.getByTitle('Unpublished changes').waitFor()
       const live = page.getByRole('switch', { name: 'Enable Spring map' })
@@ -408,6 +423,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel(/^Channel/).selectOption('instagram')
     await click('Choose Hidden spring')
     await field('Keywords').fill('guide')
+    await click('Next: Messages →')
     // Asking to follow turns the opening message on and keeps it on.
     await page.getByRole('switch', { name: 'Ask to follow first' }).click()
     const opening = page.getByRole('switch', { name: 'Opening message' })
@@ -420,7 +436,7 @@ test('Private workspace in Chromium', async (t) => {
     await field('If they tap but don’t follow yet').fill('Not yet! Follow and tap again')
     await field('Opening button').fill('x'.repeat(21))
     await visible('21 / 20')
-    assert.ok(await btn('Save rule').isDisabled())
+    await needsFix('Messages')
     await field('Opening button').fill('Send me the guide')
     await click('+ Add a link button')
     await field('Button 1 label').fill('Guide')
@@ -428,7 +444,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel(/^Private reply/).fill('Here is the guide')
     // A message of only spaces would be refused: it cannot be saved.
     await field('Follow message').fill('   ')
-    assert.ok(await btn('Save rule').isDisabled())
+    await needsFix('Messages')
     await visible('Write every message before saving.')
     await field('Follow message').fill('Follow @ela.maayan, then tap')
     // Follow-ups: off until switched on, with the Hebrew defaults ready.
@@ -444,24 +460,30 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Sent with your “I followed” button.')
     await nudge.click()
     await field('Nudge them if they don’t open the link: text').fill('')
-    assert.ok(await btn('Save rule').isDisabled())
+    await needsFix('Messages')
     await field('Nudge them if they don’t open the link: text').fill('The guide is waiting 👇')
     // Without the opening message nobody taps, so a nudge can't be sent.
+    await toStep('Trigger')
     await page.getByLabel(/^Channel/).selectOption('facebook')
+    await toStep('Messages')
     await page.getByRole('switch', { name: 'Opening message' }).click()
     assert.ok(await nudge.isDisabled())
     await visible('Turn on the opening message: their tap is what lets us message them again.')
     await page.getByRole('switch', { name: 'Opening message' }).click()
     assert.equal(await nudge.getAttribute('aria-checked'), 'true', 'the nudge comes back')
+    await toStep('Trigger')
     await page.getByLabel(/^Channel/).selectOption('instagram')
     await click('Choose Hidden spring')
     // Only Instagram shows who follows you: on Facebook the follow step steps aside, and
     // comes back with Instagram.
     await page.getByLabel(/^Channel/).selectOption('facebook')
-    assert.equal(await page.getByRole('switch', { name: 'Ask to follow first' }).count(), 0)
+    await toStep('Messages')
     assert.ok(!(await page.getByRole('switch', { name: 'Opening message' }).isDisabled()))
+    assert.equal(await page.getByRole('switch', { name: 'Ask to follow first' }).count(), 0)
+    await toStep('Trigger')
     await page.getByLabel(/^Channel/).selectOption('instagram')
     await click('Choose Hidden spring')
+    await toStep('Messages')
     const gate = page.getByRole('switch', { name: 'Ask to follow first' })
     assert.equal(await gate.getAttribute('aria-checked'), 'true')
     // The preview: tap through as someone who doesn't follow, then does.
@@ -519,6 +541,7 @@ test('Private workspace in Chromium', async (t) => {
       }
       await page.setViewportSize({ width: 1280, height: 900 })
     }
+    await click('Next: Go live →')
     // Reply publicly too: two defaults, more versions on demand, each one removable.
     await page.getByRole('switch', { name: 'Reply publicly too' }).click()
     await click('+ Add a version')
@@ -632,6 +655,7 @@ test('Private workspace in Chromium', async (t) => {
       await page.getByLabel(/^Channel/).selectOption('instagram')
       await click('Choose Hidden spring')
       await field('Keywords').fill('מסלול')
+      await click('Next: Messages →')
       await page.getByRole('switch', { name: 'Opening message' }).click()
       await field('Opening message text').fill('היי! מה לשלוח לך? 👇')
       await field('Opening button').fill('מפת המסלול')
@@ -656,7 +680,7 @@ test('Private workspace in Chromium', async (t) => {
       await field('Button 3 on the opening message').fill('מפת המסלול!')
       await field('Reply to button 3').fill('חונים בחניון הכחול')
       await visible('Give each button different words.')
-      assert.ok(await btn('Save rule').isDisabled())
+      await needsFix('Messages')
       await field('Button 3 on the opening message').fill('איפה חונים')
       // Remove the middle one, then add it back: it takes the free id.
       await page.getByRole('button', { name: 'Remove button “רשימת ציוד”' }).click()
@@ -694,6 +718,7 @@ test('Private workspace in Chromium', async (t) => {
         }
         await page.setViewportSize({ width: 1280, height: 900 })
       }
+      await toLast()
       await click('Save rule')
       await settle()
       const toggle = page.getByRole('switch', { name: 'Enable Trail kit' })

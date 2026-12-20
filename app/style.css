@@ -2046,3 +2046,179 @@ button.skip:disabled {
 .showErrors .msgEdit [data-bad] {
   box-shadow: inset 0 0 0 2px #c53030;
 }
+/* The editor in three steps: name and step bar stay on top, Back and Next at the bottom. */
+.editTop {
+  border-bottom: 1px solid var(--line);
+  background: #fafafd;
+  padding: 10px 26px 6px;
+  display: grid;
+  gap: 4px;
+}
+.nameField {
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  font-size: 18px;
+  font-weight: 650;
+  border-radius: 0;
+}
+.nameField:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+/* Not the app's side nav: none of its column, border or sticky rules. */
+nav.stepBar {
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  position: static;
+  max-height: none;
+}
+.stepTab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  border-radius: 99px;
+  padding: 6px 14px 6px 6px;
+  min-height: 44px;
+  color: var(--sub);
+  white-space: nowrap;
+  flex: none;
+}
+.stepTab b {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #e7e7f0;
+  font-size: 12.5px;
+}
+.stepTab[aria-current='step'] {
+  background: #efedff;
+  color: #202139;
+}
+.stepTab[aria-current='step'] b {
+  background: var(--accent);
+  color: white;
+}
+.stepTab.done b {
+  background: #e3f3ea;
+  color: #2f7d4f;
+}
+.stepDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c53030;
+}
+.stepLine {
+  flex: 1 1 16px;
+  min-width: 12px;
+  align-self: center;
+  height: 1px;
+  background: var(--line);
+}
+.stepPane {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.stepPane[hidden] {
+  display: none;
+}
+.stepPane:focus {
+  outline: 0;
+}
+.stepPane > .step:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.stepPane.enter {
+  animation: stepIn 0.22s ease-out;
+}
+.stepPane.enter.back {
+  animation-name: stepBack;
+}
+@keyframes stepIn {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+@keyframes stepBack {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+.summary {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin: 0;
+}
+.summary div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+}
+.summary dt {
+  color: var(--sub);
+}
+.summary dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.summary button {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  padding: 0 4px;
+  min-height: 32px;
+}
+.manage {
+  gap: 10px;
+}
+.stepFoot .stepBack {
+  order: -1;
+}
+.stepNext {
+  margin-left: auto;
+  display: flex;
+  gap: 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stepPane.enter {
+    animation: none;
+  }
+}
+@media (max-width: 735px) {
+  .editTop {
+    padding-inline: 16px;
+  }
+  .stepTab span {
+    display: none;
+  }
+  .stepTab[aria-current='step'] span {
+    display: inline;
+  }
+  .wide footer.stepFoot > span {
+    flex-basis: 100%;
+    text-align: left;
+  }
+  .stepFoot button {
+    min-height: 44px;
+  }
+}
