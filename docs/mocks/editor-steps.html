@@ -20,7 +20,7 @@ button{cursor:pointer;font-weight:550}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #9286ff;outline-offset:1px}
 label{display:grid;gap:6px;font-size:13px;font-weight:560}
 label small{font-weight:400;color:var(--sub)}
-.modal{max-width:1080px;margin:0 auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0005;display:flex;flex-direction:column;min-height:min(860px,94vh)}
+.modal{max-width:1080px;margin:0 auto;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 20px 60px #0005;display:flex;flex-direction:column;height:min(860px,94vh)}
 .top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px;border-bottom:1px solid var(--line)}
 .top input{border:0;padding:4px 0;font-size:19px;font-weight:650;max-width:360px}
 .top input:focus-visible{outline:0;box-shadow:inset 0 -2px 0 var(--accent)}
@@ -34,7 +34,13 @@ label small{font-weight:400;color:var(--sub)}
 .tab.done b{background:#e3f3ea;color:var(--ok)}
 .tab .dot{width:7px;height:7px;border-radius:50%;background:var(--bad)}
 .line{flex:1 1 16px;min-width:12px;align-self:center;height:1px;background:var(--line)}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:1}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:1;min-height:0;overflow-y:auto;scroll-behavior:smooth}
+.edit.enter{animation:enter .22s ease-out}
+.edit.enter.back{animation-name:enterBack}
+@keyframes enter{from{opacity:0;transform:translateX(14px)}}
+@keyframes enterBack{from{opacity:0;transform:translateX(-14px)}}
+.edit h3:focus{outline:0}
+.prev{position:sticky;top:0;align-self:start}
 .edit{padding:22px 24px 28px;display:grid;gap:16px;align-content:start}
 .edit h3{font-size:17px;font-weight:650}
 .edit .lead{color:var(--sub);font-size:13px;margin-top:-10px}
@@ -88,8 +94,8 @@ label small{font-weight:400;color:var(--sub)}
 .primary{background:var(--accent);color:#fff;border-color:transparent}
 .primary:disabled{opacity:.5;cursor:default}
 [hidden]{display:none!important}
-@media(prefers-reduced-motion:reduce){.sw i{transition:none}}
-@media(max-width:760px){body{padding:0}.modal{border-radius:0;min-height:100vh}.grid{grid-template-columns:minmax(0,1fr)}.prev{border-inline-start:0;border-top:1px solid var(--line)}.tab span{display:none}.tab[aria-current=step] span{display:inline}.foot{flex-wrap:wrap}.foot .msgline{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){.sw i{transition:none}.grid{scroll-behavior:auto}.edit.enter{animation:none}}
+@media(max-width:760px){body{padding:0}.modal{border-radius:0;height:100dvh}.grid{grid-template-columns:minmax(0,1fr)}.prev{border-inline-start:0;border-top:1px solid var(--line);position:static}.tab span{display:none}.tab[aria-current=step] span{display:inline}.foot{flex-wrap:wrap}.foot .msgline{flex-basis:100%}}
 </style>
 </head>
 <body>
@@ -123,9 +129,9 @@ let s = saved?.step !== undefined ? saved : {
 }
 window.claude?.hot?.snapshot?.(() => s)
 const STEPS = [
-  { name: 'Trigger', view: 'post' },
-  { name: 'Messages', view: 'dm' },
-  { name: 'Public reply & go live', view: 'comments' },
+  { name: 'Trigger', short: 'Trigger', view: 'post' },
+  { name: 'Messages', short: 'Messages', view: 'dm' },
+  { name: 'Public reply & go live', short: 'Go live', view: 'comments' },
 ]
 // What blocks each step: shown as a red dot on its tab and in the footer.
 const problems = () => [
@@ -139,16 +145,16 @@ const problems = () => [
 const sw = (id, on, label) => `<button class="sw" role="switch" id="${id}" aria-checked="${on}" aria-label="${label}"><i></i></button>`
 const field = (id, attrs = '') => `id="${id}" dir="auto" ${attrs} value="${esc(s[id])}"`
 function editor() {
-  if (s.step === 0) return `<h3>When someone comments on</h3>
+  if (s.step === 0) return `<h3 tabindex="-1">When someone comments on</h3>
     <div class="posts" role="group" aria-label="Post or Reel">${[0, 1, 2, 3].map((i) => `<button class="post" data-post="${i}" aria-pressed="${s.post === i}" aria-label="Post ${i + 1}"></button>`).join('')}</div>
     <label>Reply to<select id="which"><option value="keywords" ${s.which === 'keywords' ? 'selected' : ''}>Comments with keywords</option><option value="any" ${s.which === 'any' ? 'selected' : ''}>Any comment</option></select></label>
     ${s.which === 'keywords' ? `<label>Keywords <small>Separate with commas. Keyword chips come in a later step.</small><input ${field('keywords')}></label>` : ''}`
-  if (s.step === 1) return `<h3>They will get</h3><p class="lead">The opening message, then the link after they tap.</p>
+  if (s.step === 1) return `<h3 tabindex="-1">They will get</h3><p class="lead">The opening message, then the link after they tap.</p>
     <div class="card"><textarea id="openText" rows="2" dir="auto" aria-label="Opening message">${esc(s.openText)}</textarea><input ${field('openButton', 'aria-label="Opening button" placeholder="Button title"')}></div>
     <div class="row"><div><strong>Ask them to follow first</strong><small>They get the link only after they follow you.</small></div>${sw('gate', s.gate, 'Ask to follow first')}</div>
     <div class="part"><h3>And then they get</h3>
     <div class="card"><textarea id="reply" rows="2" dir="auto" aria-label="Message with the link">${esc(s.reply)}</textarea><input ${field('label', 'aria-label="Button 1 label" placeholder="Button title"')}><input class="url" ${field('url', 'aria-label="Button 1 link"')}></div></div>`
-  return `<div class="row"><div><strong>Reply publicly too</strong><small>Under their comment, next to the DM.</small></div>${sw('pub', s.pub, 'Reply publicly too')}</div>
+  return `<h3 tabindex="-1">Public reply &amp; go live</h3><div class="row"><div><strong>Reply publicly too</strong><small>Under their comment, next to the DM.</small></div>${sw('pub', s.pub, 'Reply publicly too')}</div>
     ${s.pub ? `<label>Public reply<input ${field('pubText')}></label>` : ''}
     <div class="part"><h3>Ready to go</h3>
     <div class="sum">
@@ -180,7 +186,8 @@ function foot() {
   const p = problems()
   const last = s.step === STEPS.length - 1
   $('back').hidden = s.step === 0
-  $('next').textContent = last ? (s.live ? 'Live ✓' : 'Go live') : 'Next'
+  $('next').textContent = last ? (s.live ? 'Live ✓' : 'Go live') : 'Next: ' + STEPS[s.step + 1].short + ' →'
+  $('back').textContent = s.step ? '← ' + STEPS[s.step - 1].short : 'Back'
   $('next').disabled = last && (p.length > 0 || s.live)
   const here = p.find((x) => x.step === s.step) || (last && p[0])
   $('line').className = 'msgline' + (here ? ' err' : '')
@@ -191,7 +198,16 @@ function render(focus) {
   bar(); foot(); preview()
   if (focus) { const el = $(focus); el?.focus(); el?.classList.add('bad') }
 }
-function go(i, focus) { s.step = i; s.view = STEPS[i].view; render(focus); if (!focus) $('edit').querySelector('input,textarea,select,button')?.focus({ preventScroll: true }) }
+function go(i, focus) {
+  const back = i < s.step
+  s.step = i; s.view = STEPS[i].view
+  render(focus)
+  const e = $('edit')
+  e.classList.remove('enter', 'back'); void e.offsetWidth; e.classList.add('enter'); if (back) e.classList.add('back')
+  if (focus) { $(focus)?.scrollIntoView({ block: 'center' }); return }
+  document.querySelector('.grid').scrollTo({ top: 0 })
+  e.querySelector('h3')?.focus({ preventScroll: true })
+}
 $('edit').addEventListener('input', (e) => { const t = e.target; if (t.id in s) { s[t.id] = t.value; t.classList.remove('bad'); bar(); foot(); preview() } })
 $('name').addEventListener('input', () => {})
 document.addEventListener('click', (e) => {
