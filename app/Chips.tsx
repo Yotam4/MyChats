@@ -89,7 +89,7 @@ export function Chips({
       if (!normalize(p)) continue
       const there = next.find((k) => same(k, p))
       if (there) dup ||= there
-      else if ([...p].length > MAX_LENGTH) problem ||= 'Keep each one to ' + MAX_LENGTH + ' characters.'
+      else if (p.length > MAX_LENGTH) problem ||= 'Keep each one to ' + MAX_LENGTH + ' characters.'
       else if (next.length >= MAX_CHIPS) problem ||= 'Up to ' + MAX_CHIPS + ' here.'
       else next.push((added = p))
     }
@@ -159,7 +159,7 @@ export function Chips({
         <ul aria-label={label + ': added'}>
           {values.map((k, i) => (
             <li
-              key={i + ':' + k}
+              key={k}
               className="kwChip"
               data-marked={marked && i === values.length - 1 ? '' : undefined}
               data-lit={lit === k ? '' : undefined}
@@ -171,7 +171,7 @@ export function Chips({
                   type="button"
                   className="kwText"
                   dir="auto"
-                  aria-pressed={current === k}
+                  aria-pressed={current === undefined ? undefined : current === k}
                   onClick={() => pick(k)}
                 >
                   {k}

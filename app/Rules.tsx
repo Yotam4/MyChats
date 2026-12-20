@@ -135,7 +135,7 @@ function Editor({
   const [keys, setKeys] = useState(() => dedupe(initial.keywords))
   const [exclude, setExclude] = useState(() => dedupe(initial.exclusions))
   // The keyword whose other forms show under the chips: the last one added or tapped.
-  const [shown, show] = useState(initial.keywords.at(-1) ?? '')
+  const [shown, show] = useState(() => dedupe(initial.keywords).at(-1) ?? '')
   const [test, setTest] = useState('')
   const [items, setItems] = useState<Media[]>([])
   const [problem, warn] = useState('')
@@ -270,7 +270,9 @@ function Editor({
       stepsOf(flowOf(x.steps), x.channel),
       x.trigger === 'comment' ? (x.public_replies ?? []) : [],
     ])
-  const dirty = editable(rule) !== editable(initial)
+  const dirty =
+    editable(rule) !==
+    editable({ ...initial, keywords: dedupe(initial.keywords), exclusions: dedupe(initial.exclusions) })
   const live = !!r.enabled
   function leave() {
     if (!dirty || confirm('Discard unsaved changes?')) close()
