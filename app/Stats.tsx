@@ -6,6 +6,14 @@ import { api, Dialog } from './shared'
 export type Overview = { id: string; commented: number; dm: number; clicked: number }
 type Saved = Rule & { id?: string }
 
+// A link as stored for its clicks (links.ts asHref): Hebrew %-escaped, host in lower case.
+const href = (url: string) => {
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
+}
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0)
 // Link buttons anywhere in the automation: only then is there a click to count.
 const hasLinks = (r: Rule) => choicesOf(r).some((c) => c.links.length > 0)
@@ -104,6 +112,7 @@ const REASONS: Record<string, string> = {
   'Catch-up stopped': 'Catch-up was stopped',
   'Catch-up cancelled': 'Catch-up was cancelled',
   'Not sent': 'Not sent (failed)',
+  'Delivery not confirmed': 'Sent, but Instagram didn’t confirm it',
 }
 const TIPS: Record<string, string> = {
   dm: 'See why below.',
@@ -165,9 +174,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
       worst = i
   const choices = choicesOf(rule)
   const label = (url: string) =>
-    choices
-      .flatMap((c) => c.links)
-      .find((l) => l.url === url || l.url.replace(/\/$/, '') === url.replace(/\/$/, ''))?.label
+    choices.flatMap((c) => c.links).find((l) => l.url === url || href(l.url) === url)?.label
   const noDm = data ? data.commented - data.dm : 0
   const tiles = data
     ? [

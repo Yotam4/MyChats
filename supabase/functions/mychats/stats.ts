@@ -34,9 +34,10 @@ const events = (db: DB, rule: string | null, from: string | null) => db`
   cross join lateral (select e.kind = 'tap' or e.kind = 'dm' and coalesce(e.step in ('gate', 'follow', 'again')
     or (e.step = 'final' or e.step is null and e.reason = any(${TAP_REASONS}))
       and exists (select 1 from mychats.events o where o.thread = e.thread and o.rule_id = e.rule_id
-        and o.step = 'open' and o.status = 'accepted' and o.created < e.created
-        and o.created > e.created - interval '7 days'), false) as tap) t
-  where e.rule_id is not null and e.kind <> 'manual' and (${rule}::uuid is null or e.rule_id = ${rule}::uuid)
+        and o.step = 'open' and o.status = 'accepted' and coalesce(o.claimed, o.created) < e.created
+        and coalesce(o.claimed, o.created) > e.created - interval '7 days'), false) as tap) t
+  -- held: a comment back in a catch-up's review belongs to no automation until it is sent.
+  where e.rule_id is not null and e.kind <> 'manual' and e.status <> 'held' and (${rule}::uuid is null or e.rule_id = ${rule}::uuid)
     and (${from}::timestamptz is null or e.occurred >= ${from}::timestamptz)`
 
 // The list's three numbers for every automation: last 30 days.
@@ -91,7 +92,8 @@ export async function detail(db: DB, rule: string, range: Range) {
         select reason, count(*)::int as people from (
           select distinct on (thread)
             coalesce(case when status in ('queued', 'sending') then 'Still sending'
-              when status = 'accepted' then 'Public reply only' end, reason, 'Not sent') as reason
+              when status = 'accepted' then 'Public reply only'
+              when status = 'unknown' then 'Delivery not confirmed' end, reason, 'Not sent') as reason
           from mine where trigger and thread not in (select thread from got_dm)
           order by thread, created desc) p
         group by 1) x), '[]') as skipped`

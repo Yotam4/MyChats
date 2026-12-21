@@ -311,6 +311,14 @@ test('catch-up answers a viral post once per person, after live replies', async 
     and kind='comment' except select distinct thread from mychats.events where rule_id=${rule.id}
     and kind='comment' and coalesce(reason <> 'No matching words', true)`
   assert.equal(noMatchOnly.length, 28)
+  // Scanning the post again holds those comments for review (reason cleared, automation kept):
+  // still not in the numbers.
+  await sql`update mychats.events set status='held',reason=null where rule_id=${rule.id}
+    and reason='No matching words'`
+  const again = await api('stats', { id: rule.id, range: 'all' })
+  assert.equal(again.commented, stats.commented)
+  await sql`update mychats.events set status='skipped',reason='No matching words' where rule_id=${rule.id}
+    and status='held'`
 
   // Post 27: Instagram hides DM history, a live comment leaves the catch-up, cancel skips the rest.
   small = range(1, 6).map((k) => ({
