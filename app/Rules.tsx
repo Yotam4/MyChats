@@ -24,6 +24,7 @@ import {
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
 import { alsoCatches, Chips, dedupe } from './Chips'
+import { RuleStrip, StatsDialog, useOverview } from './Stats'
 import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
 const fresh: Rule = {
   name: '',
@@ -765,6 +766,8 @@ export default function Rules({
   starter?: Channel
 }) {
   const [edit, set] = useState<Rule | null>(starter ? draft(starter) : null)
+  const [stats, showStats] = useState<Rule | null>(null)
+  const overview = useOverview(ws.rules)
   const [search, find] = useState('')
   const [filter, select] = useState('')
   const list = ws.rules.filter(
@@ -892,7 +895,6 @@ export default function Rules({
                   </span>
                 ))}
               </div>
-              <small>{r.accepted} accepted</small>
               <button
                 className="icon"
                 aria-label="Edit"
@@ -931,10 +933,16 @@ export default function Rules({
               >
                 <i />
               </button>
+              <RuleStrip
+                rule={r}
+                o={overview && (overview[r.id] ?? { id: r.id, commented: 0, dm: 0, clicked: 0 })}
+                open={() => showStats(r)}
+              />
             </div>
           ))
         )}
       </section>
+      {stats && <StatsDialog rule={stats} close={() => showStats(null)} />}
       {edit && (
         <Editor
           initial={edit}

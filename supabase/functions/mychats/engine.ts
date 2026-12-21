@@ -575,3 +575,22 @@ export function payload(
     ...(channel === 'facebook' ? { messaging_type: 'RESPONSE' } : {}),
   }
 }
+
+// Stats per automation (stats.ts), shared with the app.
+export type Range = '7' | '30' | 'all'
+export type Stats = {
+  commented: number
+  dm: number
+  tapped: number
+  link: number
+  clicked: number
+  asked: number
+  followed: number
+  public: number
+  reminders: number
+  nudges: number
+  nudge_clicked: number
+  choices: { choice: number; people: number; clicked: number }[]
+  links: { url: string; people: number; clicks: number }[]
+  skipped: { reason: string; people: number }[]
+}

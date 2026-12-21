@@ -99,7 +99,7 @@ export type Batch = {
 }
 export type Workspace = {
   email: string
-  rules: (Rule & { accepted: number; draft?: Rule | null })[]
+  rules: (Rule & { id: string; draft?: Rule | null })[]
   connections: Link[]
   threads: Thread[]
   events: Item[]

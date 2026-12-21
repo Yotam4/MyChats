@@ -250,4 +250,31 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
       messages: msgs.map((m) => m.text.slice(0, 18)).join(' | '),
     })),
   )
+  const { detail } = await import('../supabase/functions/mychats/stats.ts')
+  const stats = await detail(sql, rule.id, '30')
+  // Stats count people per choice: the map went to 100, 200, 400; the gear list to 100, 200,
+  // 500, 600, 700; parking to all but 200. Person 500's typed "איפה חונים" belongs to Parking DM.
+  assert.deepEqual(
+    { ...stats, choices: stats.choices.map((c) => [c.choice, c.people]) },
+    {
+      commented: 7,
+      dm: 7,
+      tapped: 7,
+      link: 7,
+      clicked: 0,
+      asked: 1,
+      followed: 1,
+      public: 0,
+      reminders: 0,
+      nudges: 1,
+      nudge_clicked: 0,
+      choices: [
+        [0, 3],
+        [1, 5],
+        [2, 6],
+      ],
+      links: [],
+      skipped: [],
+    },
+  )
 })

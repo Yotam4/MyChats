@@ -702,6 +702,50 @@ test('Private workspace in Chromium', async (t) => {
     // The public reply went under the comment, from the saved versions, and only once.
     assert.equal(seen.publicReplies.length, 2)
     assert.ok(rule.public_replies.includes(seen.publicReplies.at(-1)))
+    // Stats: the row's three numbers, then the step-by-step panel.
+    await click('Automations')
+    const strip = page.locator('.ruleRow').filter({ hasText: 'Spring guide' }).locator('.statsStrip')
+    await strip.getByText('clicked · 100%').waitFor()
+    assert.deepEqual(await strip.locator('dd').allTextContents(), ['1', '1', '1'])
+    // An automation that never ran says so, rather than an empty box.
+    await page
+      .locator('.ruleRow')
+      .filter({ hasText: 'TikTok map' })
+      .getByText('No messages in the last 30 days')
+      .waitFor()
+    if (process.env.SCREENSHOTS)
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.screenshot({ path: process.env.SCREENSHOTS + '/stats-list-' + width + '.png' })
+      }
+    await click('Stats for Spring guide')
+    await visible('Step by step')
+    if (process.env.SCREENSHOTS)
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.waitForTimeout(400)
+        await page.screenshot({ path: process.env.SCREENSHOTS + '/stats-panel-' + width + '.png' })
+      }
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const funnel = page.locator('.funnel li')
+    assert.deepEqual(await funnel.locator('.funnelHead > span:first-child').allTextContents(), [
+      'Commentedmatched the words',
+      'Got the DMfirst message sent',
+      'Tapped a buttonon the opening message',
+      'Got the replyafter the follow check',
+      'Clicked a linkat least once',
+    ])
+    assert.deepEqual(await funnel.locator('.funnelNum').allTextContents(), [
+      '1',
+      '1100%',
+      '1100%',
+      '1100%',
+      '1100%',
+    ])
+    await page.getByRole('button', { name: '7 days' }).click()
+    assert.equal(await page.getByRole('button', { name: '7 days' }).getAttribute('aria-pressed'), 'true')
+    await visible('Step by step')
+    await page.keyboard.press('Escape')
   })
   await t.test(
     'Choices: three buttons, each with its own reply, built, saved and tapped live',

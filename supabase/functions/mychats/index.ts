@@ -42,6 +42,7 @@ import {
 } from './store.ts'
 import { advance, confirm, control, preview, startBatch, step } from './batches.ts'
 import { BOT, click } from './links.ts'
+import { detail, overview } from './stats.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -444,8 +445,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
           fields,buttons_rejected,follow_issue from mychats.channels
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
-        select r.*, (select count(*)::int from mychats.events e
-          where e.rule_id=r.id and e.status='accepted' and e.action='private') as accepted from mychats.rules r
+        select r.* from mychats.rules r
       ) r) as rules`
   const base = {
     email,
@@ -597,6 +597,9 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
   }
+  if (action === 'stats-overview') return { rules: await overview(sql) }
+  if (action === 'stats')
+    return await detail(sql, uuid.parse(b.id), z.enum(['7', '30', 'all']).parse(b.range))
   if (action === 'settings') {
     const hours = z.number().int().min(1).max(168).parse(b.reply_window_hours)
     await sql`update mychats.settings set reply_window=make_interval(hours => ${hours})`
