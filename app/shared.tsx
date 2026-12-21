@@ -79,7 +79,20 @@ export const stepLine = (e: Item) =>
 export type Batch = {
   id: string
   media: string
-  status: 'scanning' | 'checking' | 'ready' | 'sending' | 'paused' | 'cancelled' | 'done' | 'failed'
+  // Set when the catch-up is one post of a "catch up on everything" run.
+  run: string | null
+  caption: string
+  posted: string | null
+  status:
+    | 'waiting'
+    | 'scanning'
+    | 'checking'
+    | 'ready'
+    | 'sending'
+    | 'paused'
+    | 'cancelled'
+    | 'done'
+    | 'failed'
   total: number
   scanned: number
   people: number

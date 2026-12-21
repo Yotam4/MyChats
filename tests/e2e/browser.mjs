@@ -157,6 +157,40 @@ export async function browserApp(t) {
               thumbnail_url: 'https://mock.cdninstagram.com/thumb',
               timestamp: '2026-07-01T12:00:00Z',
             },
+            // Recent posts for catch up on everything.
+            {
+              id: '26',
+              caption: 'עין חרדלית אחרי הגשם 💧',
+              media_type: 'IMAGE',
+              media_url: 'https://mock.cdninstagram.com/26',
+              timestamp: new Date(Date.now() - 2 * 86400000).toISOString(),
+              comments_count: 2,
+            },
+            {
+              id: '27',
+              caption: 'Behind the scenes',
+              media_type: 'IMAGE',
+              media_url: 'https://mock.cdninstagram.com/27',
+              timestamp: new Date(Date.now() - 3 * 86400000).toISOString(),
+              comments_count: 1,
+            },
+          ],
+        })
+      if (pathname.endsWith('/26/comments'))
+        return json({
+          data: [
+            {
+              id: '261',
+              from: { id: '401', username: 'dana.walks' },
+              text: 'מדריך בבקשה',
+              timestamp: new Date(Date.now() - 3600000),
+            },
+            {
+              id: '262',
+              from: { id: '402', username: 'maya.h' },
+              text: 'וואו איזה יופי',
+              timestamp: new Date(Date.now() - 7200000),
+            },
           ],
         })
       if (pathname.endsWith('/25/comments'))
@@ -260,6 +294,9 @@ export async function browserApp(t) {
           body: await r.text(),
         })
       }
+      // Post thumbnails.
+      if (url.origin === 'https://mock.cdninstagram.com')
+        return await route.fulfill({ path: 'public/mark.svg' })
       if (['https://www.tiktok.com', 'https://www.facebook.com'].includes(url.origin)) {
         seen.consents.push(url)
         const state = url.searchParams.get('state')

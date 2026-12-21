@@ -15,6 +15,7 @@ import {
 } from './shared'
 import { day, normalize, windowOpen } from '../supabase/functions/mychats/engine'
 import CatchUp, { type Post } from './CatchUp'
+import CatchUpAll from './CatchUpAll'
 type Scan = { scanned: number; added: number; skipped: number; known: number; more: boolean }
 
 function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
@@ -51,10 +52,12 @@ export default function Recovery({
   ws,
   run,
   open,
+  leave,
 }: {
   ws: Workspace
   run: Task
   open: (id: string) => void
+  leave: () => void
 }) {
   const [posts, setPosts] = useState<Post[]>([])
   const [post, select] = useState('')
@@ -94,6 +97,9 @@ export default function Recovery({
     })
   return (
     <div className="stack">
+      {connected && ws.batches && (
+        <CatchUpAll ws={ws} run={run} posts={posts} loadPosts={loadPosts} leave={leave} />
+      )}
       {connected && ws.batches && <CatchUp ws={ws} run={run} posts={posts} loadPosts={loadPosts} />}
       {/* The server before catch-up: keep the read-only import. */}
       {!ws.batches && (

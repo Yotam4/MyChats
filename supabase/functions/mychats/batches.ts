@@ -19,7 +19,10 @@ export const PRIVATE_AGE = 7 * day - 3 * 3600000
 const STEP_MS = 45000
 const CHECKS_PER_STEP = 100
 const SAMPLE = 50
-export const OPEN = ['scanning', 'checking', 'ready', 'sending', 'paused']
+export const OPEN = ['waiting', 'scanning', 'checking', 'ready', 'sending', 'paused']
+// Posts of one run read at the same time. The rest wait their turn.
+const AT_ONCE = 3
+const RUN_POSTS = 50
 
 export type Options = {
   rule_id: string | null
@@ -71,6 +74,65 @@ export async function startBatch(post: string, actor: string) {
       throw new Problem('A catch-up for this post is already open.', 409)
     throw error
   }
+}
+
+// Catch up on everything: a catch-up for each chosen post, read a few at a time. Posts that
+// already have an open catch-up keep it and are left out of the run.
+export async function startRun(posts: string[], actor: string) {
+  const chosen = [...new Set(posts)]
+  if (!chosen.length) throw new Problem('Choose at least one post.')
+  if (chosen.length > RUN_POSTS) throw new Problem('Choose up to ' + RUN_POSTS + ' posts.')
+  const link = await instagram(sql)
+  const tokens = await readSecret<Tokens>(sql, link.token_secret)
+  let owned: { id: string; comments: number; caption: string; date: string }[]
+  try {
+    owned = await recentMedia(link.account, tokens)
+  } catch (error) {
+    await markRevoked(link.token_secret, error)
+    throw error
+  }
+  const found = new Map(owned.map((item) => [item.id, item]))
+  if (chosen.some((id) => !found.has(id))) throw new Problem('Choose recent posts from this account.')
+  const input = chosen.map((media, place) => {
+    const item = found.get(media)!
+    return { media, place, total: item.comments, caption: item.caption ?? '', posted: item.date ?? null }
+  })
+  return await sql.begin(async (tx) => {
+    // One run at a time: two taps of Start must not open two.
+    await tx`select pg_advisory_xact_lock(hashtext('mychats.run'))`
+    const [open] =
+      await tx`select 1 from mychats.batches where run is not null and status = any(${OPEN})`
+    if (open) throw new Problem('A catch-up on everything is already open.', 409)
+    const [{ run }] = await tx`select gen_random_uuid() as run`
+    const added = await tx`
+      insert into mychats.batches(media,created_by,total,status,run,created,caption,posted)
+      select x.media,${actor},x.total,'waiting',${run},now()+x.place*interval '1 microsecond',x.caption,x.posted
+        from jsonb_to_recordset(${JSON.stringify(input)}::text::jsonb)
+          as x(media text,place int,total int,caption text,posted timestamptz)
+      on conflict (media) where status in ('waiting','scanning','checking','ready','sending','paused') do nothing
+      returning media`
+    if (!added.length) throw new Problem('Every chosen post already has a catch-up open.', 409)
+    const kept = new Set(added.map((r) => r.media as string))
+    return { run: run as string, busy: chosen.filter((id) => !kept.has(id)) }
+  })
+}
+
+// Let waiting posts start while fewer than AT_ONCE of their run are reading.
+async function promote() {
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext('mychats.promote'))`
+    await tx`
+      with active as (
+        select run,count(*) as n from mychats.batches
+        where run is not null and status in ('scanning','checking') group by run
+      ), turn as (
+        select w.id,row_number() over (partition by w.run order by w.created,w.id) as place,
+          coalesce(a.n,0) as reading
+        from mychats.batches w left join active a using(run) where w.status='waiting'
+      )
+      update mychats.batches b set status='scanning' from turn
+      where b.id=turn.id and turn.place <= ${AT_ONCE} - turn.reading and b.status='waiting'`
+  })
 }
 
 // Graph codes that mean the app may not read conversations at all.
@@ -237,11 +299,17 @@ async function check(
       and not exists(select 1 from mychats.events where batch=${batch.id} and status='held' and answered is null)`
 }
 
-// Steps every batch that is still reading. Called by the one-minute worker.
-export async function advance() {
+// Steps every batch that is still reading, sharing one time limit fairly so a long post
+// never holds up the others. Called by the one-minute worker.
+export async function advance(deadline = Date.now() + STEP_MS) {
+  await promote()
   const open = await sql`select id from mychats.batches where status in ('scanning','checking')
-    and (lease is null or lease<now()) order by created`
-  for (const { id } of open) await step(id)
+    and (lease is null or lease<now()) order by created,id`
+  for (const [i, { id }] of open.entries()) {
+    const left = deadline - Date.now()
+    if (left <= 0) break
+    await step(id, Date.now() + left / (open.length - i))
+  }
   await finishBatches()
 }
 
@@ -312,37 +380,47 @@ export async function preview(id: string, options: Options) {
 }
 
 export async function confirm(id: string, options: Options, actor: string) {
+  return await confirming(() => sql.begin((tx) => confirmIn(tx, id, options, actor)))
+}
+async function confirming<T>(work: () => Promise<T>) {
+  try {
+    return await work()
+  } catch (error) {
+    // A live reply to the same person landed while confirming.
+    if ((error as { code?: string }).code === '23505')
+      throw new Problem('New replies arrived while confirming. Try again.', 409)
+    throw error
+  }
+}
+async function confirmIn(tx: DB, id: string, options: Options, actor: string) {
   if (options.public_enabled && !options.public_texts.length)
     throw new Problem('Write the public reply, or turn it off.')
-  try {
-    return await sql.begin(async (tx) => {
-      const [batch] = await tx`select * from mychats.batches where id=${id} for update`
-      if (!batch || batch.status !== 'ready')
-        throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
-      const rule = await ruleFor(tx, options)
-      // People tap the opening message's button: an automation that is off would ignore them.
-      if (rule?.steps?.open && !rule.enabled)
-        throw new Problem('Turn this automation on first: people will tap its button.')
-      // An automation with steps sends its opening message (with its button) first.
-      const first = rule && !options.custom_reply ? firstMessage(rule) : null
-      const reply = options.custom_reply ?? first!.message.text
-      const step = first?.step ?? null
-      const message = first?.message.buttons ? JSON.stringify(first.message) : null
-      let turn = 0
-      const plan = decide(await rows(tx, id), rule, options).map(({ row, group, note }) => {
-        if (group === 'send')
-          return { id: row.id, status: 'queued', action: 'private', reply, reason: null }
-        if (group === 'public' && options.public_enabled)
-          return {
-            id: row.id,
-            status: 'queued',
-            action: 'public',
-            reply: options.public_texts[turn++ % options.public_texts.length],
-            reason: null,
-          }
-        return { id: row.id, status: 'skipped', action: 'private', reply: null, reason: note }
-      })
-      await tx`
+  const [batch] = await tx`select * from mychats.batches where id=${id} for update`
+  if (!batch || batch.status !== 'ready')
+    throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
+  const rule = await ruleFor(tx, options)
+  // People tap the opening message's button: an automation that is off would ignore them.
+  if (rule?.steps?.open && !rule.enabled)
+    throw new Problem('Turn this automation on first: people will tap its button.')
+  // An automation with steps sends its opening message (with its button) first.
+  const first = rule && !options.custom_reply ? firstMessage(rule) : null
+  const reply = options.custom_reply ?? first!.message.text
+  const step = first?.step ?? null
+  const message = first?.message.buttons ? JSON.stringify(first.message) : null
+  let turn = 0
+  const plan = decide(await rows(tx, id), rule, options).map(({ row, group, note }) => {
+    if (group === 'send') return { id: row.id, status: 'queued', action: 'private', reply, reason: null }
+    if (group === 'public' && options.public_enabled)
+      return {
+        id: row.id,
+        status: 'queued',
+        action: 'public',
+        reply: options.public_texts[turn++ % options.public_texts.length],
+        reason: null,
+      }
+    return { id: row.id, status: 'skipped', action: 'private', reply: null, reason: note }
+  })
+  await tx`
         update mychats.events e set status=p.status,action=p.action,reply=p.reply,reason=p.reason,
           step=case when p.status='queued' and p.action='private' then ${step}::text end,
           message=case when p.status='queued' and p.action='private' then ${message}::text::jsonb end,
@@ -354,30 +432,79 @@ export async function confirm(id: string, options: Options, actor: string) {
         from jsonb_to_recordset(${JSON.stringify(plan)}::text::jsonb)
           as p(id uuid,status text,action text,reply text,reason text)
         where e.id=p.id and e.batch=${id} and e.status='held'`
-      // Each person who gets the opening message starts the steps over.
-      if (step === 'open')
-        await tx`insert into mychats.flows(thread,rule_id,stage,started)
+  // Each person who gets the opening message starts the steps over.
+  if (step === 'open')
+    await tx`insert into mychats.flows(thread,rule_id,stage,started)
           select distinct thread,${rule!.id}::uuid,'opened',clock_timestamp() from mychats.events
           where batch=${id} and status='queued' and action='private'
           on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
-      await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
+  await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
         custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
         public_texts=${options.public_texts} where id=${id}`
-      const queued = plan.filter((p) => p.status === 'queued')
-      if (!queued.length)
-        await tx`update mychats.batches set status='done',finished=now() where id=${id}`
-      return {
-        private: queued.filter((p) => p.action === 'private').length,
-        public: queued.filter((p) => p.action === 'public').length,
-        skipped: plan.length - queued.length,
-      }
-    })
-  } catch (error) {
-    // A live reply to the same person landed while confirming.
-    if ((error as { code?: string }).code === '23505')
-      throw new Problem('New replies arrived while confirming. Try again.', 409)
-    throw error
+  const queued = plan.filter((p) => p.status === 'queued')
+  if (!queued.length) await tx`update mychats.batches set status='done',finished=now() where id=${id}`
+  return {
+    private: queued.filter((p) => p.action === 'private').length,
+    public: queued.filter((p) => p.action === 'public').length,
+    skipped: plan.length - queued.length,
   }
+}
+
+async function runBatches(db: DB, run: string) {
+  return (await db`select id,media,status from mychats.batches where run=${run} order by created,id`) as unknown as {
+    id: string
+    media: string
+    status: string
+  }[]
+}
+// One review for the whole run: each post's preview with its own options.
+export async function previewRun(run: string, items: { id: string; options: Options }[]) {
+  const mine = new Set((await runBatches(sql, run)).map((b) => b.id))
+  if (items.some((item) => !mine.has(item.id))) throw new Problem('Refresh the workspace.', 409)
+  const previews: Record<string, Awaited<ReturnType<typeof preview>>> = {}
+  for (const item of items) previews[item.id] = await preview(item.id, item.options)
+  return { previews }
+}
+// Sends every chosen post in one go. Posts left out are cancelled, so the run ends with them.
+// Each post's group is decided again now: a comment that turned 7 days old while the review
+// waited gets the public reply (if on) instead of a private one.
+export async function confirmRun(run: string, items: { id: string; options: Options }[], actor: string) {
+  if (!items.length) throw new Problem('Keep at least one post, or cancel the catch-up.')
+  return await confirming(() =>
+    sql.begin(async (tx) => {
+      const all = await runBatches(tx, run)
+      const chosen = new Set(items.map((item) => item.id))
+      if (items.some((item) => !all.some((b) => b.id === item.id)))
+        throw new Problem('Refresh the workspace.', 409)
+      const totals = { private: 0, public: 0, skipped: 0 }
+      for (const item of items) {
+        const result = await confirmIn(tx, item.id, item.options, actor)
+        totals.private += result.private
+        totals.public += result.public
+        totals.skipped += result.skipped
+      }
+      const dropped = all.filter((b) => !chosen.has(b.id) && OPEN.includes(b.status)).map((b) => b.id)
+      if (dropped.length) await cancelIn(tx, dropped)
+      return totals
+    }),
+  )
+}
+async function cancelIn(tx: DB, ids: string[]) {
+  await tx`update mychats.batches set status='cancelled',finished=now() where id = any(${ids}::uuid[])`
+  await tx`update mychats.events set status='skipped',reason='Catch-up cancelled',outcome='resolved',
+    review_note='Catch-up: cancelled' where batch = any(${ids}::uuid[]) and status in ('held','queued')`
+}
+// Pause, resume or cancel every post of a run that can be.
+export async function controlRun(run: string, to: 'pause' | 'resume' | 'cancel') {
+  const from = to === 'pause' ? ['sending'] : to === 'resume' ? ['paused'] : OPEN
+  return await sql.begin(async (tx) => {
+    const ids = (
+      await tx`select id from mychats.batches where run=${run} and status = any(${from}::text[]) for update`
+    ).map((b) => b.id as string)
+    if (!ids.length) throw new Problem('Nothing changed. Refresh and try again.', 409)
+    if (to === 'cancel') return await cancelIn(tx, ids)
+    await tx`update mychats.batches set status=${to === 'pause' ? 'paused' : 'sending'} where id = any(${ids}::uuid[])`
+  })
 }
 
 export async function control(id: string, to: 'pause' | 'resume' | 'cancel') {

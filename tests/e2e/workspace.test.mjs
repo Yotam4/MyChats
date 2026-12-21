@@ -972,6 +972,73 @@ test('Private workspace in Chromium', async (t) => {
     assert.deepEqual(copy.steps, made.steps)
     assert.equal(copy.enabled, false)
   })
+  await t.test('Catch up on everything: check in the background, review, send', async () => {
+    const { advance } = await import('../../supabase/functions/mychats/batches.ts')
+    const shot = async (name) => {
+      if (!process.env.SCREENSHOTS) return
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.screenshot({
+          path: `${process.env.SCREENSHOTS}/${name}-${width}.png`,
+          fullPage: true,
+        })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    }
+    // Post 26 has its own automation; post 27 has none, so it is left out.
+    const others = await sql`update mychats.rules set enabled=false where enabled and channel='instagram'
+      and trigger='comment' and media='' returning id`
+    await sql`insert into mychats.rules(channel,account,name,trigger,keywords,exclusions,mode,reply,priority,enabled,media)
+      values('instagram','11','Spring guide 26','comment','{מדריך}','{}','phrase','Here is the guide',1,true,'26')`
+    await click('Recovery')
+    await click('Find posts with comments')
+    await visible('1 post has no automation, so it’s left out')
+    await visible('Behind the scenes')
+    await shot('run-start')
+    const sent = seen.sends.length
+    await click('Check 1 post')
+    await shot('run-check')
+    // Leave: the line on top of every page shows how far it got.
+    await click('Close, it keeps going')
+    await page
+      .locator('.runLine')
+      .getByText(/Catch up: checking/)
+      .waitFor()
+    await shot('run-line')
+    for (let i = 0; i < 10; i++) {
+      await advance()
+      const [b] = await sql`select status from mychats.batches where media='26' and run is not null`
+      if (b.status === 'ready') break
+    }
+    await click('Refresh')
+    await visible('Catch up is ready to review')
+    await page.locator('.runLine').click()
+    await settle()
+    await visible('It waits here until you send or cancel it')
+    await page.getByText('Who and why').click()
+    await visible('No matching words')
+    await shot('run-review')
+    const tile = (name) => page.locator('.tallies div').filter({ hasText: name }).locator('dd')
+    assert.equal(await tile('Get a DM').textContent(), '1')
+    assert.equal(await tile('Skipped').textContent(), '1')
+    assert.match(
+      await page.locator('.catchUp small').filter({ hasText: 'On the first post' }).textContent(),
+      /“מדריך”/,
+    )
+    assert.equal(seen.sends.length, sent, 'nothing is sent before Send')
+    await click('Send 1 reply')
+    await advance()
+    await click('Refresh')
+    assert.equal(seen.sends.length, sent + 1)
+    assert.equal(seen.sends.at(-1).recipient.comment_id, '261')
+    await visible('The reply is sent')
+    await click('Start a new catch-up')
+    await visible('Find posts with comments')
+    await click('Automations')
+    assert.equal(await page.locator('.runLine').count(), 0, 'a finished run is not shown again')
+    await sql`update mychats.rules set enabled=true where id = any(${others.map((r) => r.id)}::uuid[])`
+    await sql`update mychats.rules set enabled=false where media='26'`
+  })
   await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
     assert.match((await stored()).refresh, /^browser-refresh-/)

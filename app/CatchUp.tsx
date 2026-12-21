@@ -3,12 +3,12 @@ import { MessageCircleReply } from 'lucide-react'
 import { api, type Batch, type Task, type Workspace } from './shared'
 import { choose } from '../supabase/functions/mychats/engine'
 
-export type Post = { id: string; caption: string; date: string; comments?: number }
+export type Post = { id: string; caption: string; date: string; comments?: number; thumbnail?: string }
 type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
 type Sample = { label: string; body: string; occurred: string; note: string }
 type Preview = { status: string; groups: Partial<Record<Group, { count: number; sample: Sample[] }>> }
 
-const OPEN = ['scanning', 'checking', 'ready', 'sending', 'paused']
+const OPEN = ['waiting', 'scanning', 'checking', 'ready', 'sending', 'paused']
 const n = (x: number) => x.toLocaleString('en-US')
 // Catch-up's share of Meta's hourly limits (see store.ts).
 const PRIVATE_PER_HOUR = 700
@@ -45,19 +45,20 @@ export default function CatchUp({
   posts: Post[]
   loadPosts: () => void
 }) {
-  const batches = ws.batches ?? []
+  // Posts of a "catch up on everything" run are shown there.
+  const batches = (ws.batches ?? []).filter((b) => !b.run)
   const [chosen, choosePost] = useState('')
   const [shown, show] = useState<string>()
   const batch =
     batches.find((b) => b.id === shown) ?? batches.find((b) => OPEN.includes(b.status)) ?? batches[0]
   const caption = (media: string) => posts.find((p) => p.id === media)?.caption || 'Post ' + media
-  const busy = new Set(batches.filter((b) => OPEN.includes(b.status)).map((b) => b.media))
+  const busy = new Set((ws.batches ?? []).filter((b) => OPEN.includes(b.status)).map((b) => b.media))
   const [picking, setPicking] = useState(false)
   const showPicker = picking || !batch || !OPEN.includes(batch.status)
   return (
     <section className="panel connect catchUp">
-      <h3>Catch up on a post</h3>
-      <p>Answer comments that were missed during an outage. Nothing is sent until you confirm.</p>
+      <h3>Catch up on one post</h3>
+      <p>Answer comments that were missed on a single post. Nothing is sent until you confirm.</p>
       {batches.length > 1 && (
         <select aria-label="Catch-up" value={batch?.id} onChange={(e) => show(e.target.value)}>
           {batches.map((b) => (
