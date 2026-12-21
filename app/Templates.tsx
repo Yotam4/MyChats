@@ -307,7 +307,11 @@ export function TemplatePicker({
             <button type="button" className="primary" onClick={use}>
               {pick.kind === 'template' ? 'Use this template' : 'Copy this automation'}
             </button>
-            <small>Opens the editor. It stays off until you switch it on.</small>
+            <small>
+              {pick.kind === 'template' && !instagram && pick.t.id !== 'dm'
+                ? 'Connect Instagram in Channels to send this one. You can set it up now.'
+                : 'Opens the editor. It stays off until you switch it on.'}
+            </small>
           </div>
         </div>
       </div>
