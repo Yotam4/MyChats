@@ -29,6 +29,7 @@ import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
 import Recovery from './Recovery'
+import { RunLine } from './CatchUpAll'
 import { Inbox, Activity } from './Inbox'
 
 const pages = {
@@ -435,6 +436,7 @@ function App() {
           </nav>
           <main className="content">
             <Expiry connections={ws.connections} run={run} />
+            {page !== 'Recovery' && <RunLine ws={ws} open={() => void navigate('Recovery')} />}
             <div className="line spread heading">
               <div>
                 <h1>{page}</h1>
@@ -480,6 +482,7 @@ function App() {
                   focusThread(id)
                   go('Inbox')
                 }}
+                leave={() => go('Automations')}
               />
             ) : (
               <Activity ws={ws} />

@@ -442,8 +442,17 @@ export async function finishBatches() {
     review_note='Catch-up: cancelled'
     from mychats.batches b where b.id=e.batch and e.status='queued'
     and b.status in ('cancelled','done','failed')`
-  await sql`update mychats.batches b set status='done',finished=now() where status='sending'
-    and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))`
+  // Rows locked in id order, as a run's pause, resume, cancel and send lock them.
+  await sql.begin(async (tx) => {
+    const ids = (
+      await tx`select id from mychats.batches b where status='sending'
+      and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))
+      order by id for update`
+    ).map((r) => r.id)
+    if (ids.length)
+      await tx`update mychats.batches set status='done',finished=now() where id = any(${ids}::uuid[])
+        and status='sending'`
+  })
 }
 // After a tap, a follow check is due in a few seconds: wait for it instead of the next
 // one-minute wake-up, so the person gets an answer right away.
