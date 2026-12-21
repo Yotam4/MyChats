@@ -18,11 +18,15 @@ export function useOverview(rules: Saved[]) {
   const key = rules.map((r) => r.id + ':' + r.revision).join(',')
   useEffect(() => {
     let live = true
-    const load = () =>
+    let last = 0
+    // Only the newest answer lands: a refocus and a list change can both be in flight.
+    const load = () => {
+      const mine = ++last
       api<{ rules: Overview[] }>('stats-overview')
-        .then((v) => live && set(Object.fromEntries(v.rules.map((o) => [o.id, o]))))
+        .then((v) => live && mine === last && set(Object.fromEntries(v.rules.map((o) => [o.id, o]))))
         .catch(() => {})
-    void load()
+    }
+    load()
     // Coming back to the tab shows what happened meanwhile.
     const back = () => document.visibilityState === 'visible' && load()
     document.addEventListener('visibilitychange', back)
@@ -100,14 +104,15 @@ const TIPS: Record<string, string> = {
 
 export function StatsDialog({ rule, close }: { rule: Saved; close: () => void }) {
   const [range, setRange] = useState<Range>('30')
-  const [data, setData] = useState<Stats | null>(null)
-  const [error, setError] = useState('')
+  // The answer keeps the range it is for, so a new range never shows the old one's numbers.
+  const [got, setGot] = useState<{ range: Range; stats?: Stats; error?: string } | null>(null)
+  const data = got?.range === range ? (got.stats ?? null) : null
+  const error = got?.range === range ? (got.error ?? '') : ''
   useEffect(() => {
     let live = true
-    setError('')
     api<Stats>('stats', { id: rule.id, range })
-      .then((v) => live && setData(v))
-      .catch((e: Error) => live && setError(e.message))
+      .then((stats) => live && setGot({ range, stats }))
+      .catch((e: Error) => live && setGot({ range, error: e.message }))
     return () => {
       live = false
     }
@@ -168,7 +173,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
     : []
   return (
     <Dialog title={rule.name} onClose={close}>
-      <div className="statsPanel">
+      <div className="statsPanel" aria-busy={!data && !error}>
         <div className="statsHead">
           <p dir="auto">
             {rule.mode === 'any'

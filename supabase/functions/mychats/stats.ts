@@ -16,32 +16,33 @@ const TAP_REASONS = [
   'Stopped after ' + GATE_TAPS + ' taps',
 ]
 
-// The automation's events in the range, each marked as its trigger or a tap. A typed button
-// title arrives as a DM: on a comment automation any DM is a tap; on a DM automation with an
-// opening message, a DM answered with a follow check or the link (or a tap's reason) is one.
+// The automation's events in the range (by when they happened), each marked as its trigger
+// or a tap. A typed button title arrives as a DM, and is told from a new message by the event
+// alone, never by how the automation is set up now: a follow step only ever answers a tap,
+// and the link or a tap's reason answers one only after this person got the opening.
 const events = (db: DB, rule: string | null, from: string | null) => db`
   select e.id, e.rule_id, e.thread, e.kind, e.step, e.status, e.reason, e.choice, e.created,
-    (e.kind = r.trigger and not t.tap) as trigger, t.tap
-  from mychats.events e join mychats.rules r on r.id = e.rule_id
+    (e.kind in ('comment', 'dm') and not t.tap) as trigger, t.tap
+  from mychats.events e
   -- coalesce: a row without a step or reason is no tap (not unknown).
-  cross join lateral (select coalesce(e.kind = 'tap' or e.kind = 'dm' and (r.trigger = 'comment'
-    or jsonb_typeof(r.steps -> 'open') = 'object'
-      and (e.step in ('gate', 'final') or e.step is null and e.reason = any(${TAP_REASONS}))), false) as tap) t
-  where (${rule}::uuid is null or e.rule_id = ${rule}::uuid)
-    and (${from}::timestamptz is null or e.created >= ${from}::timestamptz)`
+  cross join lateral (select e.kind = 'tap' or e.kind = 'dm' and coalesce(e.step in ('gate', 'follow', 'again')
+    or (e.step = 'final' or e.step is null and e.reason = any(${TAP_REASONS}))
+      and exists (select 1 from mychats.events o where o.thread = e.thread and o.rule_id = e.rule_id
+        and o.step = 'open' and o.status = 'accepted' and o.created < e.created), false) as tap) t
+  where e.rule_id is not null and (${rule}::uuid is null or e.rule_id = ${rule}::uuid)
+    and (${from}::timestamptz is null or e.occurred >= ${from}::timestamptz)`
 
 // The list's three numbers for every automation: last 30 days.
 export async function overview(db: DB) {
-  const from = since('30')
+  // One row per automation and person first, then counted: never a lookup per person.
   const rows = await db`
-    with ev as (${events(db, null, from)}),
-    cohort as (select distinct rule_id, thread from ev where trigger)
-    select c.rule_id as id, count(distinct c.thread)::int as commented,
-      count(distinct c.thread) filter (where exists (select 1 from ev d where d.rule_id = c.rule_id
-        and d.thread = c.thread and d.trigger and d.status = 'accepted'))::int as dm,
-      count(distinct c.thread) filter (where exists (select 1 from ev d join mychats.links l on l.event = d.id
-        where d.rule_id = c.rule_id and d.thread = c.thread and l.first_click is not null))::int as clicked
-    from cohort c group by c.rule_id`
+    with per as (select ev.rule_id, bool_or(ev.trigger) as came,
+      bool_or(ev.trigger and ev.status = 'accepted') as dm, bool_or(l.first_click is not null) as clicked
+      from (${events(db, null, since('30'))}) ev left join mychats.links l on l.event = ev.id
+      group by ev.rule_id, ev.thread)
+    select rule_id as id, count(*)::int as commented, count(*) filter (where dm)::int as dm,
+      count(*) filter (where clicked)::int as clicked
+    from per where came group by rule_id`
   return rows.map((r) => ({ ...r })) as { id: string; commented: number; dm: number; clicked: number }[]
 }
 
@@ -59,7 +60,7 @@ export async function detail(db: DB, rule: string, range: Range) {
     select
       (select count(*) from cohort)::int as commented,
       (select count(*) from got_dm)::int as dm,
-      (select count(distinct thread) from mine where tap)::int as tapped,
+      (select count(distinct thread) from mine where tap and thread in (select thread from got_dm))::int as tapped,
       (select count(*) from got_link)::int as link,
       (select count(distinct thread) from clicks)::int as clicked,
       (select count(*) from asked)::int as asked,
@@ -76,11 +77,13 @@ export async function detail(db: DB, rule: string, range: Range) {
       coalesce((select json_agg(x order by x.people desc, x.url) from (
         select url, count(distinct thread)::int as people, sum(clicks)::int as clicks
         from clicks group by url) x), '[]') as links,
-      -- Why people got no DM: their own trigger's reason, once per person.
+      -- Why people got no DM: their latest trigger's reason, so each person once.
       coalesce((select json_agg(x order by x.people desc, x.reason) from (
-        select coalesce(case when status in ('queued', 'sending') then 'Still sending' end, reason, 'Not sent') as reason,
-          count(distinct thread)::int as people
-        from mine where trigger and status <> 'accepted' and thread not in (select thread from got_dm)
+        select reason, count(*)::int as people from (
+          select distinct on (thread)
+            coalesce(case when status in ('queued', 'sending') then 'Still sending' end, reason, 'Not sent') as reason
+          from mine where trigger and thread not in (select thread from got_dm)
+          order by thread, created desc) p
         group by 1) x), '[]') as skipped`
   return row as unknown as Stats
 }

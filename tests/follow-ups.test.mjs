@@ -250,7 +250,7 @@ test('follow-ups: 300 commenters, one reminder and one nudge at most, each only 
   )
   assert.deepEqual(await overview(sql), [{ id: rule.id, commented: 300, dm: 300, clicked: 60 }])
   // A range before any of it: nothing.
-  await sql`update mychats.events set created=created-interval '8 days'`
+  await sql`update mychats.events set created=created-interval '8 days',occurred=occurred-interval '8 days'`
   assert.equal((await detail(sql, rule.id, '7')).commented, 0)
   assert.equal((await detail(sql, rule.id, 'all')).clicked, 60)
 })
