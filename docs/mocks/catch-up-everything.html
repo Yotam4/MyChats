@@ -86,6 +86,20 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;min-height:32
 .samples div{display:grid;grid-template-columns:auto 1fr;column-gap:8px;font-size:13px}
 .samples span{text-align:left}
 .samples em{font-style:normal;color:var(--sub);grid-column:1/-1}
+.runbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;text-align:start;justify-content:stretch;border:1px solid var(--soft);background:var(--soft);border-radius:14px;padding:12px 14px;min-height:56px;color:var(--ink);font:inherit;cursor:pointer}
+.runbar.ready{background:var(--okbg);border-color:var(--okbg)}
+.runbar .bar{display:block;margin-top:6px;height:6px}
+.runbar small{display:block;color:var(--sub);font-size:13px}
+.runbar .go{color:var(--accent);font-weight:600;white-space:nowrap}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--accent);animation:pulse 1.4s infinite}
+.runbar.ready .dot{background:var(--ok);animation:none}
+@keyframes pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.dot{animation:none}}
+.autos{display:grid;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.autos div{display:flex;justify-content:space-between;gap:10px;padding:12px 14px;border-top:1px solid var(--line);font-size:14px}
+.autos div:first-child{border-top:0}
+.autos small{color:var(--sub)}
+.waiting{background:var(--okbg);border:1px solid var(--okbg);border-radius:12px;padding:10px 12px;font-size:14px}
 .demo{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .demo button{border:1px solid var(--line);background:#fff;border-radius:99px;padding:0 12px;min-height:36px;font-size:13px}
 .demo button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
@@ -102,10 +116,10 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;min-height:32
 <main class="page">
   <div class="demo" role="group" aria-label="Mock: jump to a step">
     <span class="note">Mock · jump to:</span>
-    <button data-go="start">Start</button><button data-go="check">Checking</button><button data-go="review">Review</button><button data-go="send">Sending</button>
+    <button data-go="start">Start</button><button data-go="check">Checking</button><button data-go="review">Review</button><button data-go="send">Sending</button><button data-go="home">Main screen</button>
   </div>
-  <h1>Catch up</h1>
-  <p class="lead">Answer comments that were missed, for example during an outage. Nothing is sent until you confirm.</p>
+  <h1 id="title">Catch up</h1>
+  <p class="lead" id="lead">Answer comments that were missed, for example during an outage. Nothing is sent until you confirm.</p>
   <section class="card" id="view" aria-live="polite"></section>
   <p class="note">Sample posts, numbers and texts, for the mock.</p>
 </main>
@@ -127,6 +141,8 @@ let publicOn = true
 let text = 'סליחה שפספסנו! שלחו לנו DM עם המילה “{word}” ונשלח מיד'
 const off = new Set()
 let progress = 0
+let phase = 'check'
+let checkedAt = ''
 let timer
 const stepsBar = (at) => `<ol class="steps" aria-label="Catch-up steps">${['Choose posts', 'Check', 'Review', 'Send'].map((s, i) => `<li class="${i === at ? 'now' : i < at ? 'past' : ''}" ${i === at ? 'aria-current="step"' : ''}>${i + 1} · ${s}</li>`).join('')}</ol>`
 const thumb = (p) => `<span class="thumb ${p.t}" aria-hidden="true"></span>`
@@ -159,12 +175,14 @@ const views = {
       const st = i < doneN ? ['done', 'Checked'] : i < doneN + 3 ? ['now', 'Checking…'] : ['wait', 'Waiting']
       return `<div class="post">${'<span></span>'}${thumb(p)}<span class="cap"><b dir="rtl">${p.cap}</b><small>${fmt(p.comments)} comments · <bdi>${p.rule}</bdi></small></span><span class="state ${st[0]}">${st[1]}</span></div>`
     }).join('')}</div>
-    <p class="note">3 posts at a time, about 100 people a minute each. You can leave this page.</p>
-    <div class="row"><button class="ghost" id="peek">Skip ahead: review what’s checked</button><button class="danger" id="cancel">Cancel</button></div>`
+    <p class="note">3 posts at a time, about 100 people a minute each.</p>
+    <div class="row"><button class="primary" id="close">Close, it keeps going</button><button class="ghost" id="peek">Skip ahead: review what’s checked</button><button class="danger" id="cancel">Cancel</button></div>
+    <p class="note">It runs on the server, so you can close the app. The main screen shows how far it got.</p>`
   },
   review: () => {
     const dm = sum('dm'), pub = sum('pub'), done = sum('done'), skip = sum('skip') + (publicOn ? 0 : included().reduce((s, p) => s + p.pub, 0))
     return `${stepsBar(2)}
+    ${checkedAt ? `<p class="waiting"><b>Checked at ${checkedAt}.</b> Nothing is sent until you tap Send. It waits here until you send or cancel it.</p>` : ''}
     <div class="tiles">
       <div class="dm"><b>${fmt(dm)}</b><small>Get a DM</small></div>
       <div class="pub"><b>${fmt(pub)}</b><small>Get a public reply</small></div>
@@ -193,6 +211,21 @@ const views = {
     <div class="foot"><span><b>${fmt(dm + pub)} replies on ${included().length} posts</b><br><span class="note">About ${hours(dm, pub)}. Live replies always go first.</span></span>
       <button class="primary" id="send" ${dm + pub ? '' : 'disabled'}>Send ${fmt(dm + pub)} replies</button></div>`
   },
+  home: () => {
+    const total = posts.length, all = sum('dm') + sum('pub')
+    let bar
+    if (phase === 'check' && progress < 100) bar = `<button class="runbar" id="open"><span class="dot" aria-hidden="true"></span><span><b>Catch up: checking ${Math.min(total, Math.floor(progress / 20))} of ${total} posts</b><span class="bar" aria-hidden="true"><i style="width:${progress}%"></i></span></span><span class="go">Open</span></button>`
+    else if (phase === 'check') bar = `<button class="runbar ready" id="open"><span class="dot" aria-hidden="true"></span><span><b>Catch up is ready to review</b><small>${fmt(all)} replies on ${included().length} posts. Nothing sent yet.</small></span><span class="go">Review</span></button>`
+    else if (progress < 100) bar = `<button class="runbar" id="open"><span class="dot" aria-hidden="true"></span><span><b>Catch up: sending ${fmt(Math.round(all * progress / 100))} of ${fmt(all)}</b><span class="bar" aria-hidden="true"><i style="width:${progress}%"></i></span></span><span class="go">Open</span></button>`
+    else bar = `<button class="runbar ready" id="open"><span class="dot" aria-hidden="true"></span><span><b>Catch up is done</b><small>${fmt(all)} replies sent on ${included().length} posts.</small></span><span class="go">See it</span></button>`
+    return `${bar}
+    <div class="autos">
+      <div><span><b>Spring guide</b><br><small>Comments with <bdi>“מדריך”</bdi> · 3 posts</small></span><small>On</small></div>
+      <div><span><b>Trail kit</b><br><small>Comments with <bdi>“מסלול”</bdi> · 1 post</small></span><small>On</small></div>
+      <div><span><b>Send a link</b><br><small>Any comment · any post</small></span><small>On</small></div>
+    </div>
+    <p class="note">The line stays on top of the main screen until the run is done. Tap it to open the run.</p>`
+  },
   send: () => {
     const all = sum('dm') + sum('pub')
     const sent = Math.round(all * progress / 100)
@@ -204,16 +237,33 @@ const views = {
       return `<div class="post">${'<span></span>'}${thumb(p)}<span class="cap"><b dir="rtl">${p.cap}</b><small>${fmt(s)} of ${fmt(n)} sent</small></span><span class="state ${s === n ? 'done' : 'now'}">${s === n ? 'Done' : 'Sending'}</span></div>`
     }).join('')}</div>
     <p class="note">DMs first, oldest comment first. About 700 DMs and 750 public replies an hour, shared with live replies, which always go first.</p>
-    <div class="row"><button class="ghost" id="pause">Pause all</button><button class="danger" id="cancel">Cancel the rest</button></div>`
+    <div class="row"><button class="primary" id="close">Close, it keeps going</button><button class="ghost" id="pause">Pause all</button><button class="danger" id="cancel">Cancel the rest</button></div>
+    <p class="note">It runs on the server, so you can close the app. The main screen shows how far it got.</p>`
   },
 }
-function show(s) {
-  step = s
+function run(p, start) {
   clearInterval(timer)
-  if (s === 'check' || s === 'send') {
-    progress = s === 'check' ? 30 : 12
-    timer = setInterval(() => { progress = Math.min(100, progress + 4); draw(); if (progress >= 100) { clearInterval(timer); if (step === 'check') show('review') } }, 600)
+  phase = p; progress = start
+  timer = setInterval(() => {
+    progress = Math.min(100, progress + 4)
+    if (progress >= 100) {
+      clearInterval(timer)
+      if (phase === 'check') checkedAt = '10:42'
+      if (step === 'check') return show('review')
+    }
+    draw()
+  }, 600)
+}
+function show(s, keep) {
+  step = s
+  if (!keep) {
+    if (s === 'check') { checkedAt = ''; run('check', 30) }
+    else if (s === 'send') run('send', 12)
+    else if (s === 'home') { clearInterval(timer); phase = 'check'; progress = 100; checkedAt = '10:42' }
+    else clearInterval(timer)
   }
+  $('title').textContent = s === 'home' ? 'Automations' : 'Catch up'
+  $('lead').hidden = s === 'home'
   draw()
   document.querySelectorAll('[data-go]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.go === s))
 }
@@ -226,6 +276,8 @@ document.addEventListener('click', (e) => {
   const go = e.target.closest('[data-go]')
   if (go) return show(go.dataset.go)
   const id = e.target.id
+  if (id === 'close') show('home', true)
+  if (e.target.closest('#open')) show(phase === 'check' ? (progress < 100 ? 'check' : 'review') : 'send', true)
   if (id === 'go') show('check')
   if (id === 'peek') show('review')
   if (id === 'send') show('send')
