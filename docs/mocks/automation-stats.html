@@ -19,15 +19,20 @@ button,select{font:inherit;color:inherit;cursor:pointer}
 h1{font-size:22px;font-weight:680}
 .top small{color:var(--sub)}
 /* Automation rows */
+#rows{display:grid;gap:10px}
 .row{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:center}
 .row b{font-size:15px;font-weight:620}
 .chip{font-size:12px;font-weight:560;padding:0 8px;border-radius:99px;line-height:18px;display:inline-block;margin-inline-start:6px;vertical-align:2px}
 .chip.on{color:var(--ok);background:var(--okbg)}
 .chip.off{color:var(--sub);background:#eceef4}
-.line{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--sub);font-size:13px;align-items:center}
-.line strong{color:var(--ink);font-weight:620}
-.line .rate{color:var(--ok);font-weight:620}
-.line .none{color:var(--sub)}
+.line{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #eef0f5;border-radius:12px;background:#fafbfd}
+.line div{padding:10px 12px;display:grid;gap:2px}
+.line div+div{border-inline-start:1px solid #eef0f5}
+.line b{font-size:20px;font-weight:680;line-height:1.2}
+.line b em{font-style:normal;font-size:13px;font-weight:620;color:var(--ok);margin-inline-start:6px}
+.line small{color:var(--sub);font-size:12px}
+.line.none{display:block;padding:10px 12px;color:var(--sub);font-size:13px}
+.range{grid-column:1/-1;color:var(--sub);font-size:12px;margin-bottom:-4px}
 .statsBtn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:0 14px;min-height:40px;font-weight:560;display:flex;align-items:center;gap:6px}
 .statsBtn:hover{background:#f3f3fb}
 /* Panel */
@@ -118,16 +123,17 @@ const NAMES = {
 }
 let open = null, range = '30'
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0)
+// Three numbers per automation: who commented, who got the DM, who clicked (and the share of DMs).
 function rowLine(a) {
   const n = a.r[30]
-  if (!n[0]) return `<span class="none">No comments in the last 30 days</span>`
-  const last = n.at(-1), k = a.steps.at(-1)
-  const end = k === 'click' ? `<span><strong>${last}</strong> clicked · <span class="rate">${pct(last, n[1])}%</span> of DMs</span>` : `<span><strong>${last}</strong> got the DM</span>`
-  return `<span><strong>${n[0]}</strong> commented</span><span aria-hidden>→</span><span><strong>${n[1]}</strong> got the DM</span><span aria-hidden>→</span>${end}<span>· 30 days</span>`
+  if (!n[0]) return `<div class="line none">No comments in the last 30 days</div>`
+  const clicks = a.steps.at(-1) === 'click'
+  const cell = (v, l, extra = '') => `<div><b>${v}${extra}</b><small>${l}</small></div>`
+  return `<span class="range">Last 30 days</span><div class="line">${cell(n[0], 'commented')}${cell(n[1], 'got the DM')}${clicks ? cell(n.at(-1), 'clicked', `<em>${pct(n.at(-1), n[1])}%</em>`) : cell('—', 'no links')}</div>`
 }
 function rows() {
   $('rows').innerHTML = A.map((a) => `<div class="row"><div><b dir="auto">${esc(a.name)}</b><span class="chip ${a.on ? 'on' : 'off'}">${a.on ? 'Live' : 'Off'}</span><div class="note" dir="auto">${esc(a.what)}</div></div>
-    <button class="statsBtn" data-open="${a.id}" aria-label="Stats for ${esc(a.name)}">Stats</button><div class="line">${rowLine(a)}</div></div>`).join('')
+    <button class="statsBtn" data-open="${a.id}" aria-label="Stats for ${esc(a.name)}">Stats ›</button>${rowLine(a)}</div>`).join('')
 }
 function body() {
   const a = A.find((x) => x.id === open), n = a.r[range]
