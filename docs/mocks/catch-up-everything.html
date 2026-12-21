@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyChats catch up on everything mock</title>
+<meta name="claude:search" content="An interactive mock of catching up on missed Instagram comments across every post at once. It walks through choosing posts, checking who still needs a reply, one review screen with totals and a row per post you can drop, and sending with pause and cancel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--soft:#efedff;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--ok:#0b775b;--okbg:#e3f4ee;--bg:#f8f9fc;--warn:#7a4a00;--warnbg:#fff8ec}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh}
+h1,h2,h3,p{margin:0}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #9286ff;outline-offset:2px}
+.page{max-width:820px;margin:0 auto;padding:24px 16px 60px;display:grid;gap:14px}
+h1{font-size:22px;font-weight:680}
+.lead{color:var(--sub)}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:18px;display:grid;gap:14px}
+.steps{display:flex;gap:6px;list-style:none;margin:0;padding:0;flex-wrap:wrap}
+.steps li{font-size:12px;font-weight:600;padding:3px 10px;border-radius:99px;background:#f0f1f6;color:var(--sub)}
+.steps li.now{background:var(--accent);color:#fff}
+.steps li.past{background:var(--soft);color:var(--accent)}
+.primary{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:0 16px;min-height:44px;font-weight:600}
+.primary:hover{background:#4a3bc6}
+.primary:disabled{opacity:.5;cursor:default}
+.ghost{background:#fff;border:1px solid var(--line);border-radius:10px;padding:0 14px;min-height:44px;font-weight:560}
+.ghost:hover{background:#f3f3fb}
+.danger{background:#fff;border:1px solid #f1c7c7;color:#b42318;border-radius:10px;padding:0 14px;min-height:44px;font-weight:560}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.note{color:var(--sub);font-size:12px}
+select{border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 10px;background:#fff}
+/* Plan */
+.plan{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.plan div{border:1px solid #eef0f5;background:#fafbfd;border-radius:12px;padding:10px 12px;display:grid}
+.plan b{font-size:22px;font-weight:680}
+.plan small{color:var(--sub)}
+.warn{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 12px;font-size:13px;display:grid;gap:4px}
+.warn ul{margin:0;padding-inline-start:18px}
+/* Posts */
+.posts{display:grid;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.post{display:grid;grid-template-columns:auto 40px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid #eef0f5;background:#fff}
+.post:first-child{border-top:0}
+.post.off{background:#fafbfd}
+.post.off .cap,.post.off .nums{opacity:.5}
+.thumb{width:40px;height:40px;border-radius:8px;background:linear-gradient(135deg,#7bc4b8,#3f7f9b)}
+.thumb.b{background:linear-gradient(135deg,#e7c27d,#b86b3d)}
+.thumb.c{background:linear-gradient(135deg,#9db3e8,#5746dd)}
+.cap b{display:block;text-align:left;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cap small{color:var(--sub)}
+.nums{display:flex;gap:6px;flex-wrap:wrap;justify-content:end;font-size:12px}
+.nums span{background:#f0f1f6;border-radius:6px;padding:1px 7px;white-space:nowrap}
+.nums .dm{background:var(--soft);color:var(--accent);font-weight:600}
+.nums .pub{background:var(--okbg);color:var(--ok);font-weight:600}
+.check{width:44px;height:44px;display:grid;place-items:center;margin:-8px -6px}
+.check input{width:20px;height:20px;accent-color:var(--accent)}
+.state{font-size:12px;font-weight:600;white-space:nowrap}
+.state.done{color:var(--ok)}
+.state.now{color:var(--accent)}
+.state.wait{color:var(--sub)}
+.bar{height:8px;border-radius:99px;background:#eceef4;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .4s}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+/* Review */
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.tiles div{border:1px solid #eef0f5;border-radius:12px;padding:10px 12px;display:grid;gap:2px}
+.tiles b{font-size:22px;font-weight:680}
+.tiles small{color:var(--sub);font-size:12px}
+.tiles .dm{background:var(--soft);border-color:#ddd8ff}
+.tiles .dm b{color:var(--accent)}
+.tiles .pub{background:var(--okbg);border-color:#c9eadf}
+.tiles .pub b{color:var(--ok)}
+.opt{border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:8px}
+.opt label.sw{display:flex;gap:10px;align-items:center;font-weight:600;min-height:44px}
+.opt input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+.opt textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:16px;min-height:44px;resize:vertical}
+.word{background:var(--soft);color:var(--accent);border-radius:4px;padding:0 4px;font-weight:600}
+.foot{position:sticky;bottom:0;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;box-shadow:0 -6px 20px #2021390d}
+.foot b{font-size:15px}
+.why{font-size:12px;color:var(--warn)}
+details summary{cursor:pointer;color:var(--accent);font-weight:600;min-height:32px;display:flex;align-items:center}
+.samples{display:grid;gap:6px;padding:6px 0 2px}
+.samples div{display:grid;grid-template-columns:auto 1fr;column-gap:8px;font-size:13px}
+.samples span{text-align:left}
+.samples em{font-style:normal;color:var(--sub);grid-column:1/-1}
+.demo{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.demo button{border:1px solid var(--line);background:#fff;border-radius:99px;padding:0 12px;min-height:36px;font-size:13px}
+.demo button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+@media(max-width:640px){
+  .plan{grid-template-columns:1fr 1fr 1fr}
+  .tiles{grid-template-columns:1fr 1fr}
+  .post{grid-template-columns:auto 40px minmax(0,1fr)}
+  .nums{grid-column:2/-1;justify-content:start}
+  .post .state{grid-column:2/-1}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="demo" role="group" aria-label="Mock: jump to a step">
+    <span class="note">Mock · jump to:</span>
+    <button data-go="start">Start</button><button data-go="check">Checking</button><button data-go="review">Review</button><button data-go="send">Sending</button>
+  </div>
+  <h1>Catch up</h1>
+  <p class="lead">Answer comments that were missed, for example during an outage. Nothing is sent until you confirm.</p>
+  <section class="card" id="view" aria-live="polite"></section>
+  <p class="note">Sample posts, numbers and texts, for the mock.</p>
+</main>
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const fmt = (x) => x.toLocaleString('en-US')
+const posts = [
+  { id: 1, cap: 'עין חרדלית אחרי הגשם 💧', date: 'Dec 19', comments: 412, rule: 'Spring guide', word: 'מדריך', t: '', dm: 186, pub: 41, done: 120, skip: 65 },
+  { id: 2, cap: 'מסלול נחל עמוד למשפחות', date: 'Dec 16', comments: 238, rule: 'Trail kit', word: 'מסלול', t: 'b', dm: 92, pub: 30, done: 77, skip: 39 },
+  { id: 3, cap: '5 מעיינות שאסור לפספס בגולן', date: 'Dec 12', comments: 1031, rule: 'Spring guide', word: 'מדריך', t: 'c', dm: 0, pub: 388, done: 410, skip: 233, old: true },
+  { id: 4, cap: 'שקיעה בתצפית מצפה רמון', date: 'Dec 9', comments: 96, rule: 'Any comment: Send a link', word: 'קישור', t: '', dm: 0, pub: 44, done: 31, skip: 21, old: true },
+  { id: 5, cap: 'Reel: קפיצה לבריכה 🌊', date: 'Dec 20', comments: 57, rule: 'Spring guide', word: 'מדריך', t: 'b', dm: 23, pub: 0, done: 28, skip: 6 },
+]
+const uncovered = ['ברכות לחנוכה 🕎 (Dec 14)', 'Behind the scenes (Dec 3)']
+let step = 'start'
+let range = '30'
+let publicOn = true
+let text = 'סליחה שפספסנו! שלחו לנו DM עם המילה “{word}” ונשלח מיד'
+const off = new Set()
+let progress = 0
+let timer
+const stepsBar = (at) => `<ol class="steps" aria-label="Catch-up steps">${['Choose posts', 'Check', 'Review', 'Send'].map((s, i) => `<li class="${i === at ? 'now' : i < at ? 'past' : ''}" ${i === at ? 'aria-current="step"' : ''}>${i + 1} · ${s}</li>`).join('')}</ol>`
+const thumb = (p) => `<span class="thumb ${p.t}" aria-hidden="true"></span>`
+const included = () => posts.filter((p) => !off.has(p.id))
+const sum = (k) => included().reduce((s, p) => s + (k === 'pub' && !publicOn ? 0 : p[k]), 0)
+function hours(dm, pub) {
+  const h = Math.max(dm / 700, pub / 750)
+  return h < 1 ? Math.max(5, Math.round(h * 60)) + ' minutes' : (Math.round(h * 10) / 10) + ' hours'
+}
+const views = {
+  start: () => `${stepsBar(0)}
+    <div class="row spread"><h2 style="font-size:18px">Catch up on everything</h2>
+      <label class="row">Posts from <select id="range" aria-label="Posts from"><option value="7">the last 7 days</option><option value="30" selected>the last 30 days</option><option value="90">the last 90 days</option></select></label></div>
+    <div class="plan">
+      <div><b>7</b><small>posts with comments</small></div>
+      <div><b>5</b><small>covered by an automation</small></div>
+      <div><b>1,834</b><small>comments to check</small></div>
+    </div>
+    <div class="posts">${posts.map((p) => `<div class="post">${'<span></span>'}${thumb(p)}<span class="cap"><b dir="rtl">${p.cap}</b><small>${p.date} · ${fmt(p.comments)} comments · <bdi>${p.rule}</bdi></small></span><span class="state wait">${p.old ? 'Public reply only' : ''}</span></div>`).join('')}</div>
+    <div class="warn"><b>2 posts have no automation, so they’re left out</b><ul>${uncovered.map((u) => `<li><bdi>${u}</bdi></li>`).join('')}</ul><span>Add an automation for a post, then run this again to include it.</span></div>
+    <p class="note">Each post uses the automation that covers it: one made for that post first, then one for all posts. Posts older than 7 days can only get a public reply (Instagram’s rule).</p>
+    <div class="row"><button class="primary" id="go">Check 5 posts</button><span class="note">Reads comments and DM history. Sends nothing.</span></div>`,
+  check: () => {
+    const total = posts.length
+    const doneN = Math.min(total, Math.floor(progress / 20))
+    return `${stepsBar(1)}
+    <div class="row spread"><b>Checking who still needs a reply</b><span class="note">${doneN} of ${total} posts</span></div>
+    <div class="bar" role="progressbar" aria-label="Posts checked" aria-valuenow="${Math.round(progress)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${progress}%"></i></div>
+    <div class="posts">${posts.map((p, i) => {
+      const st = i < doneN ? ['done', 'Checked'] : i < doneN + 3 ? ['now', 'Checking…'] : ['wait', 'Waiting']
+      return `<div class="post">${'<span></span>'}${thumb(p)}<span class="cap"><b dir="rtl">${p.cap}</b><small>${fmt(p.comments)} comments · <bdi>${p.rule}</bdi></small></span><span class="state ${st[0]}">${st[1]}</span></div>`
+    }).join('')}</div>
+    <p class="note">3 posts at a time, about 100 people a minute each. You can leave this page.</p>
+    <div class="row"><button class="ghost" id="peek">Skip ahead: review what’s checked</button><button class="danger" id="cancel">Cancel</button></div>`
+  },
+  review: () => {
+    const dm = sum('dm'), pub = sum('pub'), done = sum('done'), skip = sum('skip') + (publicOn ? 0 : included().reduce((s, p) => s + p.pub, 0))
+    return `${stepsBar(2)}
+    <div class="tiles">
+      <div class="dm"><b>${fmt(dm)}</b><small>Get a DM</small></div>
+      <div class="pub"><b>${fmt(pub)}</b><small>Get a public reply</small></div>
+      <div><b>${fmt(done)}</b><small>Already answered</small></div>
+      <div><b>${fmt(skip)}</b><small>Skipped</small></div>
+    </div>
+    <div class="posts">${posts.map((p) => {
+      const on = !off.has(p.id)
+      return `<div class="post ${on ? '' : 'off'}">
+        <label class="check"><input type="checkbox" data-post="${p.id}" ${on ? 'checked' : ''} aria-label="Include ${p.date} post"></label>${thumb(p)}
+        <span class="cap"><b dir="rtl">${p.cap}</b><small>${p.date} · <bdi>${p.rule}</bdi>${p.old ? ' · older than 7 days' : ''}</small>
+          <details><summary>Who and why</summary><div class="samples">
+            ${p.dm ? `<div><b>dana.walks</b><span dir="rtl">${p.word}?</span><em>DM</em></div>` : ''}
+            ${p.pub ? `<div><b>yoni_trails</b><span dir="rtl">${p.word} בבקשה</span><em>${publicOn ? 'Public reply' : 'Skipped: public reply off'}</em></div>` : ''}
+            <div><b>maya.h</b><span dir="rtl">וואו איזה יופי</span><em>No matching words</em></div>
+            <div><b>avi_k</b><span dir="rtl">${p.word}</span><em>Already got a DM</em></div>
+          </div></details></span>
+        <span class="nums">${p.dm ? `<span class="dm">${fmt(p.dm)} DM</span>` : ''}${p.pub ? `<span class="pub">${publicOn ? fmt(p.pub) + ' public' : '0 public'}</span>` : ''}<span>${fmt(p.done + p.skip)} no reply</span></span>
+      </div>`
+    }).join('')}</div>
+    <div class="opt">
+      <label class="sw"><input type="checkbox" id="pubOn" ${publicOn ? 'checked' : ''}> Public reply for comments older than 7 days</label>
+      ${publicOn ? `<textarea id="pubText" aria-label="Public reply text" dir="rtl" rows="2">${text}</textarea>
+      <p class="note"><span class="word">{word}</span> becomes each post’s first keyword. On the first post: <span dir="rtl">${text.replace('{word}', posts[0].word)}</span></p>` : '<p class="note">Comments older than 7 days are skipped.</p>'}
+    </div>
+    <div class="foot"><span><b>${fmt(dm + pub)} replies on ${included().length} posts</b><br><span class="note">About ${hours(dm, pub)}. Live replies always go first.</span></span>
+      <button class="primary" id="send" ${dm + pub ? '' : 'disabled'}>Send ${fmt(dm + pub)} replies</button></div>`
+  },
+  send: () => {
+    const all = sum('dm') + sum('pub')
+    const sent = Math.round(all * progress / 100)
+    return `${stepsBar(3)}
+    <div class="row spread"><b>Sending</b><span class="note">${fmt(sent)} of ${fmt(all)} replies</span></div>
+    <div class="bar" role="progressbar" aria-label="Replies sent" aria-valuenow="${Math.round(progress)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${progress}%"></i></div>
+    <div class="posts">${included().map((p) => {
+      const n = p.dm + (publicOn ? p.pub : 0), s = Math.min(n, Math.round(n * progress / 100))
+      return `<div class="post">${'<span></span>'}${thumb(p)}<span class="cap"><b dir="rtl">${p.cap}</b><small>${fmt(s)} of ${fmt(n)} sent</small></span><span class="state ${s === n ? 'done' : 'now'}">${s === n ? 'Done' : 'Sending'}</span></div>`
+    }).join('')}</div>
+    <p class="note">DMs first, oldest comment first. About 700 DMs and 750 public replies an hour, shared with live replies, which always go first.</p>
+    <div class="row"><button class="ghost" id="pause">Pause all</button><button class="danger" id="cancel">Cancel the rest</button></div>`
+  },
+}
+function show(s) {
+  step = s
+  clearInterval(timer)
+  if (s === 'check' || s === 'send') {
+    progress = s === 'check' ? 30 : 12
+    timer = setInterval(() => { progress = Math.min(100, progress + 4); draw(); if (progress >= 100) { clearInterval(timer); if (step === 'check') show('review') } }, 600)
+  }
+  draw()
+  document.querySelectorAll('[data-go]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.go === s))
+}
+function draw() {
+  const open = [...document.querySelectorAll('details[open]')].map((d) => d.closest('.post')?.querySelector('[data-post]')?.dataset.post)
+  $('view').innerHTML = views[step]()
+  open.forEach((id) => document.querySelector(`[data-post="${id}"]`)?.closest('.post').querySelector('details')?.setAttribute('open', ''))
+}
+document.addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]')
+  if (go) return show(go.dataset.go)
+  const id = e.target.id
+  if (id === 'go') show('check')
+  if (id === 'peek') show('review')
+  if (id === 'send') show('send')
+  if (id === 'cancel') show('start')
+  if (id === 'pause') { clearInterval(timer); e.target.textContent = 'Resume'; e.target.id = 'resume' }
+  else if (id === 'resume') show('send')
+})
+document.addEventListener('change', (e) => {
+  const p = e.target.dataset.post
+  if (p) { off.has(+p) ? off.delete(+p) : off.add(+p); draw() }
+  if (e.target.id === 'pubOn') { publicOn = e.target.checked; draw() }
+})
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'pubText') { text = e.target.value; const n = e.target.parentElement.querySelector('.note span[dir]'); if (n) n.textContent = text.replace('{word}', posts[0].word) }
+})
+show('start')
+}
+</script>
+</body>
+</html>
