@@ -372,7 +372,7 @@ function Editor({
         <div className="builder" ref={scroller}>
           <div className="stack">
             {origin && (
-              <p className="origin" role="status">
+              <p className="origin">
                 {origin} Add the words to catch and your links, then save. It stays off until you switch
                 it on.
               </p>
@@ -947,7 +947,8 @@ export default function Rules({
       {picking !== null && (
         <TemplatePicker
           rules={ws.rules}
-          dm={preferred}
+          dm={defaultChannel}
+          instagram={connected.some((c) => c.channel === 'instagram')}
           first={picking}
           close={() => pickFrom(null)}
           scratch={() => {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Copy } from 'lucide-react'
 import type { Channel, Rule } from '../supabase/functions/mychats/engine'
 import { Dialog } from './shared'
@@ -116,10 +116,16 @@ export const TEMPLATES: Template[] = [
 ]
 // A copy of one of yours: every message, button, link and follow-up, off and new. Its words and
 // post start empty, so it never competes with the original for the same comments.
+// Up to `max` UTF-16 units (the server's count), never splitting an emoji in half.
+function cut(text: string, max: number) {
+  const chars = [...text]
+  while (chars.join('').length > max) chars.pop()
+  return chars.join('')
+}
 export function copyOf(r: Rule & { draft?: Partial<Rule> | null }): Rule {
   const from = { ...r, ...(r.draft ?? {}) }
   return {
-    name: ('Copy of ' + from.name).slice(0, 80),
+    name: cut('Copy of ' + from.name, 80),
     channel: from.channel,
     trigger: from.trigger,
     mode: from.mode === 'any' ? 'phrase' : from.mode,
@@ -137,14 +143,17 @@ type Pick = { kind: 'template'; t: Template } | { kind: 'mine'; r: Rule & { id: 
 export function TemplatePicker({
   rules,
   dm,
+  instagram,
   first,
   close,
   start,
   scratch,
 }: {
-  rules: (Rule & { id: string })[]
+  rules: (Rule & { id: string; draft?: Partial<Rule> | null })[]
   // The channel a DM template uses: the one connected.
   dm: Channel
+  // Whether Instagram is connected: the comment templates need it.
+  instagram: boolean
   first?: string
   close: () => void
   // Open the editor with this automation; `from` says where it came from.
@@ -153,10 +162,24 @@ export function TemplatePicker({
 }) {
   const [pick, setPick] = useState<Pick>({
     kind: 'template',
-    t: TEMPLATES.find((t) => t.id === first) ?? TEMPLATES[0],
+    t:
+      TEMPLATES.find((t) => t.id === first) ??
+      TEMPLATES.find((t) => t.id === (instagram ? 'link' : 'dm'))!,
   })
-  // On a phone the list and the preview take turns.
-  const [showing, show] = useState(false)
+  // On a phone the list and the preview take turns. A card tapped on the empty list opens on it.
+  const [showing, show] = useState(!!first)
+  // What they see is the draft, if any: the copy is made from it.
+  const mine = rules.map((r) => ({ ...r, ...(r.draft ?? {}), id: r.id }))
+  const list = useRef<HTMLDivElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  // When one side hides the other (a phone), keep focus where they are: on the preview's
+  // heading, or back on the card they chose.
+  useEffect(() => {
+    if (!list.current || !heading.current) return
+    const listHidden = !list.current.getClientRects().length
+    if (showing && listHidden) heading.current.focus()
+    if (!showing) list.current.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
+  }, [showing])
   const key = (p: Pick) => (p.kind === 'template' ? 't:' + p.t.id : 'm:' + p.r.id)
   const chosen = (p: Pick) => key(p) === key(pick)
   const choose = (p: Pick) => {
@@ -166,7 +189,7 @@ export function TemplatePicker({
   function use() {
     if (pick.kind === 'template')
       return start(pick.t.rule(dm), 'Started from the “' + pick.t.title + '” template.')
-    start(copyOf(pick.r), 'Copied from ' + pick.r.name + '.')
+    start(copyOf(pick.r), 'Copied from “' + pick.r.name + '”.')
   }
   const rule = pick.kind === 'template' ? pick.t.rule(dm) : copyOf(pick.r)
   const comment = rule.trigger === 'comment'
@@ -175,14 +198,18 @@ export function TemplatePicker({
     const parts = [
       s?.open && 'Opening',
       s?.gate && 'follow check',
-      s?.open?.more?.length ? s.open.more.length + 1 + ' replies' : 'link',
+      s?.open?.more?.length
+        ? s.open.more.length + 1 + ' replies'
+        : s?.final.links.length
+          ? 'link'
+          : 'reply',
     ]
     return parts.filter(Boolean).join(' · ')
   }
   return (
     <Dialog title="New automation" onClose={close} wide>
       <div className={'picker' + (showing ? ' showing' : '')}>
-        <div className="pickList">
+        <div className="pickList" ref={list}>
           <button type="button" className="scratch" onClick={scratch}>
             Start from scratch
           </button>
@@ -197,7 +224,11 @@ export function TemplatePicker({
             >
               <span className="tplHead">
                 <b>{t.title}</b>
-                {t.popular && <span className="tplPop">Most used</span>}
+                {!instagram && t.id !== 'dm' ? (
+                  <span className="tplNeeds">Needs Instagram</span>
+                ) : (
+                  t.popular && <span className="tplPop">Most used</span>
+                )}
               </span>
               <small>{t.about}</small>
               <span className="tplSteps">
@@ -210,10 +241,10 @@ export function TemplatePicker({
               </span>
             </button>
           ))}
-          {rules.length > 0 && (
+          {mine.length > 0 && (
             <>
               <h3>Copy one of yours</h3>
-              {rules.map((r) => (
+              {mine.map((r) => (
                 <button
                   type="button"
                   key={r.id}
@@ -241,12 +272,16 @@ export function TemplatePicker({
             </button>
             {pick.kind === 'template' ? (
               <>
-                <h3>{pick.t.title}</h3>
+                <h3 tabIndex={-1} ref={heading}>
+                  {pick.t.title}
+                </h3>
                 <p>{pick.t.about}</p>
               </>
             ) : (
               <>
-                <h3 dir="auto">{'Copy of ' + pick.r.name}</h3>
+                <h3 dir="auto" tabIndex={-1} ref={heading}>
+                  {rule.name}
+                </h3>
                 <p>
                   Same messages, buttons, links and follow-ups. Pick its post and words in the editor.
                 </p>
