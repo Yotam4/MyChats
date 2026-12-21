@@ -226,6 +226,7 @@ test('Private workspace in Chromium', async (t) => {
   await click('Automations')
   const create = async (name, channel, reply) => {
     await click('New automation')
+    await click('Start from scratch')
     await field('Automation name').fill(name)
     await page.getByLabel(/^Channel/).selectOption(channel)
     if (channel === 'instagram') {
@@ -476,6 +477,7 @@ test('Private workspace in Chromium', async (t) => {
   await t.test('Steps: a follow gate built in the editor, walked in the preview, live', async () => {
     await click('Automations')
     await click('New automation')
+    await click('Start from scratch')
     await field('Automation name').fill('Spring guide')
     await page.getByLabel(/^Channel/).selectOption('instagram')
     await click('Choose Hidden spring')
@@ -752,6 +754,7 @@ test('Private workspace in Chromium', async (t) => {
     async () => {
       await click('Automations')
       await click('New automation')
+      await click('Start from scratch')
       await field('Automation name').fill('Trail kit')
       await page.getByLabel(/^Channel/).selectOption('instagram')
       await click('Choose Hidden spring')
@@ -919,6 +922,56 @@ test('Private workspace in Chromium', async (t) => {
       )
     },
   )
+  await t.test('Templates: start from one, then copy one of yours', async () => {
+    await click('Automations')
+    await click('New automation')
+    const pickCard = (name) => page.locator('.tplCard, .tplMine', { hasText: name }).first()
+    await pickCard('Followers get the link').click()
+    // The preview is the editor's own: the template's opening message and its button.
+    await visible('היי! רוצה את הקישור? 👇')
+    if (process.env.SCREENSHOTS) {
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.waitForTimeout(200)
+        await page.screenshot({ path: process.env.SCREENSHOTS + '/templates-' + width + '.png' })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    }
+    await click('Use this template')
+    assert.equal(await field('Automation name').inputValue(), 'Followers get the link')
+    await visible('Started from the “Followers get the link” template.')
+    // Only the owner's own things are left: the words to catch and the link.
+    await needsFix('Trigger')
+    await needsFix('Messages')
+    await field('Keywords').fill('קישור')
+    await click('Next: Messages →')
+    await field('Button 1 link').fill('https://example.com/k')
+    await toLast()
+    await click('Save rule')
+    await settle()
+    const rules = async () => (await (await request('workspace')).json()).rules
+    const made = (await rules()).find((r) => r.name === 'Followers get the link')
+    assert.equal(made.enabled, false)
+    assert.deepEqual(made.keywords, ['קישור'])
+    assert.deepEqual(made.steps.final.links, [{ label: 'לקישור', url: 'https://example.com/k' }])
+    assert.equal(made.steps.gate.remind.after, 60)
+    assert.equal(made.steps.open.button, 'שלחו לי')
+    // A copy keeps every message and link, and leaves the words empty.
+    await click('New automation')
+    await pickCard('Followers get the link').waitFor()
+    await page.locator('.tplMine', { hasText: 'Followers get the link' }).click()
+    await click('Copy this automation')
+    assert.equal(await field('Automation name').inputValue(), 'Copy of Followers get the link')
+    await needsFix('Trigger')
+    await field('Keywords').fill('עותק')
+    await toLast()
+    await click('Save rule')
+    await settle()
+    const copy = (await rules()).find((r) => r.name === 'Copy of Followers get the link')
+    assert.deepEqual(copy.keywords, ['עותק'])
+    assert.deepEqual(copy.steps, made.steps)
+    assert.equal(copy.enabled, false)
+  })
   await t.test('Sign-in lasts until sign-out, across tabs and expired tokens', async () => {
     const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('mychats.session')))
     assert.match((await stored()).refresh, /^browser-refresh-/)

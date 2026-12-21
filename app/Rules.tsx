@@ -25,6 +25,7 @@ import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } fr
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
 import { alsoCatches, Chips, dedupe } from './Chips'
 import { RuleStrip, StatsDialog, useOverview } from './Stats'
+import { TEMPLATES, TemplatePicker } from './Templates'
 import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
 const fresh: Rule = {
   name: '',
@@ -123,9 +124,12 @@ function Editor({
   ws,
   close,
   run,
+  origin,
 }: {
   initial: Rule
   hasDraft: boolean
+  // Where a new automation came from (a template, a copy): said once at the top.
+  origin?: string
   ws: Workspace
   close: () => void
   run: Task
@@ -367,6 +371,12 @@ function Editor({
         </div>
         <div className="builder" ref={scroller}>
           <div className="stack">
+            {origin && (
+              <p className="origin">
+                {origin} Add the words to catch and your links, then save. It stays off until you switch
+                it on.
+              </p>
+            )}
             <div
               className="stepPane"
               data-step={0}
@@ -766,6 +776,13 @@ export default function Rules({
   starter?: Channel
 }) {
   const [edit, set] = useState<Rule | null>(starter ? draft(starter) : null)
+  // The template picker, open on this template ('' for the first); and where the editor's rule came from.
+  const [picking, pickFrom] = useState<string | null>(null)
+  const [origin, setOrigin] = useState('')
+  const open = (r: Rule | null, from = '') => {
+    setOrigin(from)
+    set(r)
+  }
   const [stats, showStats] = useState<Rule | null>(null)
   const overview = useOverview(ws.rules)
   const [search, find] = useState('')
@@ -780,17 +797,6 @@ export default function Rules({
     ? 'instagram'
     : (connected[0]?.channel ?? 'instagram')
   const defaultChannel = (filter as Channel) || preferred
-  const templates: [Channel, Rule['trigger'], string, string][] = [
-    [
-      'instagram',
-      'comment',
-      'Turn comments into DMs',
-      'Send a private reply when someone comments on a post or Reel.',
-    ],
-    ['instagram', 'dm', 'Reply to Instagram DMs', 'Answer incoming messages that match a keyword.'],
-    ['tiktok', 'dm', 'Reply to TikTok DMs', 'Answer questions sent to your Business account.'],
-    ['facebook', 'dm', 'Reply on Messenger', 'Respond to incoming messages on your Facebook Page.'],
-  ]
   return (
     <div className="stack">
       {!connected.length && (
@@ -806,18 +812,13 @@ export default function Rules({
       )}
       {!ws.rules.length && (
         <>
-          <h2>Start with a trigger</h2>
+          <h2>Start from a template</h2>
           <div className="templates">
-            {templates.map(([channel, trigger, title, description]) => (
-              <button
-                className="panel"
-                key={channel + trigger}
-                onClick={() => set({ ...fresh, channel, trigger })}
-              >
-                <Icon channel={channel} />
+            {TEMPLATES.map((t) => (
+              <button className="panel" key={t.id} onClick={() => pickFrom(t.id)}>
                 <span className="grow">
-                  <strong>{title}</strong>
-                  <small>{description}</small>
+                  <strong>{t.title}</strong>
+                  <small>{t.about}</small>
                 </span>
                 <ChevronRight size={17} />
               </button>
@@ -845,7 +846,7 @@ export default function Rules({
             </option>
           ))}
         </select>
-        <button className={connected.length ? 'primary' : ''} onClick={() => set(draft(defaultChannel))}>
+        <button className={connected.length ? 'primary' : ''} onClick={() => pickFrom('')}>
           <Plus size={18} />
           New automation
         </button>
@@ -866,7 +867,7 @@ export default function Rules({
           list.map((r) => (
             <div key={r.id} className="ruleRow">
               <Icon channel={r.channel} />
-              <button className="textButton" onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}>
+              <button className="textButton" onClick={() => open(r.draft ? { ...r, ...r.draft } : r)}>
                 <b dir="auto" className="ruleName">
                   {r.name}
                 </b>
@@ -898,7 +899,7 @@ export default function Rules({
               <button
                 className="icon"
                 aria-label="Edit"
-                onClick={() => set(r.draft ? { ...r, ...r.draft } : r)}
+                onClick={() => open(r.draft ? { ...r, ...r.draft } : r)}
               >
                 <Pencil size={16} />
               </button>
@@ -943,12 +944,30 @@ export default function Rules({
         )}
       </section>
       {stats && <StatsDialog rule={stats} close={() => showStats(null)} />}
+      {picking !== null && (
+        <TemplatePicker
+          rules={ws.rules}
+          dm={defaultChannel}
+          instagram={connected.some((c) => c.channel === 'instagram')}
+          first={picking}
+          close={() => pickFrom(null)}
+          scratch={() => {
+            pickFrom(null)
+            open(draft(defaultChannel))
+          }}
+          start={(r, from) => {
+            pickFrom(null)
+            open(r, from)
+          }}
+        />
+      )}
       {edit && (
         <Editor
           initial={edit}
+          origin={edit.id ? undefined : origin}
           hasDraft={!!ws.rules.find((x) => x.id === edit.id)?.draft}
           run={run}
-          close={() => set(null)}
+          close={() => open(null)}
           ws={ws}
         />
       )}

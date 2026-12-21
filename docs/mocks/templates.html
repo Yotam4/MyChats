@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyChats templates mock</title>
+<meta name="claude:search" content="An interactive mock of starting a new automation from a template in an Instagram comment-to-DM tool. A picker shows ready-made automations with their steps, a chat preview of what each one sends, and a list to copy one of your own automations. Choosing one opens the editor with it filled in.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--soft:#efedff;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--ok:#0b775b;--okbg:#e3f4ee;--bg:#f8f9fc;--warn:#7a4a00;--warnbg:#fff8ec}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh}
+h1,h2,h3,p{margin:0}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid #9286ff;outline-offset:2px}
+.page{max-width:760px;margin:0 auto;padding:24px 16px 60px;display:grid;gap:14px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:22px;font-weight:680}
+.primary{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:0 16px;min-height:44px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+.primary:hover{background:#4a3bc6}
+.ghost{background:#fff;border:1px solid var(--line);border-radius:10px;padding:0 14px;min-height:44px;font-weight:560;display:inline-flex;align-items:center;gap:6px}
+.ghost:hover{background:#f3f3fb}
+.row{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;gap:10px;align-items:center}
+.row b{font-weight:620}
+.row small{color:var(--sub);display:block}
+.chip{font-size:12px;font-weight:560;padding:0 8px;border-radius:99px;line-height:18px;display:inline-block;margin-inline-start:6px;vertical-align:2px}
+.chip.on{color:var(--ok);background:var(--okbg)}
+.chip.off{color:var(--sub);background:#eceef4}
+.note{color:var(--sub);font-size:12px}
+/* Dialog */
+.scrim{position:fixed;inset:0;background:#20213955;display:grid;place-items:center;padding:16px;z-index:5}
+.scrim[hidden]{display:none}
+.dlg{background:#fff;border-radius:18px;width:min(900px,100%);height:min(640px,calc(100vh - 32px));display:grid;grid-template-rows:auto 1fr;overflow:hidden;box-shadow:0 24px 70px #0003}
+.dh{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.dh h2{font-size:18px;font-weight:660;flex:1}
+.x{border:0;background:none;width:44px;height:44px;border-radius:12px;font-size:20px}
+.x:hover{background:#f3f3fb}
+.body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,330px);min-height:0}
+.list{overflow:auto;padding:16px 18px 24px;display:grid;gap:10px;align-content:start}
+.list h3{font-size:13px;font-weight:640;color:var(--sub);margin-top:8px}
+.list h3:first-child{margin-top:0}
+.card{text-align:start;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:grid;gap:8px}
+.card:hover{border-color:#c9c3f5}
+.card[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:#fbfaff}
+.card .t{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.card b{font-size:15px;font-weight:620}
+.card p{color:var(--sub);font-size:13px}
+.pop{font-size:11px;font-weight:620;color:var(--accent);background:var(--soft);border-radius:99px;padding:0 8px;line-height:18px}
+.steps{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px}
+.steps span{background:#f0f1f6;border-radius:6px;padding:1px 7px;font-weight:540}
+.steps i{color:#a3a7ba;font-style:normal}
+.mine{display:flex;align-items:center;gap:10px;text-align:start;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-height:56px}
+.mine:hover{border-color:#c9c3f5}
+.mine[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:#fbfaff}
+.mine span{flex:1}
+.mine small{color:var(--sub);display:block}
+.mine em{font-style:normal;color:var(--accent);font-weight:600;font-size:13px}
+/* Preview */
+.side{border-inline-start:1px solid var(--line);background:#fafbfd;display:grid;grid-template-rows:1fr auto;min-height:0}
+.pv{overflow:auto;padding:16px 18px;display:grid;gap:12px;align-content:start}
+.pv h3{font-size:16px;font-weight:660}
+.pv .lead{color:var(--sub);font-size:13px}
+.back{display:none}
+.chat{background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px;display:grid;gap:8px}
+.ev{justify-self:center;font-size:11px;color:var(--sub);background:#f0f1f6;border-radius:99px;padding:1px 9px;text-align:center}
+.them{justify-self:end;background:#ebedf3;border-radius:14px 14px 4px 14px;padding:7px 11px;max-width:85%}
+.us{justify-self:start;max-width:88%;display:grid;gap:4px}
+.bub{background:var(--accent);color:#fff;border-radius:14px 14px 14px 4px;padding:8px 11px}
+.btn{border:1px solid #d9d4fb;background:#fff;color:var(--accent);border-radius:10px;padding:5px 10px;font-weight:600;font-size:13px;text-align:center}
+.blank{background:var(--warnbg);color:var(--warn);border-radius:4px;padding:0 4px;font-weight:600}
+.fill{display:grid;gap:6px}
+.fill h4{margin:0;font-size:13px;font-weight:640}
+.fill li{color:var(--ink);font-size:13px}
+.fill ul{margin:0;padding-inline-start:18px;display:grid;gap:3px}
+.foot{padding:12px 18px;border-top:1px solid var(--line);background:#fff;display:grid;gap:6px}
+.foot .primary{justify-content:center;width:100%}
+/* Editor stub */
+.ed{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:12px}
+.ed[hidden]{display:none}
+.ed h2{font-size:17px;font-weight:660}
+.banner{background:var(--soft);border-radius:10px;padding:10px 12px;font-size:13px}
+.field{display:grid;gap:4px}
+.field label{font-weight:600;font-size:13px}
+.field input{border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 12px;font-size:16px}
+.field.need input{border-color:#e0a340;background:var(--warnbg)}
+.field small{color:var(--warn);font-size:12px}
+.sec{display:flex;justify-content:space-between;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px}
+.sec span:last-child{color:var(--sub)}
+@media(max-width:720px){
+  .scrim{padding:0;place-items:stretch}
+  .dlg{border-radius:0;height:100vh;width:100%}
+  .body{grid-template-columns:minmax(0,1fr)}
+  .side{display:none;border:0}
+  .dlg.showing .side{display:grid}
+  .dlg.showing .list{display:none}
+  .back{display:inline-flex;justify-self:start;border:0;background:none;color:var(--accent);font-weight:600;min-height:44px;padding:0}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="top">
+    <h1>My automations</h1>
+    <button class="primary" id="new">+ New automation</button>
+  </div>
+  <div id="rows"></div>
+  <p class="note">Sample automations and texts, for the mock.</p>
+  <section class="ed" id="ed" hidden aria-live="polite"></section>
+</main>
+
+<div class="scrim" id="scrim" hidden>
+  <div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dt">
+    <div class="dh">
+      <h2 id="dt">New automation</h2>
+      <button class="ghost" id="scratch">Start from scratch</button>
+      <button class="x" id="close" aria-label="Close">×</button>
+    </div>
+    <div class="body">
+      <div class="list" id="list"></div>
+      <aside class="side">
+        <div class="pv" id="pv"></div>
+        <div class="foot"><button class="primary" id="use">Use this template</button><span class="note" id="footNote">Opens the editor, turned off until you switch it on.</span></div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const blank = (t) => `<span class="blank">${t}</span>`
+const templates = [
+  {
+    id: 'link', pop: true, title: 'Send a link from comments',
+    about: 'Someone comments a word, they get your link in a DM.',
+    steps: ['Comment', 'Link'],
+    chat: [
+      ['ev', 'Comments on your post'], ['them', 'מדריך'],
+      ['us', 'היי! הנה הקישור שביקשת 👇', ['לקישור']],
+      ['ev', 'Under the comment'], ['us', 'שלחנו לך הודעה 💌'],
+    ],
+    fill: ['Your post (or any post)', 'The words to catch', 'Your link'],
+    on: ['Public reply under the comment'],
+  },
+  {
+    id: 'follow', title: 'Followers get the link',
+    about: 'Ask them to follow first. Followers get the link right away.',
+    steps: ['Comment', 'Opening', 'Follow check', 'Link'],
+    chat: [
+      ['ev', 'Comments on your post'], ['them', 'מדריך'],
+      ['us', 'היי! רוצה את המדריך? 👇', ['שלחו לי']],
+      ['ev', 'Taps · not following yet'],
+      ['us', 'כדי לקבל אותו, עקבו אחרינו ולחצו כאן', ['עקבתי']],
+      ['ev', 'Taps · following'],
+      ['us', 'תודה! הנה המדריך 👇', ['לקישור']],
+    ],
+    fill: ['Your post', 'The words to catch', 'Your link'],
+    on: ['Reminder 1 hour later if they don’t follow'],
+  },
+  {
+    id: 'pick', title: 'Let them pick',
+    about: 'Up to 3 buttons, each sends its own link.',
+    steps: ['Comment', 'Opening', '3 buttons', 'Their link'],
+    chat: [
+      ['ev', 'Comments on your post'], ['them', 'מעיינות'],
+      ['us', 'איזה אזור מעניין אותך?', ['צפון', 'מרכז', 'דרום']],
+      ['ev', 'Taps צפון'],
+      ['us', 'הנה המעיינות בצפון 👇', ['לקישור']],
+    ],
+    fill: ['Your post', 'The words to catch', 'A link for each button'],
+    on: [],
+  },
+  {
+    id: 'dm', title: 'Answer a word in DMs',
+    about: 'Someone sends a word in a DM, you answer with a reply and a link.',
+    steps: ['DM', 'Reply'],
+    chat: [
+      ['ev', 'Sends a DM'], ['them', 'מחירים'],
+      ['us', 'היי! כל המידע כאן 👇', ['לקישור']],
+    ],
+    fill: ['The words to catch', 'Your link'],
+    on: [],
+    note: 'Instagram, Messenger or TikTok.',
+  },
+]
+const mine = [
+  { id: 'm1', name: 'Spring guide', on: true, kw: 'מדריך, מעיין', steps: 'Opening · follow check · link' },
+  { id: 'm2', name: 'Golan trips', on: false, kw: 'גולן', steps: 'Link' },
+]
+let pick = 'link'
+const all = () => [...templates, ...mine]
+const sel = () => all().find((t) => t.id === pick)
+
+$('rows').innerHTML = mine.map((m) => `<div class="row"><span style="flex:1"><b>${m.name}</b><span class="chip ${m.on ? 'on' : 'off'}">${m.on ? 'On' : 'Off'}</span><small>${m.kw} · ${m.steps}</small></span></div>`).join('')
+
+function drawList() {
+  $('list').innerHTML = '<h3>Templates</h3>' + templates.map((t) => `
+    <button class="card" data-id="${t.id}" aria-pressed="${t.id === pick}">
+      <span class="t"><b>${t.title}</b>${t.pop ? '<span class="pop">Most used</span>' : ''}</span>
+      <p>${t.about}</p>
+      <span class="steps">${t.steps.map((s) => `<span>${s}</span>`).join('<i>›</i>')}</span>
+    </button>`).join('') +
+    '<h3>Copy one of yours</h3>' + mine.map((m) => `
+    <button class="mine" data-id="${m.id}" aria-pressed="${m.id === pick}">
+      <span><b>${m.name}</b><small>${m.kw} · ${m.steps}</small></span><em>Copy</em>
+    </button>`).join('')
+}
+function drawPreview() {
+  const t = sel()
+  const isMine = !t.chat
+  $('use').textContent = isMine ? 'Copy this automation' : 'Use this template'
+  $('footNote').textContent = isMine ? 'Makes “Copy of ' + t.name + '”, turned off. Words stay empty so the two don’t compete.' : 'Opens the editor, turned off until you switch it on.'
+  if (isMine) {
+    $('pv').innerHTML = `<button class="back" id="bk">‹ All templates</button><h3>Copy of ${t.name}</h3>
+      <p class="lead">Same messages, buttons, links and follow-ups. Pick its post and words in the editor.</p>
+      <div class="fill"><h4>Kept</h4><ul><li>${t.steps}</li><li>Public replies and follow-ups</li></ul></div>
+      <div class="fill"><h4>You fill in</h4><ul><li>Post</li><li>The words to catch</li></ul></div>`
+    return
+  }
+  const line = ([k, a, b]) =>
+    k === 'ev' ? `<span class="ev">${a}</span>` :
+    k === 'them' ? `<span class="them" dir="rtl">${a}</span>` :
+    `<span class="us"><span class="bub" dir="rtl">${a}</span>${(b || []).map((x) => `<span class="btn" dir="rtl">${x}</span>`).join('')}</span>`
+  $('pv').innerHTML = `<button class="back" id="bk">‹ All templates</button><h3>${t.title}</h3><p class="lead">${t.about}${t.note ? ' ' + t.note : ''}</p>
+    <div class="chat">${t.chat.map(line).join('')}</div>
+    <p class="note">Sample texts. You change every word in the editor.</p>
+    <div class="fill"><h4>You fill in</h4><ul>${t.fill.map((f) => `<li>${f}</li>`).join('')}</ul></div>
+    ${t.on.length ? `<div class="fill"><h4>Already on (switch off any time)</h4><ul>${t.on.map((f) => `<li>${f}</li>`).join('')}</ul></div>` : ''}`
+}
+function open() { $('scrim').hidden = false; drawList(); drawPreview(); $('list').querySelector('[aria-pressed=true]').focus() }
+function close() { $('scrim').hidden = true; $('dlg').classList.remove('showing'); $('new').focus() }
+$('new').addEventListener('click', open)
+$('close').addEventListener('click', close)
+$('scrim').addEventListener('click', (e) => { if (e.target === $('scrim')) close() })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('scrim').hidden) close() })
+$('list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-id]'); if (!b) return
+  pick = b.dataset.id; drawList(); drawPreview(); $('dlg').classList.add('showing')
+})
+$('pv').addEventListener('click', (e) => { if (e.target.id === 'bk') $('dlg').classList.remove('showing') })
+function editor(name, src, fill, sections) {
+  close()
+  const ed = $('ed')
+  ed.hidden = false
+  ed.innerHTML = `<h2>${name}</h2>
+    <div class="banner">${src} Fill in the highlighted fields, then save. It stays off until you switch it on.</div>
+    ${fill.map((f, i) => `<div class="field need"><label for="f${i}">${f}</label><input id="f${i}" placeholder="${f === 'Your link' || f.startsWith('A link') ? 'https://' : ''}"><small>Needed</small></div>`).join('')}
+    ${sections.map(([a, b]) => `<div class="sec"><span>${a}</span><span>${b}</span></div>`).join('')}`
+  ed.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  $('f0')?.focus()
+}
+$('use').addEventListener('click', () => {
+  const t = sel()
+  if (!t.chat) return editor('Copy of ' + t.name, 'Copied from ' + t.name + '.', ['Post', 'The words to catch'], [['Messages', t.steps], ['Status', 'Off']])
+  editor(t.title, 'Started from the “' + t.title + '” template.', t.fill.filter((f) => !f.startsWith('Your post (or')), t.steps.slice(1).map((s) => [s, 'Filled in · edit'])
+    .concat(t.on.map((o) => [o, 'On'])))
+})
+$('scratch').addEventListener('click', () => editor('New automation', 'Empty automation.', ['Post', 'The words to catch', 'Message'], []))
+}
+</script>
+</body>
+</html>
