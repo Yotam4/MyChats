@@ -29,7 +29,7 @@ h1{font-size:22px;font-weight:680}
 .line div{padding:10px 12px;display:grid;gap:2px}
 .line div+div{border-inline-start:1px solid #eef0f5}
 .line b{font-size:20px;font-weight:680;line-height:1.2}
-.line b em{font-style:normal;font-size:13px;font-weight:620;color:var(--ok);margin-inline-start:6px}
+.line small em{font-style:normal;font-weight:620;color:var(--ok)}
 .line small{color:var(--sub);font-size:12px}
 .line.none{display:block;padding:10px 12px;color:var(--sub);font-size:13px}
 .range{grid-column:1/-1;color:var(--sub);font-size:12px;margin-bottom:-4px}
@@ -128,8 +128,8 @@ function rowLine(a) {
   const n = a.r[30]
   if (!n[0]) return `<div class="line none">No comments in the last 30 days</div>`
   const clicks = a.steps.at(-1) === 'click'
-  const cell = (v, l, extra = '') => `<div><b>${v}${extra}</b><small>${l}</small></div>`
-  return `<span class="range">Last 30 days</span><div class="line">${cell(n[0], 'commented')}${cell(n[1], 'got the DM')}${clicks ? cell(n.at(-1), 'clicked', `<em>${pct(n.at(-1), n[1])}%</em>`) : cell('—', 'no links')}</div>`
+  const cell = (v, l) => `<div><b>${v}</b><small>${l}</small></div>`
+  return `<span class="range">Last 30 days</span><div class="line">${cell(n[0], 'commented')}${cell(n[1], 'got the DM')}${clicks ? cell(n.at(-1), `clicked · <em>${pct(n.at(-1), n[1])}%</em>`) : cell('—', 'no links')}</div>`
 }
 function rows() {
   $('rows').innerHTML = A.map((a) => `<div class="row"><div><b dir="auto">${esc(a.name)}</b><span class="chip ${a.on ? 'on' : 'off'}">${a.on ? 'Live' : 'Off'}</span><div class="note" dir="auto">${esc(a.what)}</div></div>
