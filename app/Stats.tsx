@@ -93,7 +93,17 @@ const REASONS: Record<string, string> = {
   'Reconnect channel': 'Channel was disconnected',
   'Automation turned off': 'Automation was off',
   'Preferences updated': 'Changed their settings (stop, start)',
-  'Imported for review': 'Imported, not answered',
+  'Public reply only': 'Older than 7 days: answered in public only',
+  'Older than 7 days, public reply is off': 'Older than 7 days: a DM is no longer allowed',
+  'Opted out': 'Opted out (sent stop)',
+  'With a person': 'With a person (paused)',
+  'Already got a reply from MyChats': 'Already got a reply',
+  'Already got a DM from you': 'Already got a DM from you',
+  'Replied to their newer comment': 'Already got a reply',
+  'Steps started over': 'Commented again before tapping',
+  'Catch-up stopped': 'Catch-up was stopped',
+  'Catch-up cancelled': 'Catch-up was cancelled',
+  'Not sent': 'Not sent (failed)',
 }
 const TIPS: Record<string, string> = {
   dm: 'See why below.',
@@ -175,13 +185,23 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
     <Dialog title={rule.name} onClose={close}>
       <div className="statsPanel" aria-busy={!data && !error}>
         <div className="statsHead">
-          <p dir="auto">
-            {rule.mode === 'any'
-              ? dm
-                ? 'Any message'
-                : 'Any comment'
-              : (dm ? 'Messages with ' : 'Comments with ') +
-                rule.keywords.map((k) => '“' + k + '”').join(', ')}
+          <p>
+            {rule.mode === 'any' ? (
+              dm ? (
+                'Any message'
+              ) : (
+                'Any comment'
+              )
+            ) : (
+              <>
+                {dm ? 'Messages with ' : 'Comments with '}
+                {rule.keywords.map((k, i) => (
+                  <span key={k}>
+                    {i > 0 && ', '}“<bdi>{k}</bdi>”
+                  </span>
+                ))}
+              </>
+            )}
             {!dm && (rule.media ? ' on one post' : ' on any post')}
           </p>
           <div className="seg" role="group" aria-label="Time range">

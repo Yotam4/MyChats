@@ -294,6 +294,23 @@ test('catch-up answers a viral post once per person, after live replies', async 
   assert.ok(
     !after.events.some((e) => e.status === 'skipped' && e.reason === 'Replied to their newer comment'),
   )
+  // Stats count the catch-up in people: the 200 older ones were answered in public only (no
+  // DM), and the 28 people whose only comment had none of the words are not in the numbers.
+  const stats = await api('stats', { id: rule.id, range: 'all' })
+  const [own] = await sql`select
+      count(distinct thread) filter (where status='accepted' and action='private')::int as dm,
+      count(distinct thread) filter (where coalesce(reason not in ('No matching words','Before the start time'), true))::int as commented
+    from mychats.events where rule_id=${rule.id} and kind='comment'`
+  assert.equal(stats.dm, own.dm)
+  assert.equal(stats.commented, own.commented)
+  assert.ok(stats.dm >= 1866)
+  assert.ok(stats.public >= 200)
+  assert.ok(stats.skipped.some((r) => r.reason === 'Public reply only' && r.people === 200))
+  assert.ok(!stats.skipped.some((r) => r.reason === 'No matching words'))
+  const noMatchOnly = await sql`select distinct thread from mychats.events where rule_id=${rule.id}
+    and kind='comment' except select distinct thread from mychats.events where rule_id=${rule.id}
+    and kind='comment' and coalesce(reason <> 'No matching words', true)`
+  assert.equal(noMatchOnly.length, 28)
 
   // Post 27: Instagram hides DM history, a live comment leaves the catch-up, cancel skips the rest.
   small = range(1, 6).map((k) => ({
