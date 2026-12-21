@@ -241,7 +241,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   assert.deepEqual(summary.events, [])
   assert.deepEqual(summary.threads, [])
   assert.equal(ws.events.length, 2)
-  assert.equal(ws.rules[0].accepted, 1)
+  const [stats] = (await api('stats-overview')).rules
+  assert.deepEqual(stats, { id: ws.rules[0].id, commented: 1, dm: 1, clicked: 0 })
   const id = ws.threads[0].id
   const manual = { id, request: randomUUID(), reply: 'manual' }
   assert.equal((await request('manual', manual)).status, 400)

@@ -15,7 +15,24 @@ const headers = Object.fromEntries(
 export const secret = 'fixture-signature-secret'
 export async function browserApp(t) {
   const fixture = await start(t)
-  const { email, sql, user, bearer, db, handler, pending, request } = fixture
+  const { email, sql, user, bearer, db, pending } = fixture
+  // PGlite runs all sockets in one PostgreSQL session: every call into the function, from the
+  // page or the test, runs one at a time, its background work finished before the next (real
+  // Postgres gives each request its own session).
+  let queue = Promise.resolve()
+  const serial =
+    (fn) =>
+    (...args) => {
+      const run = queue.then(async () => {
+        const r = await fn(...args)
+        await Promise.all(pending.splice(0))
+        return r
+      })
+      queue = run.catch(() => {})
+      return run
+    }
+  const handler = serial(fixture.handler)
+  const request = serial(fixture.request)
   await db.exec(readFileSync('supabase/migrations/20261214084503_first_operator.sql', 'utf8'))
   await sql`insert into mychats.operators(email) values(${email})`
   const browser = await chromium.launch({
@@ -237,8 +254,6 @@ export async function browserApp(t) {
             headers: await req.allHeaders(),
           }),
         )
-        // PGlite runs all sockets in one PostgreSQL session. Finish the worker before another request.
-        await Promise.all(pending.splice(0))
         return await route.fulfill({
           status: r.status,
           headers: Object.fromEntries(r.headers),
@@ -297,5 +312,5 @@ export async function browserApp(t) {
     await browser.close()
     assert.deepEqual(seen.errors, [])
   })
-  return { ...fixture, page, seen, settle, event, recovery }
+  return { ...fixture, handler, request, page, seen, settle, event, recovery }
 }

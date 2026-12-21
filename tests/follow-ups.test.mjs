@@ -220,4 +220,37 @@ test('follow-ups: 300 commenters, one reminder and one nudge at most, each only 
     await sql`select count(*)::int as open from mychats.events where kind='followup' and outcome='open'
       and status not in ('queued','sending','accepted')`
   assert.equal(open, 0)
+
+  // Stats: people, once per step, as each group's path above says.
+  const { detail, overview } = await import('../supabase/functions/mychats/stats.ts')
+  const stats = await detail(sql, rule.id, '30')
+  console.table([
+    { ...stats, choices: JSON.stringify(stats.choices), links: JSON.stringify(stats.links) },
+  ])
+  assert.deepEqual(
+    { ...stats },
+    {
+      commented: 300,
+      dm: 300,
+      tapped: 280,
+      // 60 + 40 + 35 followers, 25 meanwhile, 30 before and 15 after the reminder.
+      link: 205,
+      // The link-preview bot is not a person clicking.
+      clicked: 60,
+      asked: 145,
+      followed: 70,
+      public: 0,
+      reminders: 40,
+      nudges: 145,
+      nudge_clicked: 0,
+      choices: [{ choice: 0, people: 205, clicked: 60 }],
+      links: [{ url: 'https://example.com/map', people: 60, clicks: 60 }],
+      skipped: [],
+    },
+  )
+  assert.deepEqual(await overview(sql), [{ id: rule.id, commented: 300, dm: 300, clicked: 60 }])
+  // A range before any of it: nothing.
+  await sql`update mychats.events set created=created-interval '8 days',occurred=occurred-interval '8 days'`
+  assert.equal((await detail(sql, rule.id, '7')).commented, 0)
+  assert.equal((await detail(sql, rule.id, 'all')).clicked, 60)
 })

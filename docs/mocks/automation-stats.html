@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyChats automation stats mock</title>
+<meta name="claude:search" content="An interactive mock of per-automation stats for an Instagram comment-to-DM tool: a one-line result on each automation row, and a stats panel with a step-by-step funnel, a time range, per-button and per-link clicks, and why some comments got no reply.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--accent:#5746dd;--soft:#efedff;--line:#e2e4ed;--sub:#6b7087;--ink:#202139;--ok:#0b775b;--okbg:#e3f4ee;--bg:#f8f9fc}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh}
+h1,h2,h3,p{margin:0}
+button,select{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #9286ff;outline-offset:2px}
+.page{max-width:760px;margin:0 auto;padding:24px 16px 60px;display:grid;gap:14px}
+.top{display:flex;justify-content:space-between;align-items:end;gap:12px}
+h1{font-size:22px;font-weight:680}
+.top small{color:var(--sub)}
+/* Automation rows */
+#rows{display:grid;gap:10px}
+.row{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:center}
+.row b{font-size:15px;font-weight:620}
+.chip{font-size:12px;font-weight:560;padding:0 8px;border-radius:99px;line-height:18px;display:inline-block;margin-inline-start:6px;vertical-align:2px}
+.chip.on{color:var(--ok);background:var(--okbg)}
+.chip.off{color:var(--sub);background:#eceef4}
+.line{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #eef0f5;border-radius:12px;background:#fafbfd}
+.line div{padding:10px 12px;display:grid;gap:2px}
+.line div+div{border-inline-start:1px solid #eef0f5}
+.line b{font-size:20px;font-weight:680;line-height:1.2}
+.line small em{font-style:normal;font-weight:620;color:var(--ok)}
+.line small{color:var(--sub);font-size:12px}
+.line.none{display:block;padding:10px 12px;color:var(--sub);font-size:13px}
+.range{grid-column:1/-1;color:var(--sub);font-size:12px;margin-bottom:-4px}
+.statsBtn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:0 14px;min-height:40px;font-weight:560;display:flex;align-items:center;gap:6px}
+.statsBtn:hover{background:#f3f3fb}
+/* Panel */
+.scrim{position:fixed;inset:0;background:#20213955;display:grid;place-items:center;padding:16px;z-index:5}
+.scrim[hidden]{display:none}
+.panel{background:#fff;border-radius:18px;width:min(620px,100%);max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 24px 70px #0003}
+.ph{position:sticky;top:0;background:#fff;padding:16px 18px 12px;border-bottom:1px solid var(--line);display:grid;gap:12px;z-index:1}
+.ph .t{display:flex;justify-content:space-between;align-items:start;gap:12px}
+.ph h2{font-size:18px;font-weight:660}
+.ph p{color:var(--sub);font-size:13px}
+.close{border:0;background:none;width:44px;height:44px;border-radius:12px;font-size:20px;margin:-8px -10px 0 0}
+.close:hover{background:#f3f3fb}
+.seg{display:inline-flex;background:#f0f1f6;border-radius:10px;padding:3px;gap:2px;justify-self:start}
+.seg button{border:0;background:none;border-radius:8px;padding:0 12px;min-height:34px;font-size:13px;font-weight:560;color:var(--sub)}
+.seg button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0002}
+.pb{padding:16px 18px 20px;display:grid;gap:22px}
+h3{font-size:14px;font-weight:640;margin-bottom:10px}
+/* Funnel: one bar per step, the width is the share of people who commented. */
+.funnel{display:grid;gap:10px;list-style:none;margin:0;padding:0}
+.funnel{gap:14px}
+.funnel li{display:grid;gap:6px}
+.funnel .head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.funnel .lbl{font-size:13px;font-weight:560}
+.funnel .lbl small{color:var(--sub);font-weight:450;font-size:12px;margin-inline-start:6px}
+.funnel .num{font-size:15px;font-weight:660;white-space:nowrap}
+.funnel .num em{font-style:normal;font-weight:500;color:var(--sub);font-size:12px;margin-inline-start:6px}
+.bar{position:relative;height:10px;border-radius:99px;background:#f0f1f6;overflow:hidden}
+.bar i{position:absolute;inset:0 auto 0 0;background:var(--accent);border-radius:99px;transition:width .35s cubic-bezier(.2,.8,.2,1)}
+.funnel li.last .bar i{background:var(--ok)}
+.drop{margin-top:12px;border-radius:12px;background:#fff8ec;color:#7a4a00;padding:10px 12px;font-size:13px}
+/* Tables */
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{color:var(--sub);font-weight:560;font-size:12px;text-align:start;padding:6px 0;border-bottom:1px solid var(--line)}
+th.n,td.n{text-align:end;white-space:nowrap;padding-inline-start:12px}
+td{padding:10px 0;border-bottom:1px solid #eef0f5;vertical-align:top}
+td .u{color:var(--sub);font-size:12px;word-break:break-all}
+.reasons{display:grid;gap:6px;list-style:none;margin:0;padding:0}
+.reasons li{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:8px 12px;background:#f6f6fb;border-radius:10px}
+.reasons li b{font-weight:620}
+.more{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.tile{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.tile b{display:block;font-size:20px;font-weight:660}
+.tile small{color:var(--sub);font-size:12px}
+.empty{color:var(--sub);text-align:center;padding:28px 10px;border:1px dashed var(--line);border-radius:12px}
+.note{font-size:12px;color:var(--sub)}
+@media(max-width:520px){.funnel li{grid-template-columns:1fr;gap:4px}.scrim{padding:0;place-items:end stretch}.panel{border-radius:18px 18px 0 0;max-height:92vh}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="top"><div><h1>Automations</h1><small>Mock: sample numbers</small></div></div>
+  <div id="rows"></div>
+</main>
+<div class="scrim" id="scrim" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="pTitle">
+    <div class="ph">
+      <div class="t"><div><h2 id="pTitle"></h2><p id="pSub"></p></div><button class="close" id="close" aria-label="Close">✕</button></div>
+      <div class="seg" role="group" aria-label="Time range" id="range">
+        <button data-r="7" aria-pressed="false">7 days</button><button data-r="30" aria-pressed="true">30 days</button><button data-r="all" aria-pressed="false">All time</button>
+      </div>
+    </div>
+    <div class="pb" id="body"></div>
+  </section>
+</div>
+<script>
+{
+const $ = (i) => document.getElementById(i)
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+// Sample data per automation and range. People, not messages: one person counts once per step.
+const A = [
+  { id: 'a', name: 'מדריך המעיינות', on: true, what: 'Comments with “מדריך”, “guide” on one post', steps: ['comment', 'dm', 'tap', 'follow', 'link', 'click'],
+    r: { 7: [64, 61, 44, 31, 31, 19], 30: [212, 203, 148, 102, 101, 63], all: [418, 399, 287, 196, 194, 121] },
+    choices: [['מפת המעיינות', 0.62], ['מסלול מומלץ', 0.38]],
+    links: [['למפה', 'https://elamaayan.co.il/map', 0.7], ['לאתר', 'https://elamaayan.co.il', 0.3]],
+    skipped: [['Already got a reply on this post', 0.55], ['Opted out', 0.1], ['With a person (paused)', 0.15], ['Reply window passed', 0.2]],
+    extra: { public: 0.9, remind: 0.22, nudge: 0.18 } },
+  { id: 'b', name: 'קישור לסדנה', on: true, what: 'Comments with “סדנה” on any post', steps: ['comment', 'dm', 'link', 'click'],
+    r: { 7: [9, 9, 9, 3], 30: [37, 36, 36, 14], all: [37, 36, 36, 14] },
+    links: [['להרשמה', 'https://elamaayan.co.il/workshop', 1]],
+    skipped: [['Already got a reply on this post', 1]], extra: { public: 0, remind: 0, nudge: 0.3 } },
+  { id: 'c', name: 'Price question', on: false, what: 'Messages with “price”, “מחיר”', steps: ['comment', 'dm'],
+    r: { 7: [0, 0], 30: [0, 0], all: [5, 5] }, skipped: [], extra: {} },
+]
+const NAMES = {
+  comment: ['Commented', 'matched the words'], dm: ['Got the DM', 'first message sent'], tap: ['Tapped a button', 'on the opening message'],
+  follow: ['Follow checked', 'and they follow you'], link: ['Got the link', 'the reply with links'], click: ['Clicked a link', 'at least once'],
+}
+let open = null, range = '30'
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0)
+// Three numbers per automation: who commented, who got the DM, who clicked (and the share of DMs).
+function rowLine(a) {
+  const n = a.r[30]
+  if (!n[0]) return `<div class="line none">No comments in the last 30 days</div>`
+  const clicks = a.steps.at(-1) === 'click'
+  const cell = (v, l) => `<div><b>${v}</b><small>${l}</small></div>`
+  return `<span class="range">Last 30 days</span><div class="line">${cell(n[0], 'commented')}${cell(n[1], 'got the DM')}${clicks ? cell(n.at(-1), `clicked · <em>${pct(n.at(-1), n[1])}%</em>`) : cell('—', 'no links')}</div>`
+}
+function rows() {
+  $('rows').innerHTML = A.map((a) => `<div class="row"><div><b dir="auto">${esc(a.name)}</b><span class="chip ${a.on ? 'on' : 'off'}">${a.on ? 'Live' : 'Off'}</span><div class="note" dir="auto">${esc(a.what)}</div></div>
+    <button class="statsBtn" data-open="${a.id}" aria-label="Stats for ${esc(a.name)}">Stats ›</button>${rowLine(a)}</div>`).join('')
+}
+function body() {
+  const a = A.find((x) => x.id === open), n = a.r[range]
+  $('pTitle').textContent = a.name
+  $('pSub').textContent = a.what
+  for (const b of $('range').children) b.setAttribute('aria-pressed', b.dataset.r === range)
+  if (!n[0]) { $('body').innerHTML = `<p class="empty">No comments matched in this time.<br>Try a longer range.</p>`; return }
+  // The biggest drop between two steps, said in words.
+  let worst = 1
+  for (let i = 2; i < n.length; i++) if (n[i - 1] - n[i] > n[worst - 1] - n[worst]) worst = i
+  const lost = n[worst - 1] - n[worst]
+  const hint = { tap: 'Try a clearer opening button.', follow: 'They tapped but don’t follow yet. A reminder can bring some back.', link: 'Some links did not go out: see below.', click: 'A nudge after a while can bring some back.', dm: 'See why below.' }
+  const funnel = a.steps.map((s, i) => {
+    const w = pct(n[i], n[0])
+    const of = i ? `<em>${pct(n[i], n[i - 1])}%</em>` : ''
+    return `<li class="${i === a.steps.length - 1 ? 'last' : ''}"><div class="head"><span class="lbl">${NAMES[s][0]}<small>${NAMES[s][1]}</small></span><span class="num">${n[i]}${of}</span></div>
+      <div class="bar" aria-hidden="true"><i style="width:${Math.max(w, n[i] ? 2 : 0)}%"></i></div></li>`
+  }).join('')
+  const skippedN = n[0] - n[1]
+  const sections = [`<div><h3>Step by step</h3><p class="note" style="margin:-6px 0 12px">People at each step · % of the step before</p><ol class="funnel">${funnel}</ol>${lost > 0 && worst > 1 ? `<p class="drop"><b>Most people stop at “${NAMES[a.steps[worst]][0]}”:</b> ${lost} of ${n[worst - 1]}. ${hint[a.steps[worst]] ?? ''}</p>` : ''}</div>`]
+  const linkPeople = n[a.steps.indexOf('link')] ?? 0
+  if (a.choices) sections.push(`<div><h3>Which button they picked</h3><table><thead><tr><th>Button</th><th class="n">People</th><th class="n">Clicked</th></tr></thead><tbody>${a.choices.map(([t, s]) => { const p = Math.round(n[2] * s), c = Math.round(n.at(-1) * s); return `<tr><td><bdi>${esc(t)}</bdi></td><td class="n">${p}</td><td class="n">${c} · ${pct(c, Math.round(linkPeople * s))}%</td></tr>` }).join('')}</tbody></table></div>`)
+  if (a.links) sections.push(`<div><h3>Link clicks</h3><table><thead><tr><th>Link</th><th class="n">People</th><th class="n">Clicks</th></tr></thead><tbody>${a.links.map(([t, u, s]) => { const p = Math.round(n.at(-1) * s); return `<tr><td><bdi>${esc(t)}</bdi><div class="u">${esc(u)}</div></td><td class="n">${p}</td><td class="n">${Math.round(p * 1.4)}</td></tr>` }).join('')}</tbody></table><p class="note" style="margin-top:6px">People counts each person once; clicks counts every tap. Link previews from Instagram are not counted.</p></div>`)
+  const x = a.extra, tiles = []
+  if (x.public) tiles.push([Math.round(n[1] * x.public), 'public replies under comments'])
+  if (x.remind) tiles.push([Math.round(n[2] * x.remind), 'follow reminders sent'])
+  if (x.nudge) tiles.push([Math.round(linkPeople * x.nudge), 'nudges sent', Math.round(linkPeople * x.nudge * 0.25) + ' clicked after it'])
+  if (tiles.length) sections.push(`<div><h3>Also sent</h3><div class="more">${tiles.map(([v, l, s]) => `<div class="tile"><b>${v}</b><small>${l}${s ? '<br>' + s : ''}</small></div>`).join('')}</div></div>`)
+  if (skippedN > 0) sections.push(`<div><h3>Why ${skippedN} got no DM</h3><ul class="reasons">${a.skipped.map(([t, s]) => [t, Math.round(skippedN * s)]).filter(([, v]) => v).map(([t, v]) => `<li><span>${t}</span><b>${v}</b></li>`).join('')}</ul></div>`)
+  $('body').innerHTML = sections.join('')
+}
+let opener = null
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-open]')
+  if (b) { opener = b; open = b.dataset.open; body(); $('scrim').hidden = false; $('close').focus() }
+  const r = e.target.closest('[data-r]')
+  if (r) { range = r.dataset.r; body() }
+  if (e.target === $('scrim') || e.target.closest('#close')) shut()
+})
+function shut() { $('scrim').hidden = true; opener?.focus() }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('scrim').hidden) shut() })
+rows()
+}
+</script>
+</body>
+</html>

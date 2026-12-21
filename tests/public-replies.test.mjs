@@ -198,12 +198,13 @@ test('public replies: one per first comment, after the DM, from the listed versi
   assert.deepEqual({ ...gaveUp }, { status: 'failed', outcome: 'resolved', attempts: 3 })
   failPublic = false
 
-  // The automation's count is people answered (DMs), not public replies too.
-  const res = await request('workspace', {})
-  const card = (await res.json()).rules.find((r) => r.name === 'With public')
-  const [{ dms: answered }] = await sql`select count(*)::int as dms from mychats.events e
-    join mychats.rules r on r.id=e.rule_id where r.name='With public' and e.status='accepted' and e.action='private'`
-  assert.equal(card.accepted, answered)
+  // The automation's "got the DM" is people answered (DMs), not public replies too.
+  const res = await request('stats-overview', {})
+  const [{ id, dms: answered }] =
+    await sql`select r.id, count(distinct e.thread)::int as dms from mychats.events e
+    join mychats.rules r on r.id=e.rule_id where r.name='With public' and e.status='accepted' and e.action='private'
+    group by r.id`
+  assert.equal((await res.json()).rules.find((r) => r.id === id).dm, answered)
 
   // 7. Save API: versions only on comment automations, within Meta's limits.
   const base = {
