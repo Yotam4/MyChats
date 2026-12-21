@@ -1,6 +1,6 @@
 // Catch-up: read every comment on a post, find who already got a reply, then answer the rest
 // on the owner's confirm. Scanning and checking run in short steps the one-minute cron resumes.
-import { day, matches, type Rule } from './engine.ts'
+import { choose, day, matches, type Rule } from './engine.ts'
 import {
   AccessRevoked,
   Problem,
@@ -30,6 +30,8 @@ export type Options = {
   since: string | null
   public_enabled: boolean
   public_texts: string[]
+  // Catch up on everything: each comment gets the automation the live engine would pick for it.
+  live?: boolean
 }
 export type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
 type Row = {
@@ -43,7 +45,12 @@ type Row = {
   stopped: boolean
   paused: boolean
 }
-type Decision = { row: Row; group: Group; note: string }
+type RuleRow = Rule & { id: string; revision: string }
+// `rule` null: the owner's own reply.
+type Decision = { row: Row; group: Group; note: string; rule: RuleRow | null }
+// The automation that answers a comment (null: the owner's own reply), or undefined when none
+// would. `owner` is the automation a skipped comment is counted under in stats.
+type Pick = ((row: Row) => RuleRow | null | undefined) & { owner?: (row: Row) => RuleRow | null }
 
 async function instagram(db: DB) {
   const [link] =
@@ -95,7 +102,7 @@ export async function startRun(posts: string[], actor: string) {
   if (chosen.some((id) => !found.has(id))) throw new Problem('Choose recent posts from this account.')
   const input = chosen.map((media, place) => {
     const item = found.get(media)!
-    return { media, place, total: item.comments, caption: item.caption ?? '', posted: item.date ?? null }
+    return { media, place, total: item.comments, caption: item.caption ?? '', posted: item.date || null }
   })
   return await sql.begin(async (tx) => {
     // One run at a time: two taps of Start must not open two.
@@ -325,18 +332,47 @@ async function rows(db: DB, id: string) {
     order by e.occurred desc, e.id`) as unknown as Row[]
 }
 async function ruleFor(db: DB, options: Options) {
-  if (options.custom_reply) return null
   const [rule] = await db`select * from mychats.rules where id=${options.rule_id}`
   if (!rule) throw new Problem('Choose an automation or write a reply.')
-  return rule as unknown as Rule & { id: string; revision: string }
+  return rule as unknown as RuleRow
+}
+// Which automation answers a comment, or undefined when none would.
+async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
+  if (options.custom_reply) return () => null
+  if (options.live) {
+    // The same pick as a live comment: a rule for this post first, then one for any post.
+    const rules = (await db`select * from mychats.rules where enabled and channel='instagram'
+      and trigger='comment' and (media='' or media=${media})`) as unknown as RuleRow[]
+    return (row) =>
+      (choose(rules, {
+        channel: 'instagram',
+        account: '',
+        person: '',
+        destination: '',
+        label: '',
+        kind: 'comment',
+        external: '',
+        media,
+        body: row.body,
+        time: 0,
+      }) as RuleRow | undefined) ?? undefined
+  }
+  const rule = await ruleFor(db, options)
+  // People tap the opening message's button: an automation that is off would ignore them.
+  if (rule.steps?.open && !rule.enabled)
+    throw new Problem('Turn this automation on first: people will tap its button.')
+  const pick: Pick = (row) => (matches(rule, row.body) ? rule : undefined)
+  pick.owner = () => rule
+  return pick
 }
 // The same decision for preview and confirm. One reply per person: their newest comment.
-function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now()): Decision[] {
+function decide(all: Row[], pick: Pick, options: Options, now = Date.now()): Decision[] {
   const since = options.since ? Date.parse(options.since) : null
   const taken = new Set<string>()
   const publicly = new Set(all.filter((r) => r.answered === 'public').map((r) => r.thread))
   return all.map((row) => {
     const at = +new Date(row.occurred)
+    let rule: RuleRow | null = null
     const group = ((): [Group, string] => {
       if (since !== null && at < since) return ['before', 'Before the start time']
       if (row.mychats) return ['answered', 'Already got a reply from MyChats']
@@ -346,7 +382,9 @@ function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now(
       if (publicly.has(row.thread)) return ['publicly', 'Already answered under another comment']
       if (row.stopped) return ['out', 'Opted out']
       if (row.paused) return ['out', 'With a person']
-      if (rule && !matches(rule, row.body)) return ['nomatch', 'No matching words']
+      const chosen = pick(row)
+      if (chosen === undefined) return ['nomatch', 'No matching words']
+      rule = chosen
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
       taken.add(row.thread)
       if (now - at > PRIVATE_AGE)
@@ -355,15 +393,34 @@ function decide(all: Row[], rule: Rule | null, options: Options, now = Date.now(
           : ['public', 'Older than 7 days, public reply is off']
       return ['send', 'Private reply']
     })()
-    return { row, group: group[0], note: group[1] }
+    // A comment that gets no reply still counts under the automation that covers it.
+    return { row, group: group[0], note: group[1], rule: rule ?? pick.owner?.(row) ?? pick(row) ?? null }
   })
 }
-
-export async function preview(id: string, options: Options) {
-  const [batch] = await sql`select * from mychats.batches where id=${id}`
+// Across a run's posts, one person gets each automation's DM once: for their newest comment.
+function once(plans: Decision[][]) {
+  const key = (d: Decision) => d.row.thread + ':' + (d.rule?.id ?? '')
+  const newest = new Map<string, Decision>()
+  for (const d of plans.flat()) {
+    if (d.group !== 'send') continue
+    const best = newest.get(key(d))
+    if (!best || +new Date(d.row.occurred) > +new Date(best.row.occurred)) newest.set(key(d), d)
+  }
+  for (const d of plans.flat())
+    if (d.group === 'send' && newest.get(key(d)) !== d) {
+      d.group = 'repeat'
+      d.note = 'Gets this DM on another post'
+    }
+}
+async function planOf(db: DB, id: string, options: Options, lock = false) {
+  const [batch] = lock
+    ? await db`select * from mychats.batches where id=${id} for update`
+    : await db`select * from mychats.batches where id=${id}`
   if (!batch) throw new Problem('Catch-up not found. Refresh the workspace.', 404)
-  const rule = await ruleFor(sql, options)
-  const decisions = decide(await rows(sql, id), rule, options)
+  const pick = await chooser(db, batch.media, options)
+  return { batch, decisions: decide(await rows(db, id), pick, options) }
+}
+function summary(decisions: Decision[]) {
   const groups: Record<string, { count: number; sample: unknown[] }> = {}
   for (const d of decisions) {
     const g = (groups[d.group] ??= { count: 0, sample: [] })
@@ -376,11 +433,22 @@ export async function preview(id: string, options: Options) {
         note: d.note,
       })
   }
-  return { status: batch.status, groups }
+  return groups
+}
+
+export async function preview(id: string, options: Options) {
+  const { batch, decisions } = await planOf(sql, id, options)
+  return { status: batch.status, groups: summary(decisions) }
 }
 
 export async function confirm(id: string, options: Options, actor: string) {
-  return await confirming(() => sql.begin((tx) => confirmIn(tx, id, options, actor)))
+  return await confirming(() =>
+    sql.begin(async (tx) => {
+      checkTexts(options)
+      const { batch, decisions } = await planOf(tx, id, options, true)
+      return await apply(tx, batch, options, decisions, actor)
+    }),
+  )
 }
 async function confirming<T>(work: () => Promise<T>) {
   try {
@@ -392,55 +460,75 @@ async function confirming<T>(work: () => Promise<T>) {
     throw error
   }
 }
-async function confirmIn(tx: DB, id: string, options: Options, actor: string) {
+function checkTexts(options: Options) {
   if (options.public_enabled && !options.public_texts.length)
     throw new Problem('Write the public reply, or turn it off.')
-  const [batch] = await tx`select * from mychats.batches where id=${id} for update`
-  if (!batch || batch.status !== 'ready')
+}
+// Queues the replies a plan decided and skips the rest, each with its own automation.
+async function apply(
+  tx: DB,
+  batch: { id: string; status: string },
+  options: Options,
+  decisions: Decision[],
+  actor: string,
+) {
+  const id = batch.id
+  if (batch.status !== 'ready')
     throw new Problem('This catch-up is not ready to send. Refresh the workspace.', 409)
-  const rule = await ruleFor(tx, options)
-  // People tap the opening message's button: an automation that is off would ignore them.
-  if (rule?.steps?.open && !rule.enabled)
-    throw new Problem('Turn this automation on first: people will tap its button.')
-  // An automation with steps sends its opening message (with its button) first.
-  const first = rule && !options.custom_reply ? firstMessage(rule) : null
-  const reply = options.custom_reply ?? first!.message.text
-  const step = first?.step ?? null
-  const message = first?.message.buttons ? JSON.stringify(first.message) : null
   let turn = 0
-  const plan = decide(await rows(tx, id), rule, options).map(({ row, group, note }) => {
-    if (group === 'send') return { id: row.id, status: 'queued', action: 'private', reply, reason: null }
+  const plan = decisions.map(({ row, group, note, rule }) => {
+    const base = { id: row.id, rule_id: rule?.id ?? null, revision: rule?.revision ?? null }
+    if (group === 'send') {
+      // An automation with steps sends its opening message (with its button) first.
+      const first = rule ? firstMessage(rule) : null
+      return {
+        ...base,
+        status: 'queued',
+        action: 'private',
+        reply: options.custom_reply ?? first!.message.text,
+        step: first?.step ?? null,
+        message: first?.message.buttons ? first.message : null,
+        reason: null,
+      }
+    }
     if (group === 'public' && options.public_enabled)
       return {
-        id: row.id,
+        ...base,
         status: 'queued',
         action: 'public',
         reply: options.public_texts[turn++ % options.public_texts.length],
+        step: null,
+        message: null,
         reason: null,
       }
-    return { id: row.id, status: 'skipped', action: 'private', reply: null, reason: note }
+    return {
+      ...base,
+      status: 'skipped',
+      action: 'private',
+      reply: null,
+      step: null,
+      message: null,
+      reason: note,
+    }
   })
   await tx`
-        update mychats.events e set status=p.status,action=p.action,reply=p.reply,reason=p.reason,
-          step=case when p.status='queued' and p.action='private' then ${step}::text end,
-          message=case when p.status='queued' and p.action='private' then ${message}::text::jsonb end,
-          lane=1,attempts=0,next_attempt=null,rule_id=${rule?.id ?? null},revision=${rule?.revision ?? null},
-          outcome=case when p.status='skipped' then 'resolved' else 'open' end,
-          review_note=case when p.status='skipped' then 'Catch-up: ' || p.reason end,
-          reviewer=case when p.status='skipped' then ${actor}::uuid end,
-          reviewed_at=case when p.status='skipped' then now() end
-        from jsonb_to_recordset(${JSON.stringify(plan)}::text::jsonb)
-          as p(id uuid,status text,action text,reply text,reason text)
-        where e.id=p.id and e.batch=${id} and e.status='held'`
-  // Each person who gets the opening message starts the steps over.
-  if (step === 'open')
-    await tx`insert into mychats.flows(thread,rule_id,stage,started)
-          select distinct thread,${rule!.id}::uuid,'opened',clock_timestamp() from mychats.events
-          where batch=${id} and status='queued' and action='private'
-          on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
-  await tx`update mychats.batches set status='sending',rule_id=${rule?.id ?? null},
-        custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
-        public_texts=${options.public_texts} where id=${id}`
+    update mychats.events e set status=p.status,action=p.action,reply=p.reply,reason=p.reason,
+      step=p.step,message=p.message,lane=1,attempts=0,next_attempt=null,rule_id=p.rule_id,revision=p.revision,
+      outcome=case when p.status='skipped' then 'resolved' else 'open' end,
+      review_note=case when p.status='skipped' then 'Catch-up: ' || p.reason end,
+      reviewer=case when p.status='skipped' then ${actor}::uuid end,
+      reviewed_at=case when p.status='skipped' then now() end
+    from jsonb_to_recordset(${JSON.stringify(plan)}::text::jsonb)
+      as p(id uuid,status text,action text,reply text,reason text,step text,message jsonb,rule_id uuid,revision uuid)
+    where e.id=p.id and e.batch=${id} and e.status='held'`
+  // Each person who gets an opening message starts that automation's steps over.
+  await tx`insert into mychats.flows(thread,rule_id,stage,started)
+    select distinct thread,rule_id,'opened',clock_timestamp() from mychats.events
+    where batch=${id} and status='queued' and action='private' and step='open'
+    on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
+  await tx`update mychats.batches set status='sending',rule_id=${options.rule_id},
+    custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
+    public_texts=${options.public_texts} where id=${id}`
   const queued = plan.filter((p) => p.status === 'queued')
   if (!queued.length) await tx`update mychats.batches set status='done',finished=now() where id=${id}`
   return {
@@ -450,41 +538,54 @@ async function confirmIn(tx: DB, id: string, options: Options, actor: string) {
   }
 }
 
-async function runBatches(db: DB, run: string) {
-  return (await db`select id,media,status from mychats.batches where run=${run} order by created,id`) as unknown as {
-    id: string
-    media: string
-    status: string
-  }[]
+async function runBatches(db: DB, run: string, lock = false) {
+  const list = lock
+    ? await db`select id,media,status from mychats.batches where run=${run} order by id for update`
+    : await db`select id,media,status from mychats.batches where run=${run} order by id`
+  return list as unknown as { id: string; media: string; status: string }[]
 }
-// One review for the whole run: each post's preview with its own options.
-export async function previewRun(run: string, items: { id: string; options: Options }[]) {
-  const mine = new Set((await runBatches(sql, run)).map((b) => b.id))
-  if (items.some((item) => !mine.has(item.id))) throw new Problem('Refresh the workspace.', 409)
-  const previews: Record<string, Awaited<ReturnType<typeof preview>>> = {}
-  for (const item of items) previews[item.id] = await preview(item.id, item.options)
+type Item = { id: string; options: Options }
+// Every chosen post's plan, with each person's DM from an automation counted once.
+async function planRun(db: DB, run: string, items: Item[], lock = false) {
+  const all = await runBatches(db, run, lock)
+  if (items.some((item) => !all.some((b) => b.id === item.id)))
+    throw new Problem('Refresh the workspace.', 409)
+  const plans = []
+  for (const item of items) plans.push(await planOf(db, item.id, { ...item.options, live: true }))
+  once(plans.map((p) => p.decisions))
+  return { all, plans }
+}
+// One review for the whole run.
+export async function previewRun(run: string, items: Item[]) {
+  const { plans } = await planRun(sql, run, items)
+  const previews: Record<string, { status: string; groups: ReturnType<typeof summary> }> = {}
+  for (const { batch, decisions } of plans)
+    previews[batch.id] = { status: batch.status, groups: summary(decisions) }
   return { previews }
 }
-// Sends every chosen post in one go. Posts left out are cancelled, so the run ends with them.
-// Each post's group is decided again now: a comment that turned 7 days old while the review
-// waited gets the public reply (if on) instead of a private one.
-export async function confirmRun(run: string, items: { id: string; options: Options }[], actor: string) {
+// Sends every chosen post in one go and cancels the posts the owner dropped. Each post's
+// groups are decided again now: a comment that turned 7 days old while the review waited
+// gets the public reply (if on) instead of a DM.
+export async function confirmRun(run: string, items: Item[], dropped: string[], actor: string) {
   if (!items.length) throw new Problem('Keep at least one post, or cancel the catch-up.')
   return await confirming(() =>
     sql.begin(async (tx) => {
-      const all = await runBatches(tx, run)
-      const chosen = new Set(items.map((item) => item.id))
-      if (items.some((item) => !all.some((b) => b.id === item.id)))
-        throw new Problem('Refresh the workspace.', 409)
+      for (const item of items) checkTexts(item.options)
+      // Locked in one order, the same as pause, resume and cancel.
+      const { all, plans } = await planRun(tx, run, items, true)
+      const named = new Set([...items.map((i) => i.id), ...dropped])
+      // Every open post is either sent or dropped on purpose: never one the owner didn't see.
+      if (all.some((b) => OPEN.includes(b.status) && !named.has(b.id)))
+        throw new Problem('The catch-up changed. Refresh and review it again.', 409)
       const totals = { private: 0, public: 0, skipped: 0 }
-      for (const item of items) {
-        const result = await confirmIn(tx, item.id, item.options, actor)
+      for (const [i, { batch, decisions }] of plans.entries()) {
+        const result = await apply(tx, batch, { ...items[i].options, live: true }, decisions, actor)
         totals.private += result.private
         totals.public += result.public
         totals.skipped += result.skipped
       }
-      const dropped = all.filter((b) => !chosen.has(b.id) && OPEN.includes(b.status)).map((b) => b.id)
-      if (dropped.length) await cancelIn(tx, dropped)
+      const gone = all.filter((b) => dropped.includes(b.id) && OPEN.includes(b.status)).map((b) => b.id)
+      if (gone.length) await cancelIn(tx, gone)
       return totals
     }),
   )
@@ -498,9 +599,7 @@ async function cancelIn(tx: DB, ids: string[]) {
 export async function controlRun(run: string, to: 'pause' | 'resume' | 'cancel') {
   const from = to === 'pause' ? ['sending'] : to === 'resume' ? ['paused'] : OPEN
   return await sql.begin(async (tx) => {
-    const ids = (
-      await tx`select id from mychats.batches where run=${run} and status = any(${from}::text[]) for update`
-    ).map((b) => b.id as string)
+    const ids = (await runBatches(tx, run, true)).filter((b) => from.includes(b.status)).map((b) => b.id)
     if (!ids.length) throw new Problem('Nothing changed. Refresh and try again.', 409)
     if (to === 'cancel') return await cancelIn(tx, ids)
     await tx`update mychats.batches set status=${to === 'pause' ? 'paused' : 'sending'} where id = any(${ids}::uuid[])`

@@ -2918,10 +2918,10 @@ h3 + .statsNote {
 .runPost.review {
   grid-template-columns: auto 40px minmax(0, 1fr) auto;
 }
-.runPost.review > input {
+.runPost .pick input {
   width: 22px;
   height: 22px;
-  margin: 11px;
+  margin: 0;
   accent-color: var(--accent);
 }
 .runPost.off .cap,
@@ -3051,4 +3051,12 @@ h3 + .statsNote {
   .runLine .dot {
     animation: none;
   }
+}
+.runPost .pick {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -6px;
+  cursor: pointer;
 }

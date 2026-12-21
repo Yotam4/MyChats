@@ -525,17 +525,28 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 const DELTA_LIMIT = 500
-// Open catch-ups and those that ended in the last week, with a tally of their replies.
+// Open catch-ups, every post of the latest run, and the 20 newest that ended in the last
+// week, with a tally of their replies. An open one is never cut off by the limit.
 async function batches() {
   return await sql`
-    select b.id,b.media,b.run,b.caption,b.posted,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,b.unreadable,b.issue,b.public_enabled,
-      b.public_texts,b.custom_reply,b.rule_id,b.since,b.created,b.finished,
+    with latest as (select run from mychats.batches where run is not null order by created desc limit 1),
+    shown as (
+      select id from mychats.batches
+        where status in ('waiting','scanning','checking','ready','sending','paused')
+          or run = (select run from latest)
+      union
+      (select id from mychats.batches where finished > now() - interval '7 days'
+        order by created desc limit 20)
+    )
+    select b.id,b.media,b.run,b.caption,b.posted,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,
+      b.unreadable,b.issue,b.public_enabled,b.public_texts,b.custom_reply,b.rule_id,b.since,b.created,b.finished,
       coalesce((select json_object_agg(k, n) from (
-        select e.status || ':' || e.action as k, count(*)::int as n from mychats.events e
+        select case when e.status='skipped' and e.reason='Catch-up cancelled' and e.reply is not null
+            then 'cancelled' else e.status end || ':' || e.action as k,
+          count(*)::int as n from mychats.events e
         where e.batch=b.id group by 1) x), '{}') as counts
-    from mychats.batches b
-    where b.finished is null or b.finished > now() - interval '7 days'
-    order by b.created desc limit 60`
+    from mychats.batches b join shown using(id)
+    order by b.created desc`
 }
 const catchUp = z
   .object({
@@ -546,7 +557,22 @@ const catchUp = z
     public_texts: z.array(text.max(300)).max(4),
   })
   .refine((o) => !!o.rule_id !== !!o.custom_reply, 'Choose an automation or write a reply.')
-const runItems = z.array(z.object({ id: uuid, options: catchUp })).max(50)
+// A run's posts each get the automation the live engine would pick, so only the public reply is set.
+const runItems = z
+  .array(
+    z.object({
+      id: uuid,
+      public_enabled: z.boolean(),
+      public_texts: z.array(text.max(300)).max(4),
+    }),
+  )
+  .max(50)
+  .transform((items) =>
+    items.map(({ id, ...pub }) => ({
+      id,
+      options: { rule_id: null, custom_reply: null, since: null, live: true, ...pub },
+    })),
+  )
 function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
   if (login === 'unified' && !verifiedAt)
     throw new Problem(
@@ -720,7 +746,15 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   } else if (action === 'run-preview') {
     return await previewRun(uuid.parse(b.run), runItems.parse(b.items))
   } else if (action === 'run-confirm') {
-    const result = await confirmRun(uuid.parse(b.run), runItems.parse(b.items), user.id)
+    const result = await confirmRun(
+      uuid.parse(b.run),
+      runItems.parse(b.items),
+      z
+        .array(uuid)
+        .max(50)
+        .parse(b.dropped ?? []),
+      user.id,
+    )
     EdgeRuntime.waitUntil(drain())
     return result
   } else if (action === 'run-pause' || action === 'run-resume' || action === 'run-cancel') {

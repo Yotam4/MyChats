@@ -35,6 +35,21 @@ export function coverFor(rules: Ws[], media: string) {
     )[0]
   return order(live.filter((r) => r.media === media)) ?? order(live.filter((r) => !r.media))
 }
+// Every automation that can answer a post's comments: each comment gets the one the live
+// engine would pick for it, so a post can use more than one.
+export function namesFor(rules: Ws[], media: string) {
+  return rules
+    .filter(
+      (r) =>
+        r.enabled &&
+        r.trigger === 'comment' &&
+        r.channel === 'instagram' &&
+        (r.media === media || !r.media),
+    )
+    .sort((a, b) => Number(!!b.media) - Number(!!a.media))
+    .map((r) => r.name)
+    .join(', ')
+}
 const wordOf = (rule?: Rule) => rule?.keywords[0] ?? 'link'
 function duration(hours: number) {
   const minutes = Math.ceil(hours * 60)
@@ -51,7 +66,10 @@ const tally = (b: Batch, ...keys: string[]) =>
     0,
   )
 // Replies of a post that are sent, waiting or ended in a failure.
-const plannedOf = (b: Batch) => sentOf(b) + tally(b, 'queued', 'sending', 'failed', 'unknown')
+const plannedOf = (b: Batch) =>
+  sentOf(b) + tally(b, 'queued', 'sending', 'failed', 'unknown', 'cancelled')
+// Replies that were waiting when the owner cancelled.
+const unsentOf = (b: Batch) => tally(b, 'cancelled')
 // How far one post is through reading: comments are half, DM history the other half.
 function readShare(b: Batch) {
   if (b.status === 'waiting') return 0
@@ -103,8 +121,9 @@ export function RunLine({ ws, open }: { ws: Workspace; open: () => void }) {
     pct = all ? (sent / all) * 100 : 0
   } else {
     const sent = live.reduce((s, b) => s + sentOf(b), 0)
-    title = 'Catch up is done'
-    note = `${replies(sent)} sent.`
+    const unsent = live.reduce((s, b) => s + unsentOf(b), 0)
+    title = unsent ? 'Catch up is cancelled' : sent ? 'Catch up is done' : 'Catch up stopped'
+    note = sent || unsent ? `${replies(sent)} sent.` : 'Nothing was sent.'
   }
   const calm = run.phase === 'review' || run.phase === 'done'
   return (
@@ -196,9 +215,15 @@ export default function CatchUpAll({
   const current = latestRun(batches)
   const [hidden, hide] = useState(seen())
   const thumbs = new Map(posts.map((p) => [p.id, p.thumbnail]))
+  const dismiss = (id: string) => {
+    localStorage.setItem(SEEN, id)
+    hide(id)
+  }
   const control = (action: string, message: string) =>
     void run(async () => {
       await api(action, { run: current!.id })
+      // A cancelled run has nothing left to watch: no line on the other pages.
+      if (action === 'run-cancel') dismiss(current!.id)
     }, message)
   const body =
     !current || (current.phase === 'done' && hidden === current.id) ? (
@@ -220,14 +245,7 @@ export default function CatchUpAll({
         thumbs={thumbs}
         control={control}
         leave={leave}
-        close={
-          current.phase === 'done'
-            ? () => {
-                localStorage.setItem(SEEN, current.id)
-                hide(current.id)
-              }
-            : undefined
-        }
+        close={current.phase === 'done' ? () => dismiss(current.id) : undefined}
       />
     )
   return (
@@ -304,7 +322,7 @@ function Start({
               key={p.id}
               caption={p.caption}
               thumb={p.thumbnail}
-              meta={`${day(p.date)} · ${n(p.comments ?? 0)} comments · ${coverFor(ws.rules, p.id)!.name}`}
+              meta={`${day(p.date)} · ${n(p.comments ?? 0)} comments · ${namesFor(ws.rules, p.id)}`}
             />
           ))}
         </div>
@@ -333,8 +351,8 @@ function Start({
         </small>
       )}
       <small>
-        Each post uses the automation that covers it: one made for that post first, then one for any
-        post. Comments older than 7 days can only get a public reply (Instagram’s rule).
+        Each comment gets the automation a live comment would get: one made for that post first, then one
+        for any post. Comments older than 7 days can only get a public reply (Instagram’s rule).
       </small>
       <div className="line wrap">
         <button
@@ -457,21 +475,25 @@ function Review({
   // A post whose automation was switched off or deleted since the check is left out.
   const usable = ready.filter((b) => rules.get(b.id))
   const lost = ready.filter((b) => !rules.get(b.id))
-  const optionsFor = (b: Batch) => ({
-    rule_id: rules.get(b.id)!.id,
-    custom_reply: null,
-    since: null,
-    public_enabled: publicOn,
-    public_texts:
-      publicOn && text.trim() ? [text.trim().replaceAll('{word}', wordOf(rules.get(b.id)))] : [],
+  const textFor = (b: Batch) => text.trim().replaceAll('{word}', wordOf(rules.get(b.id)))
+  const writing = publicOn && !text.trim()
+  const tooLong = publicOn ? usable.find((b) => textFor(b).length > 300) : undefined
+  const itemFor = (b: Batch) => ({
+    id: b.id,
+    public_enabled: publicOn && !writing,
+    public_texts: publicOn && !writing ? [textFor(b)] : [],
   })
-  const items = usable.map((b) => ({ id: b.id, options: optionsFor(b) }))
-  const key = JSON.stringify(items)
+  const items = usable.map(itemFor)
+  // The text never changes who gets what: typing doesn't check every post again.
+  const key = JSON.stringify([usable.map((b) => b.id), publicOn])
   useEffect(() => {
     if (!items.length) return
     let live = true
     const timer = setTimeout(() => {
-      api<{ previews: Record<string, Preview> }>('run-preview', { run: id, items })
+      api<{ previews: Record<string, Preview> }>('run-preview', {
+        run: id,
+        items: usable.map((b) => ({ id: b.id, public_enabled: publicOn, public_texts: [] })),
+      })
         .then((p) => live && (setPreviews(p.previews), setProblem('')))
         .catch((e) => live && setProblem(e instanceof Error ? e.message : 'Preview failed.'))
     }, 300)
@@ -550,7 +572,6 @@ function Review({
       <div className="runPosts">
         {usable.map((b) => {
           const on = !dropped.has(b.id)
-          const rule = rules.get(b.id)!
           const groups = previews?.[b.id]?.groups ?? {}
           const samples = (Object.keys(groups) as Group[])
             .filter((g) => publicOn || g !== 'public')
@@ -559,17 +580,19 @@ function Review({
           const none = all(b) - count(b, 'send') - (publicOn ? count(b, 'public') : 0)
           return (
             <div key={b.id} className={'runPost review' + (on ? '' : ' off')}>
-              <input
-                type="checkbox"
-                checked={on}
-                aria-label={'Include ' + (b.caption || 'post from ' + day(b.posted))}
-                onChange={() => {
-                  const next = new Set(dropped)
-                  if (on) next.add(b.id)
-                  else next.delete(b.id)
-                  setDropped(next)
-                }}
-              />
+              <label className="pick">
+                <input
+                  type="checkbox"
+                  checked={on}
+                  aria-label={'Include ' + (b.caption || 'post from ' + day(b.posted))}
+                  onChange={() => {
+                    const next = new Set(dropped)
+                    if (on) next.add(b.id)
+                    else next.delete(b.id)
+                    setDropped(next)
+                  }}
+                />
+              </label>
               {thumbs.get(b.media) ? (
                 <img src={thumbs.get(b.media)} alt="" />
               ) : (
@@ -578,7 +601,7 @@ function Review({
               <span className="cap">
                 <b dir="auto">{b.caption || 'Post without a caption'}</b>
                 <small>
-                  {day(b.posted)} · {rule.name}
+                  {day(b.posted)} · {namesFor(ws.rules, b.media)}
                 </small>
                 {samples.length > 0 && (
                   <details>
@@ -658,10 +681,16 @@ function Review({
               {example && (
                 <>
                   {' '}
-                  On the first post: <bdi>{optionsFor(example).public_texts[0] ?? ''}</bdi>
+                  On the first post: <bdi>{textFor(example)}</bdi>
                 </>
               )}
             </small>
+            {writing && pub > 0 && <p className="error">Write the public reply, or turn it off.</p>}
+            {tooLong && (
+              <p className="error">
+                With “{wordOf(rules.get(tooLong.id))}” the reply is over 300 characters. Shorten it.
+              </p>
+            )}
             {unanswered.map((word) => (
               <p className="note" key={word}>
                 No live DM automation answers “{word}”. People who send it won’t get an automatic reply.
@@ -687,12 +716,17 @@ function Review({
           </button>
           <button
             className="primary"
-            disabled={!previews || !total || (publicOn && pub > 0 && !text.trim())}
+            disabled={!previews || !total || (writing && pub > 0) || !!tooLong}
             onClick={() =>
               void run(async () => {
+                const sending = items.filter((i) => !dropped.has(i.id))
                 await api('run-confirm', {
                   run: id,
-                  items: items.filter((i) => !dropped.has(i.id)),
+                  items: sending,
+                  // Every other open post is dropped on purpose, so the server can tell.
+                  dropped: posts
+                    .filter((b) => OPEN.includes(b.status) && !sending.some((i) => i.id === b.id))
+                    .map((b) => b.id),
                 })
               }, 'Sending. You can close the app, it keeps going.')
             }
@@ -724,7 +758,8 @@ function Sending({
   const failed = live.reduce((s, b) => s + tally(b, 'failed', 'unknown'), 0)
   const paused = posts.some((b) => b.status === 'paused')
   const sending = posts.some((b) => b.status === 'sending')
-  const cancelled = posts.some((b) => b.status === 'cancelled' && plannedOf(b) > sentOf(b))
+  const unsent = live.reduce((s, b) => s + unsentOf(b), 0)
+  const stopped = posts.every((b) => b.status === 'failed' || b.status === 'cancelled')
   const left = (action: string) =>
     live.reduce(
       (s, b) => s + (b.counts['queued:' + action] ?? 0) + (b.counts['sending:' + action] ?? 0),
@@ -733,9 +768,11 @@ function Sending({
   const hours = Math.max(left('private') / PRIVATE_PER_HOUR, left('public') / PUBLIC_PER_HOUR)
   const title = close
     ? !all
-      ? 'Cancelled. Nothing was sent.'
-      : cancelled
-        ? `Cancelled: ${n(sent)} sent, the rest skipped`
+      ? stopped && posts.some((b) => b.status === 'failed')
+        ? 'Couldn’t check these posts. Nothing was sent.'
+        : 'Cancelled. Nothing was sent.'
+      : unsent
+        ? `Cancelled: ${n(sent)} sent, ${n(unsent)} not sent`
         : failed
           ? `Finished: ${n(sent)} sent, ${n(failed)} need a look`
           : sent === 1

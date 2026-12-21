@@ -557,7 +557,8 @@ export async function media(account: string, token: Tokens) {
   return data.map((item: Record<string, string>) => ({
     id: item.id,
     caption: (item.caption ?? '').slice(0, 80),
-    date: item.timestamp,
+    // Meta writes '+0000': make it a time every browser reads.
+    date: (item.timestamp ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'),
     url: item.permalink,
     thumbnail: imageUrl(item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url),
     comments: Number(item.comments_count) || 0,

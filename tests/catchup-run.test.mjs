@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { start } from './fixture.mjs'
 
 // Catch up on everything after a weekend outage: six posts, a few hundred comments each, two
-// automations (one for a post, one for any post). Posts wait their turn, the owner drops one,
+// automations (a keyword one for post 41, and "any comment" for any post). Posts wait their turn, the owner drops one,
 // and the rest send together.
 const HOUR = 3600000
 const DAY = 24 * HOUR
@@ -44,11 +44,12 @@ test('catch up on everything: queued reading, one review, send and control toget
     (i) => now - HOUR - i * 60000,
     (i) => (i % 10 === 0 ? 'וואו איזה יופי' : 'מדריך בבקשה'),
   )
+  // Post 43's commenters are post 42's: each gets the link once, not twice.
   for (const post of ['42', '43', '44', '45'])
     add(
       post,
       120,
-      Number(post) * 1000,
+      (post === '43' ? 42 : Number(post)) * 1000,
       (i) => now - 2 * HOUR - i * 60000,
       () => 'link please',
     )
@@ -146,65 +147,76 @@ test('catch up on everything: queued reading, one review, send and control toget
   const ids = Object.fromEntries(
     (await sql`select media,id from mychats.batches where run=${run}`).map((b) => [b.media, b.id]),
   )
-  const options = (rule, word) => ({
-    rule_id: rule,
-    custom_reply: null,
-    since: null,
+  const item = (m, word) => ({
+    id: ids[m],
     public_enabled: true,
     public_texts: ['Sorry we missed you! DM us “' + word + '”'],
   })
-  const items = [
-    { id: ids['41'], options: options(guide.id, 'מדריך') },
-    ...['42', '43', '44', '46'].map((m) => ({ id: ids[m], options: options(link.id, 'link') })),
-  ]
+  const items = [item('41', 'מדריך'), ...['42', '43', '44', '46'].map((m) => item(m, 'link'))]
   const { previews } = await api('run-preview', { run, items })
   const count = (m, g) => previews[ids[m]].groups[g]?.count ?? 0
-  // Worked out from the data: 26 of post 41's comments don't match; 10 on post 42 were answered.
-  assert.equal(count('41', 'send'), 234)
-  assert.equal(count('41', 'nomatch'), 26)
+  // Worked out from the data, the way live comments are answered: post 41's keyword
+  // automation answers "מדריך", and "any comment" answers the 26 others there. 10 people on
+  // post 42 were answered; post 43's same people already get the link from post 42.
+  assert.equal(count('41', 'send'), 260)
+  assert.equal(count('41', 'nomatch'), 0)
   assert.equal(count('42', 'send'), 110)
   assert.equal(count('42', 'answered'), 10)
-  assert.equal(count('43', 'send'), 120)
+  assert.equal(count('43', 'send'), 0)
+  assert.equal(count('43', 'answered'), 10)
+  assert.equal(count('43', 'repeat'), 110)
   assert.equal(count('46', 'public'), 80)
   assert.equal(count('46', 'send'), 0)
   // A batch from outside the run is refused.
   assert.equal(
-    (await request('run-preview', { run, items: [{ id: single, options: options(link.id, 'x') }] }))
-      .status,
+    (await request('run-preview', { run, items: [{ ...item('41', 'x'), id: single }] })).status,
     409,
   )
 
-  // The owner drops post 44 and sends the rest.
-  const sent = await api('run-confirm', { run, items: items.filter((i) => i.id !== ids['44']) })
-  assert.deepEqual(sent, { private: 234 + 110 + 120, public: 80, skipped: 26 + 10 })
+  // The owner drops post 44 and sends the rest. A post neither sent nor dropped is refused:
+  // it may be one the review never showed.
+  const kept = items.filter((i) => i.id !== ids['44'])
+  assert.equal((await request('run-confirm', { run, items: kept })).status, 409)
+  const sent = await api('run-confirm', { run, items: kept, dropped: [ids['44']] })
+  assert.deepEqual(sent, { private: 260 + 110, public: 80, skipped: 10 + 10 + 110 })
   const after = await states()
   assert.equal(after['44'], 'cancelled')
+  // Post 43 had nothing left to send: it is done at once.
+  assert.equal(after['43'], 'done')
   assert.ok(
-    ['41', '42', '43', '46'].every((m) => after[m] === 'sending'),
+    ['41', '42', '46'].every((m) => after[m] === 'sending'),
     JSON.stringify(after),
   )
   const [{ held }] =
     await sql`select count(*)::int as held from mychats.events where batch=${ids['44']} and status in ('held','queued')`
   assert.equal(held, 0, 'nothing of a dropped post stays waiting')
-  const [{ queued }] = await sql`select count(*)::int as queued from mychats.events
-    where batch = any(${Object.values(ids)}::uuid[]) and status='queued'`
-  assert.equal(queued, 234 + 110 + 120 + 80)
+  const queued = await sql`select e.rule_id,e.reply,e.action,b.media from mychats.events e
+    join mychats.batches b on b.id=e.batch where b.run=${run} and e.status='queued'`
+  assert.equal(queued.length, 260 + 110 + 80)
+  // Each DM uses the automation chosen for its comment.
+  const by = (m, rule) =>
+    queued.filter((e) => e.media === m && e.rule_id === rule && e.action === 'private')
+  assert.equal(by('41', guide.id).length, 234)
+  assert.equal(by('41', guide.id)[0].reply, 'Here is the guide')
+  assert.equal(by('41', link.id).length, 26)
+  assert.equal(by('41', link.id)[0].reply, 'Here is the link')
   // Public texts are per post: post 46 asks for its own word.
-  const [pub] =
-    await sql`select reply from mychats.events where batch=${ids['46']} and status='queued' limit 1`
-  assert.equal(pub.reply, 'Sorry we missed you! DM us “link”')
-  assert.equal((await request('run-confirm', { run, items })).status, 409, 'sent only once')
+  assert.ok(
+    queued.filter((e) => e.media === '46').every((e) => e.reply === 'Sorry we missed you! DM us “link”'),
+  )
+  assert.equal((await request('run-confirm', { run, items, dropped: [] })).status, 409, 'sent only once')
 
   // Pause all, resume all, cancel the rest: every post moves together.
   await api('run-pause', { run })
-  assert.ok(Object.values(await states()).filter((s) => s === 'paused').length === 4)
+  // Post 46 had only public replies, all still waiting: it pauses too.
+  assert.ok(Object.values(await states()).filter((s) => s === 'paused').length === 3)
   assert.equal((await request('run-pause', { run })).status, 409)
   await api('run-resume', { run })
-  assert.ok(Object.values(await states()).filter((s) => s === 'sending').length === 4)
+  assert.ok(Object.values(await states()).filter((s) => s === 'sending').length === 3)
   await api('run-cancel', { run })
   const end = await states()
   assert.ok(
-    Object.values(end).every((s) => s === 'cancelled'),
+    Object.entries(end).every(([m, s]) => s === (m === '43' ? 'done' : 'cancelled')),
     JSON.stringify(end),
   )
   const [{ left }] = await sql`select count(*)::int as left from mychats.events
@@ -220,4 +232,8 @@ test('catch up on everything: queued reading, one review, send and control toget
   // The workspace lists each batch with its run.
   const ws = await api('workspace', {})
   assert.ok(ws.batches.some((b) => b.run === run))
+  // Replies that were waiting when it was cancelled are counted apart, so the screen can say
+  // how many were not sent.
+  const post41 = ws.batches.find((b) => b.id === ids['41'])
+  assert.equal(post41.counts['cancelled:private'], 260)
 })
