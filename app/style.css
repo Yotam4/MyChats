@@ -2665,3 +2665,175 @@ h3 + .statsNote {
     padding: 8px 10px;
   }
 }
+
+/* Template picker: templates and your own automations on one side, a live preview on the other. */
+.picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+  min-height: 0;
+  flex: 1;
+}
+.pickList {
+  overflow: auto;
+  padding: 18px 22px 24px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.pickList h3 {
+  font-size: 13px;
+  color: var(--sub);
+  margin-top: 8px;
+}
+.scratch {
+  justify-self: end;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 10px;
+  padding: 0 14px;
+  min-height: 44px;
+  font-weight: 560;
+}
+.tplCard,
+.tplMine {
+  text-align: left;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+.tplCard {
+  display: grid;
+  gap: 6px;
+  justify-content: stretch;
+  align-items: start;
+}
+.tplMine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  color: var(--accent);
+}
+.tplMine b {
+  color: #202139;
+}
+.tplCard:hover,
+.tplMine:hover {
+  border-color: #c9c3f5;
+}
+.tplCard[aria-pressed='true'],
+.tplMine[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: #fbfaff;
+}
+.tplCard small,
+.tplMine small {
+  color: var(--sub);
+  display: block;
+}
+.tplHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.tplHead b {
+  font-size: 15px;
+}
+.tplPop {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--accent);
+  background: #efedff;
+  border-radius: 99px;
+  padding: 0 8px;
+  line-height: 18px;
+}
+.tplSteps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+}
+.tplSteps i {
+  color: #a3a7ba;
+  font-style: normal;
+  margin-inline-end: 4px;
+}
+.tplSteps em {
+  font-style: normal;
+  font-weight: 540;
+  background: #f0f1f6;
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+.pickSide {
+  border-left: 1px solid var(--line);
+  background: #fafbfd;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-height: 0;
+}
+.pickPreview {
+  overflow: auto;
+  padding: 18px 20px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.pickPreview p {
+  color: var(--sub);
+  font-size: 13px;
+}
+.pickBack {
+  display: none;
+}
+.pickFoot {
+  display: grid;
+  gap: 6px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: white;
+}
+.pickFoot .primary {
+  justify-content: center;
+  min-height: 44px;
+}
+.pickFoot small {
+  color: var(--sub);
+}
+.origin {
+  background: #efedff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+@media (max-width: 735px) {
+  .picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pickSide {
+    display: none;
+    border: 0;
+  }
+  .picker.showing .pickSide {
+    display: grid;
+  }
+  .picker.showing .pickList {
+    display: none;
+  }
+  .pickBack {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    justify-self: start;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-weight: 600;
+    min-height: 44px;
+    padding: 0;
+  }
+}
