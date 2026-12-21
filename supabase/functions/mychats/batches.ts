@@ -128,6 +128,8 @@ export async function startRun(posts: string[], actor: string) {
 async function promote() {
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext('mychats.promote'))`
+    // Rows locked in id order, as pause, resume, cancel and send lock them.
+    await tx`select id from mychats.batches where status='waiting' order by id for update`
     await tx`
       with active as (
         select run,count(*) as n from mychats.batches
@@ -366,7 +368,13 @@ async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
   return pick
 }
 // The same decision for preview and confirm. One reply per person: their newest comment.
-function decide(all: Row[], pick: Pick, options: Options, now = Date.now()): Decision[] {
+function decide(
+  all: Row[],
+  pick: Pick,
+  options: Options,
+  skip: Set<string> = new Set(),
+  now = Date.now(),
+): Decision[] {
   const since = options.since ? Date.parse(options.since) : null
   const taken = new Set<string>()
   const publicly = new Set(all.filter((r) => r.answered === 'public').map((r) => r.thread))
@@ -385,6 +393,9 @@ function decide(all: Row[], pick: Pick, options: Options, now = Date.now()): Dec
       const chosen = pick(row)
       if (chosen === undefined) return ['nomatch', 'No matching words']
       rule = chosen
+      // This automation's DM reaches them on another post of the run: another one may here.
+      if (chosen && skip.has(row.thread + ':' + chosen.id))
+        return ['repeat', 'Gets this DM on another post']
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
       taken.add(row.thread)
       if (now - at > PRIVATE_AGE)
@@ -398,19 +409,25 @@ function decide(all: Row[], pick: Pick, options: Options, now = Date.now()): Dec
   })
 }
 // Across a run's posts, one person gets each automation's DM once: for their newest comment.
+// Returns, per post, the person + automation pairs it gave up.
 function once(plans: Decision[][]) {
   const key = (d: Decision) => d.row.thread + ':' + (d.rule?.id ?? '')
+  const moved = plans.map(() => new Set<string>())
   const newest = new Map<string, Decision>()
   for (const d of plans.flat()) {
     if (d.group !== 'send') continue
     const best = newest.get(key(d))
     if (!best || +new Date(d.row.occurred) > +new Date(best.row.occurred)) newest.set(key(d), d)
   }
-  for (const d of plans.flat())
-    if (d.group === 'send' && newest.get(key(d)) !== d) {
-      d.group = 'repeat'
-      d.note = 'Gets this DM on another post'
-    }
+  plans.forEach((plan, i) => {
+    for (const d of plan)
+      if (d.group === 'send' && newest.get(key(d)) !== d) {
+        d.group = 'repeat'
+        d.note = 'Gets this DM on another post'
+        moved[i].add(key(d))
+      }
+  })
+  return moved
 }
 async function planOf(db: DB, id: string, options: Options, lock = false) {
   const [batch] = lock
@@ -418,7 +435,8 @@ async function planOf(db: DB, id: string, options: Options, lock = false) {
     : await db`select * from mychats.batches where id=${id}`
   if (!batch) throw new Problem('Catch-up not found. Refresh the workspace.', 404)
   const pick = await chooser(db, batch.media, options)
-  return { batch, decisions: decide(await rows(db, id), pick, options) }
+  const all = await rows(db, id)
+  return { batch, all, pick, decisions: decide(all, pick, options) }
 }
 function summary(decisions: Decision[]) {
   const groups: Record<string, { count: number; sample: unknown[] }> = {}
@@ -436,8 +454,13 @@ function summary(decisions: Decision[]) {
   return groups
 }
 
+function single(batch: Record<string, any>) {
+  if (batch.run)
+    throw new Problem('This post is part of a catch-up on everything. Refresh the workspace.', 409)
+}
 export async function preview(id: string, options: Options) {
   const { batch, decisions } = await planOf(sql, id, options)
+  single(batch)
   return { status: batch.status, groups: summary(decisions) }
 }
 
@@ -446,6 +469,7 @@ export async function confirm(id: string, options: Options, actor: string) {
     sql.begin(async (tx) => {
       checkTexts(options)
       const { batch, decisions } = await planOf(tx, id, options, true)
+      single(batch)
       return await apply(tx, batch, options, decisions, actor)
     }),
   )
@@ -552,15 +576,32 @@ async function planRun(db: DB, run: string, items: Item[], lock = false) {
     throw new Problem('Refresh the workspace.', 409)
   const plans = []
   for (const item of items) plans.push(await planOf(db, item.id, { ...item.options, live: true }))
-  once(plans.map((p) => p.decisions))
+  // A post that gave someone's DM away decides again, so their other comment there can get
+  // another automation's DM. Each pass only adds pairs, so this ends.
+  const skips = plans.map(() => new Set<string>())
+  for (let pass = 0; pass < 10; pass++) {
+    const moved = once(plans.map((p) => p.decisions))
+    if (moved.every((m) => !m.size)) break
+    plans.forEach((p, i) => {
+      if (!moved[i].size) return
+      for (const k of moved[i]) skips[i].add(k)
+      p.decisions = decide(p.all, p.pick, { ...items[i].options, live: true }, skips[i])
+    })
+  }
   return { all, plans }
 }
 // One review for the whole run.
-export async function previewRun(run: string, items: Item[]) {
-  const { plans } = await planRun(sql, run, items)
+// Kept posts are planned together, as the send will be; each dropped one on its own.
+export async function previewRun(run: string, items: Item[], dropped: string[] = []) {
+  const kept = items.filter((i) => !dropped.includes(i.id))
   const previews: Record<string, { status: string; groups: ReturnType<typeof summary> }> = {}
-  for (const { batch, decisions } of plans)
-    previews[batch.id] = { status: batch.status, groups: summary(decisions) }
+  const show = (plans: { batch: Record<string, any>; decisions: Decision[] }[]) => {
+    for (const { batch, decisions } of plans)
+      previews[batch.id] = { status: batch.status, groups: summary(decisions) }
+  }
+  if (kept.length) show((await planRun(sql, run, kept)).plans)
+  for (const item of items.filter((i) => dropped.includes(i.id)))
+    show((await planRun(sql, run, [item])).plans)
   return { previews }
 }
 // Sends every chosen post in one go and cancels the posts the owner dropped. Each post's
@@ -568,6 +609,7 @@ export async function previewRun(run: string, items: Item[]) {
 // gets the public reply (if on) instead of a DM.
 export async function confirmRun(run: string, items: Item[], dropped: string[], actor: string) {
   if (!items.length) throw new Problem('Keep at least one post, or cancel the catch-up.')
+  if (items.some((i) => dropped.includes(i.id))) throw new Problem('A post is both kept and dropped.')
   return await confirming(() =>
     sql.begin(async (tx) => {
       for (const item of items) checkTexts(item.options)
@@ -612,7 +654,7 @@ export async function control(id: string, to: 'pause' | 'resume' | 'cancel') {
   return await sql.begin(async (tx) => {
     const [batch] = await tx`update mychats.batches set status=${status},
       finished=case when ${status}::text='cancelled' then now() end
-      where id=${id} and status = any(${from}::text[]) returning id`
+      where id=${id} and run is null and status = any(${from}::text[]) returning id`
     if (!batch) throw new Problem('Nothing changed. Refresh and try again.', 409)
     if (status === 'cancelled')
       await tx`update mychats.events set status='skipped',reason='Catch-up cancelled',outcome='resolved',

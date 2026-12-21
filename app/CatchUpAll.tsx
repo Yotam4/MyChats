@@ -484,8 +484,16 @@ function Review({
     public_texts: publicOn && !writing ? [textFor(b)] : [],
   })
   const items = usable.map(itemFor)
-  // The text never changes who gets what: typing doesn't check every post again.
-  const key = JSON.stringify([usable.map((b) => b.id), publicOn])
+  // The text never changes who gets what: typing doesn't check every post again. Dropped
+  // posts, automation edits and the clock (comments turn 7 days old) do.
+  const rulesSeen = ws.rules.map((r) => r.id + (r.revision ?? '') + r.enabled).join()
+  const key = JSON.stringify([
+    usable.map((b) => b.id),
+    [...dropped].sort(),
+    publicOn,
+    rulesSeen,
+    Math.floor(Date.now() / 600000),
+  ])
   useEffect(() => {
     if (!items.length) return
     let live = true
@@ -493,6 +501,7 @@ function Review({
       api<{ previews: Record<string, Preview> }>('run-preview', {
         run: id,
         items: usable.map((b) => ({ id: b.id, public_enabled: publicOn, public_texts: [] })),
+        dropped: usable.filter((b) => dropped.has(b.id)).map((b) => b.id),
       })
         .then((p) => live && (setPreviews(p.previews), setProblem('')))
         .catch((e) => live && setProblem(e instanceof Error ? e.message : 'Preview failed.'))

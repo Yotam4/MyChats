@@ -525,7 +525,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 const DELTA_LIMIT = 500
-// Open catch-ups, every post of the latest run, and the 20 newest that ended in the last
+// Open catch-ups, every post of the latest run, and the 20 newest single-post ones that ended in the last
 // week, with a tally of their replies. An open one is never cut off by the limit.
 async function batches() {
   return await sql`
@@ -535,7 +535,7 @@ async function batches() {
         where status in ('waiting','scanning','checking','ready','sending','paused')
           or run = (select run from latest)
       union
-      (select id from mychats.batches where finished > now() - interval '7 days'
+      (select id from mychats.batches where finished > now() - interval '7 days' and run is null
         order by created desc limit 20)
     )
     select b.id,b.media,b.run,b.caption,b.posted,b.status,b.total,b.scanned,b.people,b.checked,b.dm_check,
@@ -744,7 +744,14 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     EdgeRuntime.waitUntil(advance())
     return result
   } else if (action === 'run-preview') {
-    return await previewRun(uuid.parse(b.run), runItems.parse(b.items))
+    return await previewRun(
+      uuid.parse(b.run),
+      runItems.parse(b.items),
+      z
+        .array(uuid)
+        .max(50)
+        .parse(b.dropped ?? []),
+    )
   } else if (action === 'run-confirm') {
     const result = await confirmRun(
       uuid.parse(b.run),
