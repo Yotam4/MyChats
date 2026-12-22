@@ -3091,6 +3091,10 @@ h3 + .statsNote {
   display: flex;
   flex-direction: column;
 }
+/* The page behind stays put. In CSS, so it lifts whenever the list goes away. */
+body:has(> .savedSheet[open]) {
+  overflow: hidden;
+}
 .savedSheet::backdrop {
   background: #15173570;
 }

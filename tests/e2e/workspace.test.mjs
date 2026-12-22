@@ -1032,11 +1032,33 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(await field('Private reply').inputValue(), long)
     await btn('Undo').click()
     assert.equal(await field('Private reply').inputValue(), 'טיוטה שלי')
+    assert.ok(await btn('Saved replies').evaluate((b) => b === document.activeElement))
+    // Two picks in a row, the second one twice: Undo still brings back what they wrote.
+    for (const text of ['תודה שכתבת לנו', 'יאללה, שלחנו 🙌', 'יאללה, שלחנו 🙌']) {
+      await btn('Saved replies').click()
+      await pick(text).click()
+      await sheet.waitFor({ state: 'detached' })
+    }
+    await btn('Undo').click()
+    assert.equal(await field('Private reply').inputValue(), 'טיוטה שלי')
     // Edit, delete, bring back.
     await btn('Saved replies').click()
     await sheet.getByRole('button', { name: 'Edit: יאללה, שלחנו 🙌' }).click()
     await sheet.getByLabel('Edit saved reply').fill('יאללה, בפרטי 🙌')
     await shot('saved-edit')
+    // Dragging a selection out of the sheet is not a click outside: the edit stays.
+    const area = await sheet.getByLabel('Edit saved reply').boundingBox()
+    await page.mouse.move(area.x + area.width / 2, area.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(5, 5, { steps: 4 })
+    await page.mouse.up()
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'יאללה, בפרטי 🙌')
+    // Too long for the server: said here, not after a failed save.
+    await sheet.getByLabel('Edit saved reply').fill('א'.repeat(501))
+    await sheet.getByText('Too long to save.').waitFor()
+    assert.ok(await sheet.getByRole('button', { name: 'Save', exact: true }).isDisabled())
+    await sheet.getByLabel('Edit saved reply').fill('יאללה, בפרטי 🙌')
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).overflow), 'hidden')
     await sheet.getByRole('button', { name: 'Save', exact: true }).click()
     await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
     await sheet.getByRole('button', { name: 'Delete', exact: true }).click()
@@ -1044,8 +1066,15 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(await pick('יאללה, בפרטי 🙌').count(), 0)
     await sheet.getByRole('button', { name: 'Undo', exact: true }).click()
     await pick('יאללה, בפרטי 🙌').waitFor()
-    await sheet.getByRole('button', { name: 'Close', exact: true }).click()
+    // Leaving an unsaved edit asks first (the suite says yes).
+    await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
+    await sheet.getByLabel('Edit saved reply').fill('לא נשמר')
+    const asked = page.waitForEvent('dialog')
+    await page.keyboard.press('Escape')
+    assert.match((await asked).message(), /Discard your edit/)
+    await sheet.waitFor({ state: 'detached' })
     await click('Close')
+    assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).overflow), 'hidden')
   })
   await t.test('Catch up on everything: check in the background, review, send', async () => {
     const { advance } = await import('../../supabase/functions/mychats/batches.ts')

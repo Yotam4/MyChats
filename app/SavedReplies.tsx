@@ -5,6 +5,8 @@ import { api } from './shared'
 
 type List = { saved: { id: string; body: string }[]; suggested: string[] }
 type Row = { id: string | null; body: string }
+// The server's limit for one saved reply.
+const tooLong = (t: string) => new TextEncoder().encode(t.trim()).length > 1000
 
 // "Saved replies" under a text box. With `versions` the box holds several texts and picking adds
 // or removes one; without it, picking fills the single text. `fits` is the box's own length rule.
@@ -21,9 +23,10 @@ export function SavedReplies(props: {
   // A message that was written over, and what replaced it: undo until either changes.
   const [undo, setUndo] = useState<{ from: string; to: string } | null>(null)
   const undoable = !versions && !!undo && undo.to === texts[0]
+  const opener = useRef<HTMLButtonElement>(null)
   return (
     <div className="savedActions">
-      <button type="button" className="text" onClick={() => show(true)}>
+      <button ref={opener} type="button" className="text" onClick={() => show(true)}>
         <Bookmark size={16} /> Saved replies
       </button>
       {undoable && (
@@ -33,6 +36,7 @@ export function SavedReplies(props: {
           onClick={() => {
             set([undo.from])
             setUndo(null)
+            opener.current?.focus()
           }}
         >
           Undo
@@ -42,8 +46,11 @@ export function SavedReplies(props: {
         <Sheet
           {...props}
           set={(next) => {
-            if (!versions)
-              setUndo(texts[0].trim() && texts[0] !== next[0] ? { from: texts[0], to: next[0] } : null)
+            if (!versions && texts[0] !== next[0]) {
+              // A second pick still undoes to what they wrote, not to the first pick.
+              const from = undoable ? undo.from : texts[0]
+              setUndo(from.trim() && from !== next[0] ? { from, to: next[0] } : null)
+            }
             set(next)
           }}
           close={() => show(false)}
@@ -92,11 +99,6 @@ function Sheet({
     // Native modal: it keeps focus inside, and sits above the editor's own dialog.
     box.current?.showModal()
     void ask('saved')
-    const overflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = overflow
-    }
   }, [])
   // A button that went away (saved, deleted, cancelled) must not drop the focus behind the list.
   const last = useRef('')
@@ -107,8 +109,17 @@ function Sheet({
     ;(back ?? sheet).focus({ preventScroll: !back })
   })
 
+  const unsaved =
+    !!editing && editing.body !== list?.saved.find((s) => s.id === editing.id)?.body && !busy
+  const sure = () => !unsaved || window.confirm('Discard your edit to this saved reply?')
+  const leave = () => sure() && box.current?.close()
+  // A click outside closes; a text selection dragged out of the sheet doesn't.
+  const outside = useRef(false)
+
   const mine = texts.map((t) => t.trim())
-  const fresh = [...new Set(mine)].filter((t) => t && list && !list.saved.some((s) => s.body === t))
+  const fresh = [...new Set(mine)].filter(
+    (t) => t && !tooLong(t) && list && !list.saved.some((s) => s.body === t),
+  )
   // Why a text can't go in this box, if it can't.
   const misfit = (t: string) =>
     !word && t.includes('{word}')
@@ -130,6 +141,7 @@ function Sheet({
   const total = (list?.saved.length ?? 0) + (list?.suggested.length ?? 0)
 
   function pick(r: Row) {
+    if (!versions && !sure()) return
     const on = !!versions && mine.includes(r.body)
     // Its place in the list is only a convenience: a failed update changes nothing here.
     if (r.id && !on) void api('saved-used', { id: r.id }).catch(() => {})
@@ -149,11 +161,16 @@ function Sheet({
             autoFocus
             dir="auto"
             rows={3}
+            readOnly={busy}
             aria-label="Edit saved reply"
             value={editing.body}
             onChange={(e) => edit({ id: editing.id, body: e.target.value })}
           />
-          <small>Automations that already use it stay as they are.</small>
+          <small>
+            {tooLong(editing.body)
+              ? 'Too long to save. Shorten it a little.'
+              : 'Automations that already use it stay as they are.'}
+          </small>
           <div className="savedRow">
             <button
               type="button"
@@ -174,7 +191,7 @@ function Sheet({
               <button
                 type="button"
                 className="primary"
-                disabled={busy || !editing.body.trim()}
+                disabled={busy || !editing.body.trim() || tooLong(editing.body)}
                 onClick={async () => {
                   if (await ask('saved-edit', { id: r.id, text: editing.body })) edit(null)
                 }}
@@ -210,9 +227,10 @@ function Sheet({
           disabled={busy}
           aria-label={(r.id ? 'Edit' : 'Save') + ': ' + r.body.slice(0, 60)}
           onClick={() => {
+            if (r.id && !sure()) return
             setDeleted('')
+            last.current = r.id ?? ''
             if (r.id) {
-              last.current = r.id
               edit({ id: r.id, body: r.body })
             } else void ask('saved-add', { texts: [r.body] })
           }}
@@ -232,11 +250,15 @@ function Sheet({
         e.stopPropagation()
         close()
       }}
-      onClick={(e) => e.target === box.current && box.current?.close()}
+      onCancel={(e) => {
+        if (!sure()) e.preventDefault()
+      }}
+      onPointerDown={(e) => (outside.current = e.target === box.current)}
+      onClick={(e) => e.target === box.current && outside.current && leave()}
     >
       <div className="savedHead">
         <h2>Saved replies</h2>
-        <button type="button" className="icon" aria-label="Close" onClick={() => box.current?.close()}>
+        <button type="button" className="icon" aria-label="Close" onClick={leave}>
           <X size={20} />
         </button>
       </div>
@@ -258,6 +280,7 @@ function Sheet({
             disabled={busy}
             onClick={() => {
               setDeleted('')
+              last.current = ''
               void ask('saved-add', { texts: fresh })
             }}
           >
@@ -331,7 +354,7 @@ function Sheet({
       )}
       {!!versions && (
         <div className="savedFoot">
-          <button type="button" className="primary" onClick={() => box.current?.close()}>
+          <button type="button" className="primary" onClick={leave}>
             Done
           </button>
         </div>
