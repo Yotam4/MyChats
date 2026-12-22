@@ -54,6 +54,11 @@ li:first-child{border-top:0}
 .del{color:var(--bad);font-weight:570}
 .empty{padding:20px 0;text-align:center;color:var(--sub)}
 .sf{border-top:1px solid var(--line);padding:12px 18px;display:grid}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:#eceef6;border-radius:12px;padding:4px}
+.seg button{border-radius:9px;color:var(--sub);font-weight:570}
+.seg [aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 3px #17123722}
+.sec{font-size:13px;color:var(--sub);margin-top:4px}
+.strip{border-top:1px solid var(--line);padding:4px 18px;display:flex;align-items:center;justify-content:space-between;gap:4px 14px;flex-wrap:wrap}
 .toast{position:fixed;inset-inline:16px;bottom:16px;margin:auto;width:fit-content;max-width:calc(100% - 32px);background:var(--ink);color:#fff;border-radius:12px;padding:2px 16px;display:flex;align-items:center;gap:16px;z-index:9;min-height:44px}
 .toast.up{bottom:84px}
 .toast button{color:#cfc8ff;font-weight:600}
@@ -63,6 +68,7 @@ li:first-child{border-top:0}
 <body>
 <main>
   <div><h1>ניסוי 2</h1><p class="note">Mock of the automation editor. The replies are samples.</p></div>
+  <div class="grid" style="display:grid;gap:8px"><div class="seg" role="group" aria-label="Version"><button data-mode="new">New version</button><button data-mode="old">First mock</button></div><p class="note" id="what"></p></div>
   <section class="card">
     <div><h3>Reply publicly too</h3><small>Under their comment. Each comment gets one version at random.</small></div>
     <div id="vers" style="display:grid;gap:8px"></div>
@@ -71,7 +77,7 @@ li:first-child{border-top:0}
   <section class="card">
     <h3><label for="msg">Message</label></h3>
     <textarea id="msg" rows="3" dir="auto" placeholder="Write the message to send"></textarea>
-    <div class="acts"><button class="text" data-open="dm"></button><small id="count"></small></div>
+    <div class="acts"><span style="display:flex;gap:16px"><button class="text" data-open="dm"></button><button class="text" id="undo" hidden>Undo</button></span><small id="count"></small></div>
   </section>
 </main>
 
@@ -82,8 +88,9 @@ li:first-child{border-top:0}
       <p class="note" id="hint"></p>
       <button class="save" id="save"></button>
       <input id="find" type="search" dir="auto" placeholder="Search" aria-label="Search saved replies">
-      <ul id="list"></ul>
+      <div id="list"></div>
     </div>
+    <div class="strip" id="strip" role="status" hidden></div>
     <div class="sf" id="foot"><button class="primary" id="done">Done</button></div>
   </div>
 </div>
@@ -101,7 +108,14 @@ const ic = {
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
 }
 const MAX = 300
-let S = {
+const first = {
+  mode: 'new',
+  undo: null,
+  used: [
+    'הקישור מחכה לך בהודעות 💙',
+    'הנה הקישור שביקשת. טיול מהנה! 🥾',
+    'Your guide is on the way 🌿',
+  ],
   vers: ['שלחנו לך הודעה בפרטי 📩', 'יאללה, שלחנו 🙌'],
   msg: '',
   saved: [
@@ -114,6 +128,9 @@ let S = {
     'כבר אצלך בהודעות ✨',
   ],
 }
+let S = JSON.parse(JSON.stringify(first))
+const isNew = () => S.mode === 'new'
+let ask = null, gone = null, latest = []
 let where = null, editing = -1, opener = null, timer
 const clean = (s) => s.trim()
 function toast(text, undo) {
@@ -137,6 +154,11 @@ function draw() {
     (S.vers.length > 1 ? `<button class="icon" data-rm="${i}" aria-label="Remove public reply ${i + 1}">${ic.x}</button>` : '') + '</div>').join('')
   if ($('msg').value !== S.msg) $('msg').value = S.msg
   $('count').textContent = [...S.msg].length + ' / 1000'
+  $('undo').hidden = !(isNew() && S.undo && S.undo.to === S.msg)
+  document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === S.mode))
+  $('what').textContent = isNew()
+    ? 'Adds replies already in your automations, puts recently used first, and moves ones that don’t fit to the bottom.'
+    : 'The one you approved: only what you saved, in the order you saved it.'
   if (where) sheet()
 }
 function sheet() {
@@ -147,30 +169,66 @@ function sheet() {
   $('save').innerHTML = ic.mark + (add.length > 1 ? `<span>Save the ${add.length} new replies you wrote</span>` : `<span>Save “<bdi>${esc(add[0] || '')}</bdi>”</span>`)
   $('find').hidden = S.saved.length < 6
   $('foot').hidden = !pub
-  const rows = S.saved.map((t, i) => [t, i]).filter(([t]) => t.toLowerCase().includes(q))
-  $('list').innerHTML = rows.length ? rows.map(([t, i]) => {
-    if (i === editing) return `<li class="edit"><textarea id="ed" dir="auto" aria-label="Edit saved reply">${esc(t)}</textarea><small>Automations that already use it stay as they are.</small><div class="acts"><button class="del" data-del="${i}">Delete</button><span><button class="text" data-cancel style="padding:0 14px">Cancel</button><button class="primary" data-keep="${i}">Save</button></span></div></li>`
-    const used = pub && S.vers.map(clean).includes(t), long = pub && [...t].length > MAX
-    return `<li class="row"><button class="pick${pub ? '' : ' one'}" data-pick="${i}" ${pub ? `aria-pressed="${used}"` : ''} ${long ? 'disabled' : ''}>${!pub ? '' : long ? '<span></span>' : used ? ic.check : ic.plus}<span><p>${esc(t)}</p>${long ? '<small>Too long for a public reply</small>' : ''}</span></button><button class="icon" data-edit="${i}" aria-label="Edit saved reply">${ic.pen}</button></li>`
-  }).join('') : `<li class="empty">${S.saved.length ? 'No saved reply matches.' : 'Nothing saved yet. Write a reply, then save it here.'}</li>`
+  const long = (t) => pub && [...t].length > MAX
+  const used = (t) => pub && S.vers.map(clean).includes(t)
+  const line = (t, i, sug) => {
+    if (!sug && i === editing) return `<li class="edit"><textarea id="ed" dir="auto" aria-label="Edit saved reply">${esc(t)}</textarea><small>Automations that already use it stay as they are.</small><div class="acts"><button class="del" data-del="${i}">Delete</button><span><button class="text" data-cancel style="padding:0 14px">Cancel</button><button class="primary" data-keep="${i}">Save</button></span></div></li>`
+    return `<li class="row"><button class="pick${pub ? '' : ' one'}" data-pick="${i}" ${sug ? 'data-sug' : ''} ${pub ? `aria-pressed="${used(t)}"` : ''} ${long(t) ? 'disabled' : ''}>${!pub ? '' : long(t) ? '<span></span>' : used(t) ? ic.check : ic.plus}<span><p>${esc(t)}</p>${long(t) ? '<small>' + (isNew() ? 'Too long to use here' : 'Too long for a public reply') + '</small>' : ''}</span></button>` +
+      (sug ? `<button class="icon" data-mark="${i}" aria-label="Save this reply">${ic.mark}</button>` : `<button class="icon" data-edit="${i}" aria-label="Edit saved reply">${ic.pen}</button>`) + '</li>'
+  }
+  const rows = (texts) => {
+    const all = texts.map((t, i) => [t, i]).filter(([t]) => t.toLowerCase().includes(q))
+    return isNew() ? all.sort((a, b) => long(a[0]) - long(b[0])) : all
+  }
+  const mine = rows(S.saved)
+  const others = isNew() ? rows(S.used).filter(([t]) => !S.saved.includes(t) && !add.includes(t)) : []
+  $('list').innerHTML =
+    (mine.length ? '<ul>' + mine.map(([t, i]) => line(t, i)).join('') + '</ul>' : '') +
+    (others.length ? '<h3 class="sec">From your automations</h3><ul>' + others.map(([t, i]) => line(t, i, true)).join('') + '</ul>' : '') +
+    (mine.length || others.length ? '' : `<p class="empty">${S.saved.length ? 'No saved reply matches.' : 'Nothing saved yet. Write a reply, then save it here.'}</p>`)
+  $('strip').hidden = !ask && !gone
+  $('strip').innerHTML = ask
+    ? '<span>Discard your edit?</span><span><button class="text" data-stay style="padding:0 14px">Keep editing</button><button class="del" data-drop>Discard</button></span>'
+    : gone ? '<span>Saved reply deleted.</span><button class="text" data-back>Undo</button>' : ''
+}
+// The new version asks before an unsaved edit is lost.
+function leave(then) {
+  const ed = $('ed')
+  if (!isNew() || !ed || ed.value === S.saved[editing]) return then()
+  const text = ed.value
+  ask = then; sheet(); $('ed').value = text; $('strip').querySelector('[data-stay]').focus()
 }
 function open(kind, from) {
-  where = kind; opener = from; editing = -1; $('find').value = ''
+  S.saved.sort((a, b) => (latest.indexOf(b) >= 0) - (latest.indexOf(a) >= 0) || latest.indexOf(a) - latest.indexOf(b))
+  latest = []
+  where = kind; opener = from; editing = -1; ask = gone = null; $('find').value = ''
   $('scrim').hidden = false; $('toast').hidden = true
   sheet(); $('close').focus()
 }
-function close() { where = null; $('scrim').hidden = true; opener?.focus() }
+function close() { where = null; ask = gone = null; $('scrim').hidden = true; opener?.focus() }
 
 document.querySelectorAll('[data-open]').forEach((b) => {
   b.innerHTML = ic.mark + 'Saved replies'
   b.onclick = () => open(b.dataset.open, b)
 })
 $('close').innerHTML = ic.x
-$('close').onclick = $('done').onclick = close
-$('scrim').onclick = (e) => e.target === $('scrim') && close()
+$('close').onclick = $('done').onclick = () => leave(close)
+let down = null
+$('scrim').onpointerdown = (e) => (down = e.target)
+$('scrim').onclick = (e) => e.target === $('scrim') && (!isNew() || down === e.target) && leave(close)
+$('strip').onclick = (e) => {
+  const d = e.target.closest('button')?.dataset; if (!d) return
+  if ('drop' in d) { const then = ask; ask = null; editing = -1; sheet(); then() }
+  else if ('stay' in d) { ask = null; $('strip').hidden = true; $('ed').focus() }
+  else if ('back' in d) { S.saved = gone; gone = null; sheet() }
+}
+document.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => {
+  S = JSON.parse(JSON.stringify(first)); S.mode = b.dataset.mode; latest = []; $('toast').hidden = true; draw()
+}))
+$('undo').onclick = () => { S.msg = S.undo.from; S.undo = null; draw(); document.querySelector('[data-open=dm]').focus() }
 addEventListener('keydown', (e) => {
   if (!where) return
-  if (e.key === 'Escape') return close()
+  if (e.key === 'Escape') return leave(close)
   if (e.key !== 'Tab') return
   const f = [...$('scrim').querySelectorAll('button,input,textarea')].filter((x) => !x.disabled && x.offsetParent)
   const end = e.shiftKey ? f[0] : f.at(-1)
@@ -179,26 +237,38 @@ addEventListener('keydown', (e) => {
 $('addv').onclick = () => { S.vers.push(''); draw(); $('v' + (S.vers.length - 1)).focus() }
 $('vers').oninput = (e) => { S.vers[e.target.dataset.v] = e.target.value }
 $('vers').onclick = (e) => { const b = e.target.closest('[data-rm]'); if (b) { S.vers.splice(+b.dataset.rm, 1); draw() } }
-$('msg').oninput = (e) => { S.msg = e.target.value; $('count').textContent = [...S.msg].length + ' / 1000' }
+$('msg').oninput = (e) => { S.msg = e.target.value; $('undo').hidden = !(isNew() && S.undo && S.undo.to === S.msg); $('count').textContent = [...S.msg].length + ' / 1000' }
 $('find').oninput = () => { editing = -1; sheet() }
 $('save').onclick = () => {
   const was = copy(), add = unsaved()
-  S.saved.unshift(...add); editing = -1; sheet()
-  toast(add.length > 1 ? add.length + ' replies saved' : 'Reply saved', was)
+  S.saved.unshift(...add); editing = -1; gone = null; sheet()
+  if (!isNew()) toast(add.length > 1 ? add.length + ' replies saved' : 'Reply saved', was)
 }
 $('list').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return
   const d = b.dataset, was = copy()
-  if (d.edit) { editing = +d.edit; sheet(); $('ed').focus() }
+  if (d.edit) leave(() => { editing = +d.edit; gone = null; sheet(); $('ed').focus() })
+  else if (d.mark) { S.saved.unshift(S.used[d.mark]); gone = null; sheet() }
   else if ('cancel' in d) { editing = -1; sheet() }
   else if (d.keep) { const t = clean($('ed').value); if (!t) return $('ed').focus(); S.saved[d.keep] = t; editing = -1; sheet() }
-  else if (d.del) { S.saved.splice(+d.del, 1); editing = -1; sheet(); toast('Saved reply deleted', was) }
+  else if (d.del) { S.saved.splice(+d.del, 1); editing = -1; if (isNew()) gone = was.saved; sheet(); if (!isNew()) toast('Saved reply deleted', was) }
   else if (d.pick) {
-    const t = S.saved[d.pick]
-    if (where === 'dm') { S.msg = t; draw(); close(); if (clean(was.msg) && was.msg !== t) toast('Message replaced', was); return }
+    const t = 'sug' in d ? S.used[d.pick] : S.saved[d.pick]
+    // Recently used first, from the next time the list opens.
+    const recent = () => { if (isNew() && S.saved.includes(t)) S.saved = [t, ...S.saved.filter((x) => x !== t)] }
+    if (where === 'dm') return leave(() => {
+      if (S.msg !== t) {
+        const from = S.undo && S.undo.to === S.msg ? S.undo.from : S.msg
+        S.undo = clean(from) && from !== t ? { from, to: t } : null
+      }
+      S.msg = t; recent(); draw(); close()
+      if (!isNew() && clean(was.msg) && was.msg !== t) toast('Message replaced', was)
+    })
     if (S.vers.map(clean).includes(t)) { S.vers = S.vers.filter((v) => clean(v) !== t); if (!S.vers.length) S.vers = [''] }
-    else S.vers = [...S.vers.filter(clean), t]
-    draw(); $('list').querySelector(`[data-pick="${d.pick}"]`)?.focus()
+    else { S.vers = [...S.vers.filter(clean), t]; if (isNew()) latest = [t, ...latest.filter((x) => x !== t)] }
+    const text = $('ed')?.value
+    draw(); if (text !== undefined) $('ed').value = text
+    $('list').querySelector(`[data-pick="${d.pick}"]${'sug' in d ? '[data-sug]' : ':not([data-sug])'}`)?.focus()
   }
 }
 const start = (d) => { if (d?.saved) S = d; draw() }

@@ -1058,7 +1058,15 @@ test('Private workspace in Chromium', async (t) => {
     await sheet.getByText('Too long to save.').waitFor()
     assert.ok(await sheet.getByRole('button', { name: 'Save', exact: true }).isDisabled())
     await sheet.getByLabel('Edit saved reply').fill('יאללה, בפרטי 🙌')
-    assert.equal(await page.evaluate(() => getComputedStyle(document.body).overflow), 'hidden')
+    // The list holds the page still by itself, without the editor's own lock.
+    const alone = await page.evaluate(() => {
+      const was = document.body.style.overflow
+      document.body.style.overflow = ''
+      const now = getComputedStyle(document.body).overflow
+      document.body.style.overflow = was
+      return now
+    })
+    assert.equal(alone, 'hidden')
     await sheet.getByRole('button', { name: 'Save', exact: true }).click()
     await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
     await sheet.getByRole('button', { name: 'Delete', exact: true }).click()
@@ -1066,6 +1074,27 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(await pick('יאללה, בפרטי 🙌').count(), 0)
     await sheet.getByRole('button', { name: 'Undo', exact: true }).click()
     await pick('יאללה, בפרטי 🙌').waitFor()
+    // Leaving while a save is on its way waits for the answer, so a refusal is seen.
+    await sql`insert into mychats.saved_replies(body) values('כבר קיים')`
+    await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
+    await sheet.getByLabel('Edit saved reply').fill('כבר קיים')
+    await sheet.getByRole('button', { name: 'Save', exact: true }).evaluate((b) => {
+      b.click()
+      b.closest('dialog').querySelector('[aria-label="Close"]').click()
+    })
+    await sheet.getByText('You already saved a reply with this text.').waitFor()
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'כבר קיים')
+    // Saying no keeps the edit, however many times Escape is pressed.
+    await page.evaluate(() => {
+      window.asked = 0
+      window.realConfirm = window.confirm
+      window.confirm = () => (window.asked++, false)
+    })
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => window.asked), 4)
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'כבר קיים')
+    await page.evaluate(() => (window.confirm = window.realConfirm))
+    await sheet.getByRole('button', { name: 'Cancel', exact: true }).click()
     // Leaving an unsaved edit asks first (the suite says yes).
     await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
     await sheet.getByLabel('Edit saved reply').fill('לא נשמר')

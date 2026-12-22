@@ -109,9 +109,11 @@ function Sheet({
     ;(back ?? sheet).focus({ preventScroll: !back })
   })
 
-  const unsaved =
-    !!editing && editing.body !== list?.saved.find((s) => s.id === editing.id)?.body && !busy
-  const sure = () => !unsaved || window.confirm('Discard your edit to this saved reply?')
+  const unsaved = !!editing && editing.body !== list?.saved.find((s) => s.id === editing.id)?.body
+  // An edit on its way to the server: stay until it lands, so a refusal can be seen.
+  const saving = useRef(false)
+  const sure = () =>
+    !saving.current && (!unsaved || window.confirm('Discard your edit to this saved reply?'))
   const leave = () => sure() && box.current?.close()
   // A click outside closes; a text selection dragged out of the sheet doesn't.
   const outside = useRef(false)
@@ -193,7 +195,10 @@ function Sheet({
                 className="primary"
                 disabled={busy || !editing.body.trim() || tooLong(editing.body)}
                 onClick={async () => {
-                  if (await ask('saved-edit', { id: r.id, text: editing.body })) edit(null)
+                  saving.current = true
+                  const done = await ask('saved-edit', { id: r.id, text: editing.body })
+                  saving.current = false
+                  if (done) edit(null)
                 }}
               >
                 Save
@@ -249,6 +254,13 @@ function Sheet({
       onClose={(e) => {
         e.stopPropagation()
         close()
+      }}
+      onKeyDown={(e) => {
+        // Not left to `cancel`: Chrome closes on a repeated Escape even when it is refused.
+        if (e.key !== 'Escape') return
+        e.preventDefault()
+        e.stopPropagation()
+        leave()
       }}
       onCancel={(e) => {
         if (!sure()) e.preventDefault()
