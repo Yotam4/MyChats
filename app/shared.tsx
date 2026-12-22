@@ -278,6 +278,8 @@ export function Empty({
     </div>
   )
 }
+// A native modal (Saved replies) is open above: the keys are its own.
+const covered = () => !!document.querySelector('dialog[open]')
 export function Dialog({
   title,
   onClose,
@@ -297,7 +299,7 @@ export function Dialog({
     document.body.style.overflow = 'hidden'
     if (!dialog.contains(before)) dialog.querySelector('button')?.focus()
     function keepFocus(e: KeyboardEvent) {
-      if (e.key !== 'Tab') return
+      if (e.key !== 'Tab' || covered()) return
       const elements = Array.from(
         dialog.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary'),
       ).filter((node) => !node.matches(':disabled') && node.getClientRects().length)
@@ -320,7 +322,7 @@ export function Dialog({
   }, [])
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !covered()) onClose()
     }
     document.addEventListener('keydown', close)
     return () => document.removeEventListener('keydown', close)

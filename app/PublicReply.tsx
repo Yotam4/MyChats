@@ -1,5 +1,6 @@
 import { X } from 'lucide-react'
 import { Switch } from './Steps'
+import { SavedReplies } from './SavedReplies'
 
 // What the editor holds: the switch and every version, so turning it off and on keeps them.
 export type Public = { on: boolean; texts: string[] }
@@ -65,17 +66,25 @@ export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public
               )}
             </div>
           ))}
-          {value.texts.length < PUBLIC_VERSIONS ? (
-            <button
-              type="button"
-              className="text"
-              onClick={() => set({ ...value, texts: [...value.texts, ''] })}
-            >
-              + Add a version
-            </button>
-          ) : (
-            <small>Up to {PUBLIC_VERSIONS} versions.</small>
-          )}
+          <div className="savedRow">
+            {value.texts.length < PUBLIC_VERSIONS ? (
+              <button
+                type="button"
+                className="text"
+                onClick={() => set({ ...value, texts: [...value.texts, ''] })}
+              >
+                + Add a version
+              </button>
+            ) : (
+              <small>Up to {PUBLIC_VERSIONS} versions.</small>
+            )}
+            <SavedReplies
+              texts={value.texts}
+              set={(texts) => set({ ...value, texts })}
+              versions={PUBLIC_VERSIONS}
+              fits={(t) => length(t) <= PUBLIC_MAX}
+            />
+          </div>
           <p className="note">
             Only with the DM: not on a repeat comment or for someone who opted out. It goes out once the
             DM is accepted. Up to 750 an hour; if Instagram slows them down, they pause on their own and

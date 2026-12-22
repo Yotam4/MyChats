@@ -10,6 +10,7 @@ import {
   type FollowUp,
 } from '../supabase/functions/mychats/engine'
 import type { Link } from './shared'
+import { SavedReplies } from './SavedReplies'
 
 // What the editor holds: switch states plus every text, so turning a step off and on
 // again keeps what was written. `stepsOf` turns it into what is saved.
@@ -733,15 +734,22 @@ export function StepsEditor({
                 onChange={(e) => setReply(e.target.value)}
               />
             </LinkList>
-            {buttons ? (
-              <Count id="final-count" value={reply} max={MESSAGE_MAX} />
-            ) : (
-              <small className={replyBytes > 1000 ? 'error' : ''}>
-                {replyBytes > 1000
-                  ? 'Too long to send. Shorten the message.'
-                  : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
-              </small>
-            )}
+            <div className="savedRow">
+              <SavedReplies
+                texts={[reply]}
+                set={([t]) => setReply(t)}
+                fits={(t) => !buttons || length(t) <= MESSAGE_MAX}
+              />
+              {buttons ? (
+                <Count id="final-count" value={reply} max={MESSAGE_MAX} />
+              ) : (
+                <small className={replyBytes > 1000 ? 'error' : ''}>
+                  {replyBytes > 1000
+                    ? 'Too long to send. Shorten the message.'
+                    : length(reply) + (length(reply) === 1 ? ' character' : ' characters')}
+                </small>
+              )}
+            </div>
           </div>
         </div>
         {multi &&
@@ -775,7 +783,14 @@ export function StepsEditor({
                     onChange={(e) => setChoice(c.id, { reply: e.target.value })}
                   />
                 </LinkList>
-                <Count id={'choice-' + c.id + '-reply-count'} value={c.reply} max={MESSAGE_MAX} />
+                <div className="savedRow">
+                  <SavedReplies
+                    texts={[c.reply]}
+                    set={([t]) => setChoice(c.id, { reply: t })}
+                    fits={(t) => length(t) <= MESSAGE_MAX}
+                  />
+                  <Count id={'choice-' + c.id + '-reply-count'} value={c.reply} max={MESSAGE_MAX} />
+                </div>
               </div>
             </div>
           ))}

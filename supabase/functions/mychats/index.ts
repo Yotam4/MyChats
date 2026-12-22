@@ -54,6 +54,7 @@ import {
 } from './batches.ts'
 import { BOT, click } from './links.ts'
 import { detail, overview } from './stats.ts'
+import { savedAdd, savedEdit, savedList } from './saved.ts'
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void }
 const base = Deno.env.get('SUPABASE_URL')!
@@ -638,6 +639,24 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   if (action === 'stats-overview') return { rules: await overview(sql) }
   if (action === 'stats')
     return await detail(sql, uuid.parse(b.id), z.enum(['7', '30', 'all']).parse(b.range))
+  if (action === 'saved') return await savedList(sql)
+  if (action === 'saved-add') {
+    const bodies = z.array(text).min(1).max(20).parse(b.texts)
+    await sql.begin((tx) => savedAdd(tx, bodies))
+    return await savedList(sql)
+  }
+  if (action === 'saved-edit') {
+    await savedEdit(sql, uuid.parse(b.id), text.parse(b.text))
+    return await savedList(sql)
+  }
+  if (action === 'saved-delete') {
+    await sql`delete from mychats.saved_replies where id=${uuid.parse(b.id)}`
+    return await savedList(sql)
+  }
+  if (action === 'saved-used') {
+    await sql`update mychats.saved_replies set used=clock_timestamp() where id=${uuid.parse(b.id)}`
+    return { ok: true }
+  }
   if (action === 'settings') {
     const hours = z.number().int().min(1).max(168).parse(b.reply_window_hours)
     await sql`update mychats.settings set reply_window=make_interval(hours => ${hours})`
