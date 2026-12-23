@@ -514,7 +514,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel('Remind them if they don’t follow: wait').selectOption('180')
     assert.equal(
       await field('Remind them if they don’t follow: text').inputValue(),
-      'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור',
+      'עדיין רוצים את הקישור? עקבו אחרינו, לחצו על הכפתור ונשלח אותו',
     )
     await visible('Sent with your “I followed” button.')
     await nudge.click()
@@ -573,7 +573,7 @@ test('Private workspace in Chromium', async (t) => {
     await card('Send me the guide').click()
     await click('Skip ahead 3 h → reminder')
     await visible('3 h later')
-    await page.locator('.msgCard', { hasText: 'רק מזכירים' }).waitFor()
+    await page.locator('.msgCard', { hasText: 'עדיין רוצים את הקישור' }).waitFor()
     await visible('No follow-up waiting')
     await btn('Following').click()
     await card('I followed').click()
@@ -601,8 +601,10 @@ test('Private workspace in Chromium', async (t) => {
       await page.setViewportSize({ width: 1280, height: 900 })
     }
     await click('Next: Go live →')
-    // Reply publicly too: two defaults, more versions on demand, each one removable.
+    // Reply publicly too: four defaults, more versions on demand, each one removable.
     await page.getByRole('switch', { name: 'Reply publicly too' }).click()
+    await page.getByRole('button', { name: 'Remove public reply 4' }).click()
+    await page.getByRole('button', { name: 'Remove public reply 3' }).click()
     await click('+ Add a version')
     await page.getByRole('textbox', { name: 'Public reply 3' }).fill('Sent it to your DMs')
     // Every version blank: nothing to post, so it can't be saved until one is written or it's off.
@@ -626,7 +628,7 @@ test('Private workspace in Chromium', async (t) => {
         text: 'Follow @ela.maayan, then tap',
         button: 'I followed',
         again: 'Not yet! Follow and tap again',
-        remind: { text: 'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור', after: 180 },
+        remind: { text: 'עדיין רוצים את הקישור? עקבו אחרינו, לחצו על הכפתור ונשלח אותו', after: 180 },
       },
       final: {
         links: [{ label: 'Guide', url: 'https://example.com/guide' }],
@@ -928,7 +930,7 @@ test('Private workspace in Chromium', async (t) => {
     const pickCard = (name) => page.locator('.tplCard, .tplMine', { hasText: name }).first()
     await pickCard('Followers get the link').click()
     // The preview is the editor's own: the template's opening message and its button.
-    await visible('היי! רוצה את הקישור? 👇')
+    await visible('היי, לשלוח לכם את הקישור?')
     if (process.env.SCREENSHOTS) {
       for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 900 })
@@ -955,7 +957,7 @@ test('Private workspace in Chromium', async (t) => {
     assert.deepEqual(made.keywords, ['קישור'])
     assert.deepEqual(made.steps.final.links, [{ label: 'לקישור', url: 'https://example.com/k' }])
     assert.equal(made.steps.gate.remind.after, 60)
-    assert.equal(made.steps.open.button, 'שלחו לי')
+    assert.equal(made.steps.open.button, 'כן, שלחו לי')
     // A copy keeps every message and link, and leaves the words empty.
     await click('New automation')
     await pickCard('Followers get the link').waitFor()
@@ -992,6 +994,8 @@ test('Private workspace in Chromium', async (t) => {
     await field('Automation name').fill('Saved test')
     await toLast()
     await page.getByRole('switch', { name: 'Reply publicly too' }).click()
+    await page.getByRole('button', { name: 'Remove public reply 4' }).click()
+    await page.getByRole('button', { name: 'Remove public reply 3' }).click()
     await page.getByRole('textbox', { name: 'Public reply 2' }).fill('יאללה, שלחנו 🙌')
     await btn('Saved replies').click()
     // What the box says is offered to save; one that can't fit is there, but not to pick.

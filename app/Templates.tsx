@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Copy } from 'lucide-react'
 import type { Channel, Rule } from '../supabase/functions/mychats/engine'
 import { Dialog } from './shared'
+import { PUBLIC_DEFAULTS } from './PublicReply'
 import { flowOf, REMIND_TEXT, STARTERS, StepsPreview } from './Steps'
 
 // A new automation starts from one of these, or from a copy of one of yours. Each is a whole
@@ -39,9 +40,9 @@ export const TEMPLATES: Template[] = [
       name: 'Send a link from comments',
       channel: 'instagram',
       trigger: 'comment',
-      reply: 'היי! הנה הקישור שביקשת 👇',
+      reply: 'היי, הנה הקישור. אם משהו לא עובד, כתבו לנו כאן',
       steps: { open: null, gate: null, final: { links: link(), nudge: null } },
-      public_replies: ['שלחנו לך הודעה 💌'],
+      public_replies: [...PUBLIC_DEFAULTS],
     }),
   },
   {
@@ -55,9 +56,9 @@ export const TEMPLATES: Template[] = [
       name: 'Followers get the link',
       channel: 'instagram',
       trigger: 'comment',
-      reply: 'תודה! הנה הקישור 👇',
+      reply: 'תודה שאתם עוקבים, הנה הקישור',
       steps: {
-        open: { text: 'היי! רוצה את הקישור? 👇', button: 'שלחו לי' },
+        open: { text: STARTERS.openText, button: STARTERS.openButton },
         gate: {
           text: STARTERS.followText,
           button: STARTERS.followButton,
@@ -80,14 +81,14 @@ export const TEMPLATES: Template[] = [
       name: 'Let them pick',
       channel: 'instagram',
       trigger: 'comment',
-      reply: 'הנה המעיינות בצפון 👇',
+      reply: 'הנה המעיינות בצפון',
       steps: {
         open: {
-          text: 'איזה אזור מעניין אותך?',
+          text: 'לאיזה אזור אתם יוצאים?',
           button: 'צפון',
           more: [
-            { id: 1, button: 'מרכז', reply: 'הנה המעיינות במרכז 👇', links: link() },
-            { id: 2, button: 'דרום', reply: 'הנה המעיינות בדרום 👇', links: link() },
+            { id: 1, button: 'מרכז', reply: 'הנה המעיינות במרכז', links: link() },
+            { id: 2, button: 'דרום', reply: 'הנה המעיינות בדרום', links: link() },
           ],
           last: 2,
         },
@@ -108,7 +109,7 @@ export const TEMPLATES: Template[] = [
       name: 'Answer a word in DMs',
       channel: dm,
       trigger: 'dm',
-      reply: 'היי! כל המידע כאן 👇',
+      reply: 'היי, כל הפרטים בקישור. אם נשארה שאלה, כתבו לנו כאן',
       steps: { open: null, gate: null, final: { links: link(), nudge: null } },
       public_replies: [],
     }),
