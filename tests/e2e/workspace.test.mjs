@@ -972,6 +972,139 @@ test('Private workspace in Chromium', async (t) => {
     assert.deepEqual(copy.steps, made.steps)
     assert.equal(copy.enabled, false)
   })
+  await t.test('Saved replies: save one, reuse it in a public reply and a message', async () => {
+    const sheet = page.getByRole('dialog', { name: 'Saved replies', exact: true })
+    const pick = (text) => sheet.locator('.savedPick', { hasText: text })
+    const shot = async (name) => {
+      if (!process.env.SCREENSHOTS) return
+      for (const width of [360, 1280]) {
+        await page.setViewportSize({ width, height: 780 })
+        await page.waitForTimeout(150)
+        await page.screenshot({ path: `${process.env.SCREENSHOTS}/${name}-${width}.png` })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    }
+    const long = 'היי, תודה שכתבת לנו 💙\n' + 'מוצאים כאן מעיינות, תצפיות ומסלולים. '.repeat(9).trim()
+    await sql`insert into mychats.saved_replies(body) values(${long}), ('DM us “{word}”')`
+    await click('Automations')
+    await click('New automation')
+    await click('Start from scratch')
+    await field('Automation name').fill('Saved test')
+    await toLast()
+    await page.getByRole('switch', { name: 'Reply publicly too' }).click()
+    await page.getByRole('textbox', { name: 'Public reply 2' }).fill('יאללה, שלחנו 🙌')
+    await btn('Saved replies').click()
+    // What the box says is offered to save; one that can't fit is there, but not to pick.
+    await sheet.getByRole('button', { name: 'Save the 2 new replies you wrote' }).click()
+    await pick('יאללה, שלחנו 🙌').waitFor()
+    // The save button is gone: the focus stays in the list, so the keys never reach the editor.
+    const inside = () => page.evaluate(() => !!document.activeElement.closest('.savedSheet'))
+    assert.ok(await inside())
+    await page.keyboard.press('Tab')
+    assert.ok(await inside())
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'detached' })
+    assert.ok(await field('Public reply 2').isVisible(), 'the editor stays open')
+    await btn('Saved replies').click()
+    await pick('יאללה, שלחנו 🙌').waitFor()
+    assert.ok(await pick('DM us').isDisabled(), '{word} is only for catch up on everything')
+    assert.equal(await pick('יאללה, שלחנו 🙌').getAttribute('aria-pressed'), 'true')
+    assert.ok(await pick('תודה שכתבת לנו').isDisabled())
+    await sheet.getByRole('heading', { name: 'From your automations' }).waitFor()
+    const other = sheet.locator('section .savedPick:enabled').first()
+    const text = await other.locator('.savedText').textContent()
+    await other.click()
+    await shot('saved-public')
+    // Tapping again takes it out; Escape closes the list, not the editor.
+    await pick('יאללה, שלחנו 🙌').click()
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'detached' })
+    assert.equal(await field('Public reply 2').inputValue(), text)
+    assert.equal(await field('Public reply 3').count(), 0)
+    // The message: picking fills it and closes; what was there comes back with Undo.
+    await steps().filter({ hasText: 'Messages' }).click()
+    await field('Private reply').fill('טיוטה שלי')
+    await btn('Saved replies').click()
+    await pick('תודה שכתבת לנו').waitFor()
+    await shot('saved-message')
+    await pick('תודה שכתבת לנו').click()
+    await sheet.waitFor({ state: 'detached' })
+    assert.equal(await field('Private reply').inputValue(), long)
+    await btn('Undo').click()
+    assert.equal(await field('Private reply').inputValue(), 'טיוטה שלי')
+    assert.ok(await btn('Saved replies').evaluate((b) => b === document.activeElement))
+    // Two picks in a row, the second one twice: Undo still brings back what they wrote.
+    for (const text of ['תודה שכתבת לנו', 'יאללה, שלחנו 🙌', 'יאללה, שלחנו 🙌']) {
+      await btn('Saved replies').click()
+      await pick(text).click()
+      await sheet.waitFor({ state: 'detached' })
+    }
+    await btn('Undo').click()
+    assert.equal(await field('Private reply').inputValue(), 'טיוטה שלי')
+    // Edit, delete, bring back.
+    await btn('Saved replies').click()
+    await sheet.getByRole('button', { name: 'Edit: יאללה, שלחנו 🙌' }).click()
+    await sheet.getByLabel('Edit saved reply').fill('יאללה, בפרטי 🙌')
+    await shot('saved-edit')
+    // Dragging a selection out of the sheet is not a click outside: the edit stays.
+    const area = await sheet.getByLabel('Edit saved reply').boundingBox()
+    await page.mouse.move(area.x + area.width / 2, area.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(5, 5, { steps: 4 })
+    await page.mouse.up()
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'יאללה, בפרטי 🙌')
+    // Too long for the server: said here, not after a failed save.
+    await sheet.getByLabel('Edit saved reply').fill('א'.repeat(501))
+    await sheet.getByText('Too long to save.').waitFor()
+    assert.ok(await sheet.getByRole('button', { name: 'Save', exact: true }).isDisabled())
+    await sheet.getByLabel('Edit saved reply').fill('יאללה, בפרטי 🙌')
+    // The list holds the page still by itself, without the editor's own lock.
+    const alone = await page.evaluate(() => {
+      const was = document.body.style.overflow
+      document.body.style.overflow = ''
+      const now = getComputedStyle(document.body).overflow
+      document.body.style.overflow = was
+      return now
+    })
+    assert.equal(alone, 'hidden')
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+    await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
+    await sheet.getByRole('button', { name: 'Delete', exact: true }).click()
+    await sheet.getByText('Saved reply deleted.').waitFor()
+    assert.equal(await pick('יאללה, בפרטי 🙌').count(), 0)
+    await sheet.getByRole('button', { name: 'Undo', exact: true }).click()
+    await pick('יאללה, בפרטי 🙌').waitFor()
+    // Leaving while a save is on its way waits for the answer, so a refusal is seen.
+    await sql`insert into mychats.saved_replies(body) values('כבר קיים')`
+    await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
+    await sheet.getByLabel('Edit saved reply').fill('כבר קיים')
+    await sheet.getByRole('button', { name: 'Save', exact: true }).evaluate((b) => {
+      b.click()
+      b.closest('dialog').querySelector('[aria-label="Close"]').click()
+    })
+    await sheet.getByText('You already saved a reply with this text.').waitFor()
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'כבר קיים')
+    // Saying no keeps the edit, however many times Escape is pressed.
+    await page.evaluate(() => {
+      window.asked = 0
+      window.realConfirm = window.confirm
+      window.confirm = () => (window.asked++, false)
+    })
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => window.asked), 4)
+    assert.equal(await sheet.getByLabel('Edit saved reply').inputValue(), 'כבר קיים')
+    await page.evaluate(() => (window.confirm = window.realConfirm))
+    await sheet.getByRole('button', { name: 'Cancel', exact: true }).click()
+    // Leaving an unsaved edit asks first (the suite says yes).
+    await sheet.getByRole('button', { name: 'Edit: יאללה, בפרטי 🙌' }).click()
+    await sheet.getByLabel('Edit saved reply').fill('לא נשמר')
+    const asked = page.waitForEvent('dialog')
+    await page.keyboard.press('Escape')
+    assert.match((await asked).message(), /Discard your edit/)
+    await sheet.waitFor({ state: 'detached' })
+    await click('Close')
+    assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).overflow), 'hidden')
+  })
   await t.test('Catch up on everything: check in the background, review, send', async () => {
     const { advance } = await import('../../supabase/functions/mychats/batches.ts')
     const shot = async (name) => {

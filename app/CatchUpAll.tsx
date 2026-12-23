@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { MessageCircleReply } from 'lucide-react'
 import { api, type Batch, type Task, type Workspace } from './shared'
+import { SavedReplies } from './SavedReplies'
 import { choose, type Rule } from '../supabase/functions/mychats/engine'
 import type { Post } from './CatchUp'
 
@@ -694,6 +695,7 @@ function Review({
                 </>
               )}
             </small>
+            <SavedReplies texts={[text]} set={([t]) => setText(t)} fits={(t) => t.length <= 300} word />
             {writing && pub > 0 && <p className="error">Write the public reply, or turn it off.</p>}
             {tooLong && (
               <p className="error">

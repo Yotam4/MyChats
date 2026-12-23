@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { MessageCircleReply } from 'lucide-react'
 import { api, type Batch, type Task, type Workspace } from './shared'
+import { SavedReplies } from './SavedReplies'
 import { choose } from '../supabase/functions/mychats/engine'
 
 export type Post = { id: string; caption: string; date: string; comments?: number; thumbnail?: string }
@@ -401,6 +402,7 @@ function Review({
           />
         </label>
       )}
+      {useCustom && <SavedReplies texts={[custom]} set={([t]) => setCustom(t)} />}
       {problem && <p className="error">{problem}</p>}
       <div className="groups">
         {shownGroups.map(([g, label, note]) => (
@@ -503,11 +505,14 @@ function Review({
                 />
               </label>
             ))}
-            {texts.length < 4 && (
-              <button className="textButton" onClick={() => setTexts([...texts, ''])}>
-                Add a version
-              </button>
-            )}
+            <div className="savedRow">
+              {texts.length < 4 && (
+                <button className="textButton" onClick={() => setTexts([...texts, ''])}>
+                  Add a version
+                </button>
+              )}
+              <SavedReplies texts={texts} set={setTexts} versions={4} fits={(t) => t.length <= 300} />
+            </div>
             {unanswered.map((word) => (
               <p className="note" key={word}>
                 No live DM automation answers “{word}”. People who send it won’t get an automatic reply.
