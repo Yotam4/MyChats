@@ -42,6 +42,8 @@ type Row = {
   occurred: Date
   answered: string | null
   mychats: boolean
+  // They have a public reply on this post: a DM may still go out, another public one not.
+  shown: boolean
   stopped: boolean
   paused: boolean
 }
@@ -330,7 +332,9 @@ async function rows(db: DB, id: string) {
         -- A public reply on its own is no DM: live, they would still get one.
         and not (o.kind='comment' and o.action='public' and o.batch is null)
         and ((o.kind in ('comment','public') and o.media=e.media)
-          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats
+          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats,
+      exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.media=e.media
+        and o.action='public' and o.status in ('queued','sending','accepted','unknown')) as shown
     from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${id} and e.status='held'
     order by e.occurred desc, e.id`) as unknown as Row[]
@@ -404,6 +408,8 @@ function decide(
         return ['repeat', 'Gets this DM on another post']
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
       taken.add(row.thread)
+      if (now - at > PRIVATE_AGE && row.shown)
+        return ['publicly', 'Already answered under another comment']
       if (now - at > PRIVATE_AGE)
         return options.public_enabled
           ? ['public', 'Public reply']

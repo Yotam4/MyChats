@@ -200,6 +200,15 @@ test('comment-only automations: one public reply per person and post, never a DM
   const plan = await call('batch-preview', { id: late.id, options: { ...options, rule_id: moonId } })
   assert.equal(plan.body.groups.send?.count, 1, JSON.stringify(plan.body))
 
+  // Past the 7 days a DM is allowed only a public reply is left, and they already have one.
+  await sql`update mychats.events set occurred=now()-interval '8 days' where external='missed'`
+  const old = await call('batch-preview', {
+    id: late.id,
+    options: { ...options, rule_id: moonId, public_enabled: true, public_texts: ['סליחה על האיחור'] },
+  })
+  assert.equal(old.body.groups.public, undefined, JSON.stringify(old.body))
+  assert.equal(old.body.groups.publicly?.count, 1)
+
   // 12. Turned off while its replies wait: skipped, and nothing to review.
   await sql`update mychats.channels set public_throttled_until=now()+interval '1 hour' where channel='instagram'`
   const held = ev('k', 'יפה', '98')
