@@ -6,7 +6,7 @@ import { SavedReplies } from './SavedReplies'
 export type Public = { on: boolean; texts: string[] }
 export const PUBLIC_MAX = 300
 export const PUBLIC_VERSIONS = 20
-export const PUBLIC_DEFAULTS = ['שלחנו לך הודעה בפרטי 📩', 'בדקו את ההודעות 🙂']
+export const PUBLIC_DEFAULTS = ['אצלך בפרטי 🏞️', 'בדרך אלייך 🫡', 'אצלך בהודעות 🇮🇱', 'שלחנו לך בפרטי 💙']
 const length = (s: string) => [...s].length
 export function publicOf(saved: string[] | undefined): Public {
   return saved?.length ? { on: true, texts: [...saved] } : { on: false, texts: [...PUBLIC_DEFAULTS] }

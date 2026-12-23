@@ -34,8 +34,8 @@ export type Flow = {
   nudge: Later
 }
 export type Later = { on: boolean; after: number; text: string }
-export const REMIND_TEXT = 'רק מזכירים 🙂 עקבו אחרינו ולחצו על הכפתור, ונשלח לכם את הקישור'
-export const NUDGE_TEXT = 'הקישור עדיין מחכה לך 👇'
+export const REMIND_TEXT = 'עדיין רוצים את הקישור? עקבו אחרינו, לחצו על הכפתור ונשלח אותו'
+export const NUDGE_TEXT = 'שלחנו לכם קישור קודם. הנה הוא שוב, אם פספסתם'
 export const DEFAULT_AFTER = 60
 // The wait menu, in the words the editor shows.
 export const delayLabel = (m: number) => (m < 60 ? m + ' min' : m / 60 + ' h')
@@ -72,11 +72,11 @@ export function stepsFor(f: Flow, channel: Channel) {
 // Starting text for a step switched on, as ManyChat does: real words, not grey hints that
 // look filled in. Only empty fields get it, so switching off and on keeps what was written.
 export const STARTERS = {
-  openText: 'היי! לחצו למטה ואשלח לכם את הקישור 👇',
-  openButton: 'שלחו לי את הקישור',
-  followText: 'כמעט שם! עקבו אחרינו ולחצו למטה 🙏',
-  followButton: 'עקבתי ✅',
-  again: 'עוד לא רואים את המעקב 🙂 עקבו ולחצו שוב',
+  openText: 'היי, לשלוח לכם את הקישור?',
+  openButton: 'כן, שלחו לי',
+  followText: 'את הקישור אנחנו שולחים לעוקבים שלנו. עקבו אחרינו ולחצו על הכפתור',
+  followButton: 'עקבתי',
+  again: 'אנחנו עוד לא רואים שעקבתם. לפעמים זה לוקח כמה שניות, נסו ללחוץ שוב',
 }
 export function startersFor(f: Flow, keys: (keyof typeof STARTERS)[]): Partial<Flow> {
   return Object.fromEntries(keys.filter((k) => !f[k].trim()).map((k) => [k, STARTERS[k]]))
