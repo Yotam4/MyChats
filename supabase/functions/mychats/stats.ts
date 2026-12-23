@@ -45,13 +45,21 @@ export async function overview(db: DB) {
   // One row per automation and person first, then counted: never a lookup per person.
   const rows = await db`
     with per as (select ev.rule_id, bool_or(ev.trigger) as came,
-      bool_or(ev.trigger and ev.sent) as dm, bool_or(l.first_click is not null) as clicked
+      bool_or(ev.trigger and ev.sent) as dm, bool_or(ev.trigger and ev.status = 'accepted') as replied, bool_or(l.first_click is not null) as clicked
       from (${events(db, null, since('30'))}) ev left join mychats.links l on l.event = ev.id
       group by ev.rule_id, ev.thread)
     select rule_id as id, count(*)::int as commented, count(*) filter (where dm)::int as dm,
+      count(*) filter (where replied)::int as replied,
       count(*) filter (where dm and clicked)::int as clicked
     from per where came group by rule_id`
-  return rows.map((r) => ({ ...r })) as { id: string; commented: number; dm: number; clicked: number }[]
+  return rows.map((r) => ({ ...r })) as {
+    id: string
+    commented: number
+    dm: number
+    // Any answer, the DM or a public reply: what an automation without a DM counts.
+    replied: number
+    clicked: number
+  }[]
 }
 
 export async function detail(db: DB, rule: string, range: Range) {
@@ -61,6 +69,7 @@ export async function detail(db: DB, rule: string, range: Range) {
     cohort as (select distinct thread from ev where trigger),
     mine as (select * from ev where thread in (select thread from cohort)),
     got_dm as (select distinct thread from mine where trigger and sent),
+    replied as (select distinct thread from mine where trigger and status = 'accepted'),
     -- Every later step counts only people who got the DM, so no step outgrows the one before.
     after as (select * from mine where thread in (select thread from got_dm)),
     got_link as (select distinct thread from after where step = 'final' and status = 'accepted'),
@@ -70,6 +79,7 @@ export async function detail(db: DB, rule: string, range: Range) {
     select
       (select count(*) from cohort)::int as commented,
       (select count(*) from got_dm)::int as dm,
+      (select count(*) from replied)::int as replied,
       (select count(distinct thread) from after where tap)::int as tapped,
       (select count(*) from got_link)::int as link,
       (select count(distinct thread) from clicks)::int as clicked,
@@ -87,7 +97,8 @@ export async function detail(db: DB, rule: string, range: Range) {
       coalesce((select json_agg(x order by x.people desc, x.url) from (
         select url, count(distinct thread)::int as people, sum(clicks)::int as clicks
         from clicks group by url) x), '[]') as links,
-      -- Why people got no DM: their latest trigger's reason, so each person once.
+      -- Why people got no DM: their latest trigger's reason, so each person once. For an
+      -- automation that sends none, why they got no reply.
       coalesce((select json_agg(x order by x.people desc, x.reason) from (
         select reason, count(*)::int as people from (
           select distinct on (thread)
@@ -95,6 +106,8 @@ export async function detail(db: DB, rule: string, range: Range) {
               when status = 'accepted' then 'Public reply only'
               when status = 'unknown' then 'Delivery not confirmed' end, reason, 'Not sent') as reason
           from mine where trigger and thread not in (select thread from got_dm)
+            and (thread not in (select thread from replied) or exists (select 1 from mychats.rules
+              where id = ${rule}::uuid and not (trigger = 'comment' and reply = '')))
           order by thread, created desc) p
         group by 1) x), '[]') as skipped`
   return row as unknown as Stats

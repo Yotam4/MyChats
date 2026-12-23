@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { MessageCircleReply } from 'lucide-react'
 import { api, type Batch, type Task, type Workspace } from './shared'
 import { SavedReplies } from './SavedReplies'
-import { choose, type Rule } from '../supabase/functions/mychats/engine'
+import { choose, publicOnly, type Rule } from '../supabase/functions/mychats/engine'
 import type { Post } from './CatchUp'
 
 // Catch up on everything: one run checks every post an automation covers, a few at a time on
@@ -23,10 +23,12 @@ const RANGES = [7, 30, 90]
 const SEEN = 'mychats.run-seen'
 const DEFAULT_TEXT = 'Sorry we missed you! DM us “{word}” and we’ll send it right away'
 
-// The automation a post's comments get: one made for that post first, then one for any post,
+// The automation a post's comments get a DM from (one that only replies publicly takes no part): one made for that post first, then one for any post,
 // in the order the live engine picks between them.
 export function coverFor(rules: Ws[], media: string) {
-  const live = rules.filter((r) => r.enabled && r.trigger === 'comment' && r.channel === 'instagram')
+  const live = rules.filter(
+    (r) => r.enabled && r.trigger === 'comment' && r.channel === 'instagram' && !publicOnly(r),
+  )
   const order = (list: Ws[]) =>
     list.sort(
       (a, b) =>
@@ -45,6 +47,7 @@ export function namesFor(rules: Ws[], media: string) {
         r.enabled &&
         r.trigger === 'comment' &&
         r.channel === 'instagram' &&
+        !publicOnly(r) &&
         (r.media === media || !r.media),
     )
     .sort((a, b) => Number(!!b.media) - Number(!!a.media))

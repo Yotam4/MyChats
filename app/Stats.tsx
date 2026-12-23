@@ -1,9 +1,15 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { choicesOf, type Range, type Rule, type Stats } from '../supabase/functions/mychats/engine'
+import {
+  choicesOf,
+  publicOnly,
+  type Range,
+  type Rule,
+  type Stats,
+} from '../supabase/functions/mychats/engine'
 import { api, Dialog } from './shared'
 
-export type Overview = { id: string; commented: number; dm: number; clicked: number }
+export type Overview = { id: string; commented: number; dm: number; replied: number; clicked: number }
 type Saved = Rule & { id?: string }
 
 // A link as stored for its clicks (links.ts asHref): Hebrew %-escaped, host in lower case.
@@ -62,8 +68,8 @@ export function RuleStrip({ rule, o, open }: { rule: Rule; o?: Overview | null; 
             <dd>{o.commented}</dd>
           </div>
           <div>
-            <dt>got the DM</dt>
-            <dd>{o.dm}</dd>
+            <dt>{publicOnly(rule) ? 'got a reply' : 'got the DM'}</dt>
+            <dd>{publicOnly(rule) ? o.replied : o.dm}</dd>
           </div>
           <div>
             {hasLinks(rule) ? (
@@ -75,7 +81,7 @@ export function RuleStrip({ rule, o, open }: { rule: Rule; o?: Overview | null; 
               </>
             ) : (
               <>
-                <dt>no links</dt>
+                <dt>{publicOnly(rule) ? 'no DM' : 'no links'}</dt>
                 <dd>—</dd>
               </>
             )}
@@ -139,6 +145,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
   const opening = !!rule.steps?.open
   const links = hasLinks(rule)
   const dm = rule.trigger === 'dm'
+  const only = publicOnly(rule)
   const steps = data
     ? [
         {
@@ -147,7 +154,9 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
           sub: 'matched the words',
           n: data.commented,
         },
-        { key: 'dm', name: 'Got the DM', sub: 'first message sent', n: data.dm },
+        only
+          ? { key: 'reply', name: 'Got a reply', sub: 'under their comment', n: data.replied }
+          : { key: 'dm', name: 'Got the DM', sub: 'first message sent', n: data.dm },
         ...(opening
           ? [
               { key: 'tap', name: 'Tapped a button', sub: 'on the opening message', n: data.tapped },
@@ -175,10 +184,10 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
   const choices = choicesOf(rule)
   const label = (url: string) =>
     choices.flatMap((c) => c.links).find((l) => l.url === url || href(l.url) === url)?.label
-  const noDm = data ? data.commented - data.dm : 0
+  const noDm = data ? data.commented - (only ? data.replied : data.dm) : 0
   const tiles = data
     ? [
-        data.public && [data.public, 'public replies under comments'],
+        !only && data.public && [data.public, 'public replies under comments'],
         rule.steps?.gate && [
           data.asked,
           'asked to follow first',
@@ -359,7 +368,9 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
             )}
             {noDm > 0 && data.skipped.length > 0 && (
               <section>
-                <h3>Why {noDm} got no DM</h3>
+                <h3>
+                  Why {noDm} got no {only ? 'reply' : 'DM'}
+                </h3>
                 <ul className="statsReasons">
                   {Object.entries(
                     data.skipped.reduce<Record<string, number>>((all, s) => {

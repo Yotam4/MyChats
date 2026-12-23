@@ -7,6 +7,8 @@ export type Public = { on: boolean; texts: string[] }
 export const PUBLIC_MAX = 300
 export const PUBLIC_VERSIONS = 20
 export const PUBLIC_DEFAULTS = ['אצלך בפרטי 🏞️', 'בדרך אלייך 🫡', 'אצלך בהודעות 🇮🇱', 'שלחנו לך בפרטי 💙']
+// For an automation without a DM: none of these may promise one.
+export const ONLY_DEFAULTS = ['תודה שכתבת לנו 💙', 'כיף שאתם איתנו 🙏', 'נתראה בשטח 🏞️']
 const length = (s: string) => [...s].length
 export function publicOf(saved: string[] | undefined): Public {
   return saved?.length ? { on: true, texts: [...saved] } : { on: false, texts: [...PUBLIC_DEFAULTS] }
@@ -14,17 +16,70 @@ export function publicOf(saved: string[] | undefined): Public {
 // What is saved: the written versions, or none when it is off.
 export const publicReplies = (p: Public, comment: boolean) =>
   comment && p.on ? p.texts.map((t) => t.trim()).filter(Boolean) : []
-export function publicProblem(p: Public, comment: boolean) {
+export function publicProblem(p: Public, comment: boolean, only = false) {
   if (!comment || !p.on) return ''
-  if (!publicReplies(p, comment).length) return 'Write a public reply, or turn it off.'
+  if (!publicReplies(p, comment).length)
+    return only ? 'Write a public reply.' : 'Write a public reply, or turn it off.'
   if (p.texts.some((t) => length(t.trim()) > PUBLIC_MAX))
     return 'Public replies: up to ' + PUBLIC_MAX + ' characters.'
   return ''
 }
-// "Reply publicly too": under their comment, next to the DM.
-export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public) => void }) {
+// The versions themselves: write, remove, add, or pick a saved one.
+function Versions({ value, set }: { value: Public; set: (p: Public) => void }) {
   const edit = (i: number, text: string) =>
     set({ ...value, texts: value.texts.map((t, j) => (j === i ? text : t)) })
+  return (
+    <>
+      {value.texts.map((t, i) => (
+        <div className="versionRow" key={i}>
+          <textarea
+            rows={1}
+            dir="auto"
+            aria-label={'Public reply ' + (i + 1)}
+            aria-describedby={'public-count-' + i}
+            placeholder="Write a public reply"
+            value={t}
+            onChange={(e) => edit(i, e.target.value)}
+          />
+          <small id={'public-count-' + i} className={length(t) > PUBLIC_MAX ? 'error' : ''}>
+            {length(t)} / {PUBLIC_MAX}
+          </small>
+          {value.texts.length > 1 && (
+            <button
+              type="button"
+              className="icon"
+              aria-label={'Remove public reply ' + (i + 1)}
+              onClick={() => set({ ...value, texts: value.texts.filter((_, j) => j !== i) })}
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+      ))}
+      <div className="savedRow">
+        {value.texts.length < PUBLIC_VERSIONS ? (
+          <button
+            type="button"
+            className="text"
+            onClick={() => set({ ...value, texts: [...value.texts, ''] })}
+          >
+            + Add a version
+          </button>
+        ) : (
+          <small>Up to {PUBLIC_VERSIONS} versions.</small>
+        )}
+        <SavedReplies
+          texts={value.texts}
+          set={(texts) => set({ ...value, texts })}
+          versions={PUBLIC_VERSIONS}
+          fits={(t) => length(t) <= PUBLIC_MAX}
+        />
+      </div>
+    </>
+  )
+}
+// "Reply publicly too": under their comment, next to the DM.
+export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public) => void }) {
   return (
     <section className="step">
       <div className="partRow">
@@ -40,51 +95,7 @@ export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public
       </div>
       {value.on && (
         <div className="links">
-          {value.texts.map((t, i) => (
-            <div className="versionRow" key={i}>
-              <textarea
-                rows={1}
-                dir="auto"
-                aria-label={'Public reply ' + (i + 1)}
-                aria-describedby={'public-count-' + i}
-                placeholder="Write a public reply"
-                value={t}
-                onChange={(e) => edit(i, e.target.value)}
-              />
-              <small id={'public-count-' + i} className={length(t) > PUBLIC_MAX ? 'error' : ''}>
-                {length(t)} / {PUBLIC_MAX}
-              </small>
-              {value.texts.length > 1 && (
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label={'Remove public reply ' + (i + 1)}
-                  onClick={() => set({ ...value, texts: value.texts.filter((_, j) => j !== i) })}
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </div>
-          ))}
-          <div className="savedRow">
-            {value.texts.length < PUBLIC_VERSIONS ? (
-              <button
-                type="button"
-                className="text"
-                onClick={() => set({ ...value, texts: [...value.texts, ''] })}
-              >
-                + Add a version
-              </button>
-            ) : (
-              <small>Up to {PUBLIC_VERSIONS} versions.</small>
-            )}
-            <SavedReplies
-              texts={value.texts}
-              set={(texts) => set({ ...value, texts })}
-              versions={PUBLIC_VERSIONS}
-              fits={(t) => length(t) <= PUBLIC_MAX}
-            />
-          </div>
+          <Versions value={value} set={set} />
           <p className="note">
             Only with the DM: not on a repeat comment or for someone who opted out. It goes out once the
             DM is accepted. Up to 750 an hour; if Instagram slows them down, they pause on their own and
@@ -92,6 +103,43 @@ export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public
           </p>
         </div>
       )}
+    </section>
+  )
+}
+// What a comment gets: a DM, or only a reply under it.
+export function ReplyKind({ only, set }: { only: boolean; set: (only: boolean) => void }) {
+  const option = (value: boolean, name: string, about: string) => (
+    <label className="kind">
+      <input type="radio" name="reply-kind" checked={only === value} onChange={() => set(value)} />
+      <span>
+        <b>{name}</b>
+        <small>{about}</small>
+      </span>
+    </label>
+  )
+  return (
+    <section className="step">
+      <h3 id="reply-kind">What do they get?</h3>
+      <div className="kinds" role="radiogroup" aria-labelledby="reply-kind">
+        {option(false, 'A DM', 'With your link or message. A public reply is optional.')}
+        {option(true, 'Only a public reply', 'Under their comment. No DM is sent.')}
+      </div>
+    </section>
+  )
+}
+export function OnlyPublicCard({ value, set }: { value: Public; set: (p: Public) => void }) {
+  return (
+    <section className="step">
+      <h3>Public reply</h3>
+      <small>Each comment gets one version at random.</small>
+      <div className="links">
+        <Versions value={value} set={set} />
+        <p className="note">
+          One reply per person on each post. Keyword automations go first: a comment one of them catches
+          gets its DM, not a reply to any comment. Up to 750 an hour; if Instagram slows them down, they
+          pause on their own.
+        </p>
+      </div>
     </section>
   )
 }

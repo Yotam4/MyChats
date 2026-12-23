@@ -104,6 +104,9 @@ export function nudgeOf(rule: Rule, choice = 0): Message | null {
   if (!final?.nudge || !rule.steps?.open || !links.length) return null
   return { text: final.nudge.text, buttons: linkButtons(links) }
 }
+// Only a public reply under the comment, no DM: saved with no message and at least one version.
+export const publicOnly = (rule: Pick<Rule, 'trigger' | 'reply' | 'public_replies'>) =>
+  rule.trigger === 'comment' && !rule.reply.trim() && !!rule.public_replies?.length
 // The public reply for one comment: any of the automation's versions.
 export function publicReplyOf(rule: Rule, random = Math.random()) {
   const list = rule.public_replies ?? []
@@ -356,7 +359,7 @@ export function sameWords(typed: string, title: string) {
   return !!a && a === words(title).join(' ')
 }
 export function choose(rules: Rule[], event: Inbound) {
-  return rules
+  const ranked = rules
     .filter(
       (r) =>
         r.enabled &&
@@ -372,7 +375,12 @@ export function choose(rules: Rule[], event: Inbound) {
         Number(a.mode === 'any') - Number(b.mode === 'any') ||
         b.priority - a.priority ||
         String(a.id).localeCompare(String(b.id)),
-    )[0]
+    )
+  const [best] = ranked
+  // "Reply to any comment" without a DM never takes a comment a keyword automation catches,
+  // even one for all posts: that person asked for something.
+  if (best?.mode === 'any' && publicOnly(best)) return ranked.find((r) => r.mode !== 'any') ?? best
+  return best
 }
 export function windowOpen(channel: Channel, lastDM: number, now = Date.now()) {
   return (
@@ -581,6 +589,7 @@ export type Range = '7' | '30' | 'all'
 export type Stats = {
   commented: number
   dm: number
+  replied: number
   tapped: number
   link: number
   clicked: number

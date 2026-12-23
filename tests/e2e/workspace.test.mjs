@@ -1240,6 +1240,99 @@ test('Private workspace in Chromium', async (t) => {
     await select.selectOption({ label: '24 hours' })
     await settle()
   })
+  await t.test('Comment-only: a public reply without a DM, from the editor to the post', async () => {
+    const shot = async (name) => {
+      if (!process.env.SCREENSHOTS) return
+      for (const width of [360, 1280]) {
+        await page.setViewportSize({ width, height: 860 })
+        await page.waitForTimeout(250)
+        await page.screenshot({ path: `${process.env.SCREENSHOTS}/${name}-${width}.png` })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    }
+    const kind = (name) => page.getByRole('radio', { name })
+    await click('Automations')
+    await click('New automation')
+    await click('Start from scratch')
+    await field('Automation name').fill('Thanks everyone')
+    await page.getByLabel('Post or Reel', { exact: true }).selectOption('25')
+    await page.getByLabel('Reply to').selectOption('any')
+    await click('Next: Messages →')
+    await page.locator('.msgField textarea').first().fill('A message I started')
+    await kind('Only a public reply').check()
+    assert.equal(await page.locator('.msgField').count(), 0, 'the DM parts are gone')
+    // Its own versions: none of them says "we sent you a DM".
+    assert.equal(await field('Public reply 1').inputValue(), 'תודה שכתבת לנו 💙')
+    await visible('No DM is sent')
+    await shot('comment-only-reply')
+    // Switching back and forth keeps both.
+    await field('Public reply 1').fill('תודה רבה 💙')
+    await kind('A DM').check()
+    assert.equal(await page.locator('.msgField textarea').first().inputValue(), 'A message I started')
+    await kind('Only a public reply').check()
+    assert.equal(await field('Public reply 1').inputValue(), 'תודה רבה 💙')
+    // Every version blank blocks saving, and "Show me" leads to it.
+    for (const n of [1, 2, 3]) await field('Public reply ' + n).fill(' ')
+    await toLast()
+    assert.ok(await btn('Save rule').isDisabled())
+    await btn('Show the problem').click()
+    assert.ok(await field('Public reply 1').isVisible())
+    await field('Public reply 1').fill('תודה רבה 💙')
+    await click('Next: Go live →')
+    await visible('1 version')
+    assert.equal(await page.getByRole('switch', { name: 'Reply publicly too' }).count(), 0)
+    await shot('comment-only-live')
+    await click('Save rule')
+    const saved = async () =>
+      (await (await request('workspace')).json()).rules.find((r) => r.name === 'Thanks everyone')
+    const rule = await saved()
+    assert.equal(rule.reply, '')
+    assert.equal(rule.steps, null)
+    assert.deepEqual(rule.public_replies, ['תודה רבה 💙'])
+    await page.getByRole('switch', { name: 'Enable Thanks everyone' }).click()
+    await settle()
+    await sql`update mychats.rules set updated=now()-interval '1 minute' where id=${rule.id}`
+    const [sends, publics] = [seen.sends.length, seen.publicReplies.length]
+    await event('instagram', {
+      object: 'instagram',
+      entry: [
+        {
+          id: '11',
+          time: Date.now(),
+          changes: [
+            {
+              field: 'comments',
+              value: {
+                id: 'c-thanks',
+                from: { id: '88', username: 'dana.k' },
+                media: { id: '25' },
+                text: 'איזה יופי',
+              },
+            },
+          ],
+        },
+      ],
+    })
+    assert.equal(seen.sends.length, sends, 'no DM')
+    assert.equal(seen.publicReplies.length, publics + 1)
+    assert.equal(seen.publicReplies.at(-1), 'תודה רבה 💙')
+    // The list and the panel count replies, not DMs.
+    await page.reload()
+    await click('Automations')
+    const row = page.locator('.ruleRow').filter({ hasText: 'Thanks everyone' })
+    await row.getByText('got a reply').waitFor()
+    assert.deepEqual(await row.locator('.statsStrip dd').allTextContents(), ['1', '1', '—'])
+    await shot('comment-only-list')
+    await click('Stats for Thanks everyone')
+    await visible('under their comment')
+    await shot('comment-only-stats')
+    await click('Close')
+    // Reopened, it is still a public reply only.
+    await row.getByRole('button', { name: 'Edit' }).click()
+    await steps().nth(1).click()
+    assert.ok(await kind('Only a public reply').isChecked())
+    await click('Close')
+  })
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {
