@@ -724,7 +724,14 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       if (active) await canTap(tx, rule.channel, rule.steps)
       await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
       if (!active)
-        await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
+        // A live public reply that was still waiting needs no review: nobody missed a DM.
+        await tx`update mychats.events e set status='skipped',reason='Automation turned off',
+          outcome=case when q.quiet then 'resolved' else e.outcome end,
+          review_note=case when q.quiet then 'Public reply: Automation turned off' else e.review_note end,
+          finished=case when q.quiet then now() else e.finished end
+          from (select id,action='public' and batch is null as quiet from mychats.events
+            where rule_id=${id} and status='queued') q
+          where e.id=q.id and e.status='queued'`
     })
   } else if (action === 'delete') {
     const gone =

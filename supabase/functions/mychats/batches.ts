@@ -327,6 +327,8 @@ async function rows(db: DB, id: string) {
     select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
         and o.status in ('queued','sending','accepted','unknown')
+        -- A public reply on its own is no DM: live, they would still get one.
+        and not (o.kind='comment' and o.action='public' and o.batch is null)
         and ((o.kind in ('comment','public') and o.media=e.media)
           or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats
     from mychats.events e join mychats.threads t on t.id=e.thread

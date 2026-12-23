@@ -153,7 +153,14 @@ export async function ingest(events: Inbound[]) {
     values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${send?.message.text ?? null},${send?.step ?? null},${send?.message.buttons ? tx.json(send.message) : null},${reason ? 'skipped' : 'queued'},${reason})`
       if (send?.step === 'open') await startFlow(tx, thread.id, match.id!)
       // Reply publicly too: only next to a DM that is going out, so never on a repeat comment.
-      const out = send && !dm ? publicReplyOf(match) : null
+      let out = send && !dm ? publicReplyOf(match) : null
+      // One public reply per person and post: an earlier comment of theirs may have one.
+      if (out) {
+        const [shown] =
+          await tx`select 1 from mychats.events where thread=${thread.id} and media=${ev.media}
+            and action='public' and status in ('queued','sending','accepted','unknown') limit 1`
+        if (shown) out = null
+      }
       if (out)
         await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,action)
           values(${thread.id},${ev.external},'public',${ev.media},'',${new Date(ev.time)},${match.id!},${match.revision ?? null},${out},'queued','public')
@@ -428,8 +435,10 @@ async function claim(lateAfter: number) {
       reason = '24-hour window closed'
     if (automatic && !event.batch && !reason) {
       const [live] =
-        await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
-      if (!live) reason = 'Automation turned off'
+        await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`
+      // Changed to a public reply only while this DM waited: it sends no DMs any more.
+      if (!live || (event.action === 'private' && publicOnly(live as unknown as Rule)))
+        reason = 'Automation turned off'
     }
     if (!reason && thread.channel === 'tiktok') {
       const [quota] =

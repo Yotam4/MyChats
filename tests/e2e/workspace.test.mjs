@@ -1324,7 +1324,7 @@ test('Private workspace in Chromium', async (t) => {
     assert.deepEqual(await row.locator('.statsStrip dd').allTextContents(), ['1', '1', '—'])
     await shot('comment-only-list')
     await click('Stats for Thanks everyone')
-    await visible('under their comment')
+    await visible('to their comment')
     await shot('comment-only-stats')
     await click('Close')
     // Reopened, it is still a public reply only.

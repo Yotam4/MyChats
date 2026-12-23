@@ -107,7 +107,7 @@ const REASONS: Record<string, string> = {
   'Reconnect channel': 'Channel was disconnected',
   'Automation turned off': 'Automation was off',
   'Preferences updated': 'Changed their settings (stop, start)',
-  'Public reply only': 'Older than 7 days: answered in public only',
+  'Public reply only': 'Answered in public only',
   'Older than 7 days, public reply is off': 'Older than 7 days: a DM is no longer allowed',
   'Opted out': 'Opted out (sent stop)',
   'With a person': 'With a person (paused)',
@@ -155,7 +155,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
           n: data.commented,
         },
         only
-          ? { key: 'reply', name: 'Got a reply', sub: 'under their comment', n: data.replied }
+          ? { key: 'reply', name: 'Got a reply', sub: 'to their comment', n: data.replied }
           : { key: 'dm', name: 'Got the DM', sub: 'first message sent', n: data.dm },
         ...(opening
           ? [

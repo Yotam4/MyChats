@@ -529,7 +529,9 @@ function Editor({
                   </select>
                   {any && (
                     <small id="any-hint">
-                      Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
+                      {only
+                        ? 'Keyword automations win over this one, also those for all posts.'
+                        : `Keyword automations on the same ${comment ? 'post' : 'channel'} win over this one.`}
                     </small>
                   )}
                 </label>

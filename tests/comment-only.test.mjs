@@ -165,4 +165,48 @@ test('comment-only automations: one public reply per person and post, never a DM
   await sql`update mychats.rules set steps=null,reply='',public_replies=${versions} where id=${flowRule.id}`
   assert.deepEqual(await send(), [])
   assert.equal((await row(tap)).status, 'skipped')
+
+  // 9. After a public reply, a keyword comment gets the DM without a second public reply.
+  await sql`update mychats.rules set public_replies=${['אצלך בפרטי']} where name='Moon'`
+  assert.equal((await send(ev('g', 'יפה', '95'))).length, 1)
+  const moon = ev('g', 'ירח', '95')
+  assert.deepEqual(await send(moon), [['dm', moon.external]])
+  const fresh = ev('h', 'ירח', '95')
+  assert.deepEqual(
+    (await send(fresh)).map((l) => l.slice(0, 2)),
+    [
+      ['dm', fresh.external],
+      ['public', fresh.external],
+    ],
+    'someone without one still gets both',
+  )
+
+  // 10. A DM still waiting when its automation becomes public-only does not go out, nor does
+  // the public reply that announces it.
+  const waiting = ev('i', 'ירח', '96')
+  await ingest([waiting])
+  await sql`update mychats.rules set reply='' where name='Moon'`
+  assert.deepEqual(await send(), [])
+  assert.equal((await row(waiting)).status, 'skipped')
+  await sql`update mychats.rules set reply='הנה הקישור' where name='Moon'`
+
+  // 11. A public reply is no DM: a catch-up still sends the DM their earlier comment missed.
+  await send(ev('j', 'יפה', '97'))
+  const [person] = await sql`select id from mychats.threads where person='j'`
+  const [late] = await sql`insert into mychats.batches(media,status) values('97','ready') returning id`
+  await sql`insert into mychats.events(thread,external,kind,media,body,occurred,status,batch,answered)
+    values(${person.id},'missed','comment','97','ירח',now()-interval '1 hour','held',${late.id},'none')`
+  const [{ id: moonId }] = await sql`select id from mychats.rules where name='Moon'`
+  const plan = await call('batch-preview', { id: late.id, options: { ...options, rule_id: moonId } })
+  assert.equal(plan.body.groups.send?.count, 1, JSON.stringify(plan.body))
+
+  // 12. Turned off while its replies wait: skipped, and nothing to review.
+  await sql`update mychats.channels set public_throttled_until=now()+interval '1 hour' where channel='instagram'`
+  const held = ev('k', 'יפה', '98')
+  assert.deepEqual(await send(held), [])
+  const [{ revision }] = await sql`select revision from mychats.rules where id=${id}`
+  assert.equal((await call('toggle', { id, revision, enabled: false })).status, 200)
+  const off = await row(held)
+  assert.equal(off.status, 'skipped')
+  assert.equal(off.outcome, 'resolved')
 })
