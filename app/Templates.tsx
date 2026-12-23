@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Copy } from 'lucide-react'
-import type { Channel, Rule } from '../supabase/functions/mychats/engine'
+import { publicOnly, type Channel, type Rule } from '../supabase/functions/mychats/engine'
 import { Dialog } from './shared'
 import { PUBLIC_DEFAULTS } from './PublicReply'
 import { flowOf, REMIND_TEXT, STARTERS, StepsPreview } from './Steps'
@@ -195,6 +195,7 @@ export function TemplatePicker({
   const rule = pick.kind === 'template' ? pick.t.rule(dm) : copyOf(pick.r)
   const comment = rule.trigger === 'comment'
   const summary = (r: Rule) => {
+    if (publicOnly(r)) return 'public reply only'
     const s = r.steps
     const parts = [
       s?.open && 'Opening',
@@ -284,7 +285,10 @@ export function TemplatePicker({
                   {rule.name}
                 </h3>
                 <p>
-                  Same messages, buttons, links and follow-ups. Pick its post and words in the editor.
+                  {publicOnly(rule)
+                    ? 'Same public replies, no DM.'
+                    : 'Same messages, buttons, links and follow-ups.'}{' '}
+                  Pick its post and words in the editor.
                 </p>
               </>
             )}
@@ -297,6 +301,7 @@ export function TemplatePicker({
               hit
               comment={comment}
               publicReply={rule.public_replies?.[0]}
+              only={publicOnly(rule)}
             />
             <p className="note">
               {pick.kind === 'template'

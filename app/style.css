@@ -2001,6 +2001,45 @@ button.skip:disabled {
   border-top: 1px dashed #c9cbe0;
   background: #fbfbfe;
 }
+/* A DM, or only a public reply. */
+.kinds {
+  display: grid;
+  gap: 8px;
+}
+label.kind {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 60px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.kind input {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.kind b {
+  font-weight: 620;
+}
+.kind small {
+  display: block;
+  font-weight: 400;
+}
+.kind:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: #fbfaff;
+}
+.kind:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 /* One reply per button. */
 .choice {
   display: grid;

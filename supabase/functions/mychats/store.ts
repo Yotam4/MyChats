@@ -11,6 +11,7 @@ import {
   openingOf,
   remindOf,
   plainText,
+  publicOnly,
   publicReplyOf,
   parseTap,
   sameWords,
@@ -132,17 +133,34 @@ export async function ingest(events: Inbound[]) {
         await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
       const match = choose(rules as unknown as Rule[], ev)
       let reason = held ?? (!ev.body ? 'Non-text message' : !match ? 'No matching rule' : null)
+      // Only a public reply, no DM. After one, a comment that asks for a DM still gets it.
+      const only = !!match && publicOnly(match)
       if (!reason && !dm) {
         const [already] =
-          await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and action='private' and status in ('queued','sending','accepted','unknown') limit 1`
+          await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and (action='private' or ${only}::boolean) and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
+      }
+      if (only) {
+        // One that gets no public reply needs nothing from the owner: it stays out of review.
+        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,action,status,reason,outcome,review_note)
+          values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match.id!},${match.revision ?? null},
+            ${reason ? null : publicReplyOf(match)},'public',${reason ? 'skipped' : 'queued'},${reason},
+            ${reason ? 'resolved' : 'open'},${reason ? 'Public reply: ' + reason : null})`
+        continue
       }
       const send = reason ? null : firstMessage(match)
       await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,message,status,reason)
     values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match?.id ?? null},${match?.revision ?? null},${send?.message.text ?? null},${send?.step ?? null},${send?.message.buttons ? tx.json(send.message) : null},${reason ? 'skipped' : 'queued'},${reason})`
       if (send?.step === 'open') await startFlow(tx, thread.id, match.id!)
       // Reply publicly too: only next to a DM that is going out, so never on a repeat comment.
-      const out = send && !dm ? publicReplyOf(match) : null
+      let out = send && !dm ? publicReplyOf(match) : null
+      // One public reply per person and post: an earlier comment of theirs may have one.
+      if (out) {
+        const [shown] =
+          await tx`select 1 from mychats.events where thread=${thread.id} and media=${ev.media}
+            and action='public' and status in ('queued','sending','accepted','unknown') limit 1`
+        if (shown) out = null
+      }
       if (out)
         await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,status,action)
           values(${thread.id},${ev.external},'public',${ev.media},'',${new Date(ev.time)},${match.id!},${match.revision ?? null},${out},'queued','public')
@@ -335,6 +353,9 @@ export const DM_BUDGET = 6000
 const PRIVATE_REPLY_LIMIT = 7 * day - 60000
 const BACKOFF = [1, 5, 15].map((m) => m * 60000)
 const MAX_ATTEMPTS = 3
+// A live public reply (next to a DM, or on its own) that does not go out needs no review.
+const quietPublic = (event: Record<string, any>) =>
+  event.kind === 'public' || (event.action === 'public' && !event.batch)
 async function claim(lateAfter: number) {
   return await sql.begin(async (tx) => {
     // Live replies (lane 0) always go before catch-up (lane 1). A channel near Meta's
@@ -414,8 +435,10 @@ async function claim(lateAfter: number) {
       reason = '24-hour window closed'
     if (automatic && !event.batch && !reason) {
       const [live] =
-        await tx`select id from mychats.rules where id=${event.rule_id} and enabled for share`
-      if (!live) reason = 'Automation turned off'
+        await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`
+      // Changed to a public reply only while this DM waited: it sends no DMs any more.
+      if (!live || (event.action === 'private' && publicOnly(live as unknown as Rule)))
+        reason = 'Automation turned off'
     }
     if (!reason && thread.channel === 'tiktok') {
       const [quota] =
@@ -424,9 +447,9 @@ async function claim(lateAfter: number) {
     }
     if (reason) {
       // A follow-up or public reply that is not sent needs no review: it was only ever a maybe.
-      if (event.kind === 'followup' || event.kind === 'public')
+      if (event.kind === 'followup' || quietPublic(event))
         await tx`update mychats.events set status='skipped',reason=${reason},outcome='resolved',
-          review_note=${(event.kind === 'public' ? 'Public reply: ' : 'Follow-up: ') + reason},finished=now() where id=${event.id}`
+          review_note=${(event.kind !== 'followup' ? 'Public reply: ' : 'Follow-up: ') + reason},finished=now() where id=${event.id}`
       else await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
       return false
     }
@@ -497,6 +520,8 @@ async function gateMessage(
   const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
   if (!rule) throw new Problem('Automation turned off')
   const r = rule as unknown as Rule
+  // It stopped sending DMs meanwhile: there is no link to send.
+  if (publicOnly(r)) return { skip: 'Button no longer in this automation' }
   const [flow] =
     await sql`select taps,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
@@ -627,7 +652,7 @@ async function sendWaiting(event: Record<string, any>, thread: string) {
     if (!flow || flow.choice === (event.choice ?? 0)) return
     const [rule] = await tx`select * from mychats.rules where id=${event.rule_id} and enabled`
     const r = rule as unknown as Rule | undefined
-    if (!r || !hasChoice(r, flow.choice)) return
+    if (!r || publicOnly(r) || !hasChoice(r, flow.choice)) return
     if (await linkSent(tx, thread, r.id!, flow.started, undefined, flow.choice)) return
     // A check still to run answers the waiting choice itself.
     const [checking] = await tx`select 1 from mychats.events where thread=${thread} and rule_id=${r.id!}
@@ -835,7 +860,7 @@ async function send20() {
             ? e.message
             : 'Check the provider inbox before responding'
       // A public reply is never sent by hand: it stays in Activity, not in review.
-      const quiet = event.kind === 'public'
+      const quiet = quietPublic(event)
       await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
         outcome=case when ${quiet} then 'resolved' else outcome end,
         review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`

@@ -8,6 +8,7 @@ import {
   parseJson,
   parseEvents,
   openingOf,
+  publicOnly,
   finalOf,
   remindOf,
   nudgeOf,
@@ -108,12 +109,12 @@ async function nearDatabase(req: Request, url: URL, route: string[]) {
 }
 const uuid = z.string().uuid()
 const platform = z.enum(channels)
-const text = z
+const maybeText = z
   .string()
   .trim()
-  .min(1)
   .max(1000)
   .refine((s) => new TextEncoder().encode(s).length <= 1000, 'Max 1,000 bytes')
+const text = maybeText.min(1)
 const words = z
   .array(
     z
@@ -181,7 +182,8 @@ const ruleSchema = z
     exclusions: words,
     mode: z.enum(['phrase', 'exact', 'any']),
     endings: z.boolean().default(false),
-    reply: text,
+    // Empty only for an automation that replies publicly and sends no DM (parseRule).
+    reply: maybeText,
     priority: z.number().int().min(0).max(100),
     steps: steps.nullable().default(null),
     // Characters as the editor counts them (an emoji is one).
@@ -215,6 +217,7 @@ function parseRule(value: unknown) {
   if ((r.trigger === 'comment' && r.channel !== 'instagram') || (r.trigger === 'dm' && r.media))
     throw new Problem('Invalid trigger for this channel.')
   const s = fieldsOf(r).steps
+  if (!r.reply && (s || !publicOnly(r))) throw new Problem('Write every message before saving.')
   if (s) {
     if (s.gate && !s.open) throw new Problem('Asking to follow needs the opening message.')
     if (s.gate && r.channel !== 'instagram')
@@ -474,7 +477,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
     const [delta] = await sql`
       with changed as materialized (
         select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-          e.created,e.media,e.outcome,e.review_note,e.step,e.message,
+          e.created,e.media,e.outcome,e.review_note,e.step,e.message,e.action,
           exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
         from mychats.events e join mychats.threads t on t.id=e.thread
         join mychats.channels c using(channel,account)
@@ -505,7 +508,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   const [activity] = await sql`
     with recent as materialized (
       select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-        e.created,e.media,e.outcome,e.review_note,e.step,e.message,
+        e.created,e.media,e.outcome,e.review_note,e.step,e.message,e.action,
           exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
@@ -721,7 +724,14 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       if (active) await canTap(tx, rule.channel, rule.steps)
       await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
       if (!active)
-        await tx`update mychats.events set status='skipped',reason='Automation turned off' where rule_id=${id} and status='queued'`
+        // A live public reply that was still waiting needs no review: nobody missed a DM.
+        await tx`update mychats.events e set status='skipped',reason='Automation turned off',
+          outcome=case when q.quiet then 'resolved' else e.outcome end,
+          review_note=case when q.quiet then 'Public reply: Automation turned off' else e.review_note end,
+          finished=case when q.quiet then now() else e.finished end
+          from (select id,action='public' and batch is null as quiet from mychats.events
+            where rule_id=${id} and status='queued') q
+          where e.id=q.id and e.status='queued'`
     })
   } else if (action === 'delete') {
     const gone =

@@ -1,6 +1,6 @@
 // Catch-up: read every comment on a post, find who already got a reply, then answer the rest
 // on the owner's confirm. Scanning and checking run in short steps the one-minute cron resumes.
-import { choose, day, matches, type Rule } from './engine.ts'
+import { choose, day, matches, publicOnly, type Rule } from './engine.ts'
 import {
   AccessRevoked,
   Problem,
@@ -42,6 +42,8 @@ type Row = {
   occurred: Date
   answered: string | null
   mychats: boolean
+  // They have a public reply on this post: a DM may still go out, another public one not.
+  shown: boolean
   stopped: boolean
   paused: boolean
 }
@@ -327,8 +329,12 @@ async function rows(db: DB, id: string) {
     select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
         and o.status in ('queued','sending','accepted','unknown')
+        -- A public reply on its own is no DM: live, they would still get one.
+        and not (o.kind='comment' and o.action='public' and o.batch is null)
         and ((o.kind in ('comment','public') and o.media=e.media)
-          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats
+          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats,
+      exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.media=e.media
+        and o.action='public' and o.status in ('queued','sending','accepted','unknown')) as shown
     from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${id} and e.status='held'
     order by e.occurred desc, e.id`) as unknown as Row[]
@@ -345,8 +351,8 @@ async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
     // The same pick as a live comment: a rule for this post first, then one for any post.
     const rules = (await db`select * from mychats.rules where enabled and channel='instagram'
       and trigger='comment' and (media='' or media=${media})`) as unknown as RuleRow[]
-    return (row) =>
-      (choose(rules, {
+    return (row) => {
+      const rule = choose(rules, {
         channel: 'instagram',
         account: '',
         person: '',
@@ -357,9 +363,13 @@ async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
         media,
         body: row.body,
         time: 0,
-      }) as RuleRow | undefined) ?? undefined
+      }) as RuleRow | undefined
+      // A catch-up sends the DMs people missed: a comment that gets no DM live gets none here.
+      return rule && !publicOnly(rule) ? rule : undefined
+    }
   }
   const rule = await ruleFor(db, options)
+  if (publicOnly(rule)) throw new Problem('This automation sends no DM. Choose another one.')
   // People tap the opening message's button: an automation that is off would ignore them.
   if (rule.steps?.open && !rule.enabled)
     throw new Problem('Turn this automation on first: people will tap its button.')
@@ -398,6 +408,8 @@ function decide(
         return ['repeat', 'Gets this DM on another post']
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
       taken.add(row.thread)
+      if (now - at > PRIVATE_AGE && row.shown)
+        return ['publicly', 'Already answered under another comment']
       if (now - at > PRIVATE_AGE)
         return options.public_enabled
           ? ['public', 'Public reply']

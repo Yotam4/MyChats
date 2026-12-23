@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { MessageCircleReply } from 'lucide-react'
 import { api, type Batch, type Task, type Workspace } from './shared'
 import { SavedReplies } from './SavedReplies'
-import { choose } from '../supabase/functions/mychats/engine'
+import { choose, publicOnly } from '../supabase/functions/mychats/engine'
 
 export type Post = { id: string; caption: string; date: string; comments?: number; thumbnail?: string }
 type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
@@ -292,7 +292,9 @@ function Review({
   run: Task
   checking: boolean
 }) {
-  const rules = ws.rules.filter((r) => r.trigger === 'comment' && r.channel === 'instagram')
+  const rules = ws.rules.filter(
+    (r) => r.trigger === 'comment' && r.channel === 'instagram' && !publicOnly(r),
+  )
   const initial =
     rules.find((r) => r.enabled && r.media === batch.media) ??
     rules.find((r) => r.enabled && !r.media) ??

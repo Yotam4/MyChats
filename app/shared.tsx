@@ -33,6 +33,8 @@ export type Thread = {
   updated: string
 }
 export type Item = {
+  // 'public': the reply went under the comment, not in a DM.
+  action?: string
   id: string
   thread: string
   kind: string
@@ -75,7 +77,14 @@ export const inbound = (e: Item) =>
 export const stepLine = (e: Item) =>
   e.kind === 'followup' && e.status === 'skipped' && e.step
     ? stepNames[e.step] + ' skipped: ' + (e.reason ?? '').replace(/^./, (c) => c.toLowerCase())
-    : [e.step && stepNames[e.step], e.clicked && 'Clicked'].filter(Boolean).join(' · ')
+    : [
+        e.step && stepNames[e.step],
+        // A comment answered in public only: the bubble was not a DM.
+        e.kind === 'comment' && e.action === 'public' && e.reply && 'Public reply',
+        e.clicked && 'Clicked',
+      ]
+        .filter(Boolean)
+        .join(' · ')
 export type Batch = {
   id: string
   media: string

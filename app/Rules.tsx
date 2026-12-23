@@ -17,6 +17,7 @@ import {
   explain,
   command,
   normalize,
+  publicOnly,
   type Channel,
   type Rule,
   type Verdict,
@@ -26,7 +27,16 @@ import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, ty
 import { alsoCatches, Chips, dedupe } from './Chips'
 import { RuleStrip, StatsDialog, useOverview } from './Stats'
 import { TEMPLATES, TemplatePicker } from './Templates'
-import { publicOf, publicProblem, publicReplies, PublicReplyCard, type Public } from './PublicReply'
+import {
+  ONLY_DEFAULTS,
+  OnlyPublicCard,
+  publicOf,
+  publicProblem,
+  publicReplies,
+  PublicReplyCard,
+  ReplyKind,
+  type Public,
+} from './PublicReply'
 const fresh: Rule = {
   name: '',
   mode: 'phrase',
@@ -136,7 +146,15 @@ function Editor({
 }) {
   const [r, set] = useState(initial)
   const [flow, setFlow] = useState(() => flowOf(initial.steps))
-  const [pub, setPub] = useState<Public>(() => publicOf(initial.public_replies))
+  // Only a public reply, no DM. Each kind keeps its own versions: one without a DM promises none.
+  const [noDm, setNoDm] = useState(() => publicOnly(initial))
+  const [pub, setPub] = useState<Public>(() =>
+    publicOf(publicOnly(initial) ? [] : initial.public_replies),
+  )
+  const [alone, setAlone] = useState<Public>(() => ({
+    on: true,
+    texts: publicOnly(initial) ? [...initial.public_replies!] : [...ONLY_DEFAULTS],
+  }))
   const [keys, setKeys] = useState(() => dedupe(initial.keywords))
   const [exclude, setExclude] = useState(() => dedupe(initial.exclusions))
   // The keyword whose other forms show under the chips: the last one added or tapped.
@@ -151,6 +169,7 @@ function Editor({
   const ready = usable(account)
   const selected = items.find((i) => i.id === r.media)
   const comment = r.trigger === 'comment'
+  const only = comment && noDm
   useEffect(() => {
     if (!comment || !ready) return
     let current = true
@@ -174,28 +193,32 @@ function Editor({
     ...r,
     keywords: r.mode === 'any' ? [] : keys,
     exclusions: exclude,
-    steps: stepsOf(flow, r.channel),
-    public_replies: publicReplies(pub, comment),
+    // Without a DM the messages stay in the editor, so switching back brings them back.
+    reply: only ? '' : r.reply,
+    steps: only ? null : stepsOf(flow, r.channel),
+    public_replies: publicReplies(only ? alone : pub, comment),
   }
   const any = r.mode === 'any'
   const bytes = new TextEncoder().encode(r.reply).length
-  const messagesBad = rule.steps
-    ? stepsProblem(rule.steps, r.reply)
-    : !r.reply.trim()
-      ? 'Write every message before saving.'
-      : bytes > 1000
-        ? 'The message is too long to send. Shorten it.'
-        : ''
-  const publicBad = publicProblem(pub, comment)
+  const messagesBad = only
+    ? publicProblem(alone, comment, true)
+    : rule.steps
+      ? stepsProblem(rule.steps, r.reply)
+      : !r.reply.trim()
+        ? 'Write every message before saving.'
+        : bytes > 1000
+          ? 'The message is too long to send. Shorten it.'
+          : ''
+  const publicBad = only ? '' : publicProblem(pub, comment)
   const invalid = messagesBad || publicBad
   const STEPS = [
     { name: 'Trigger', short: 'Trigger' },
-    { name: 'Messages', short: 'Messages' },
-    { name: comment ? 'Public reply & go live' : 'Go live', short: 'Go live' },
+    only ? { name: 'Reply', short: 'Reply' } : { name: 'Messages', short: 'Messages' },
+    { name: comment && !only ? 'Public reply & go live' : 'Go live', short: 'Go live' },
   ]
   const last = step === STEPS.length - 1
   // A new automation's empty reply is not yet a mistake: its dot says so, the footer waits for the last step.
-  const said = invalid && !(!rule.steps && !r.reply.trim() && !last) ? invalid : ''
+  const said = invalid && !(!only && !rule.steps && !r.reply.trim() && !last) ? invalid : ''
   // What each step still needs: a red dot on its tab.
   const needs = [!any && !rule.keywords.length, !!messagesBad, !!publicBad]
   // Move to a step: open it at its top, or hand over to `then` (which goes to a field).
@@ -221,6 +244,23 @@ function Editor({
     if (at?.hidden) go(Number(at.dataset.step), () => {})
     return form.reportValidity()
   }
+  const plural = (n: number) => n + (n === 1 ? ' version' : ' versions')
+  const messages = {
+    label: 'Messages',
+    // From what is saved, not the switches: a step the channel can't send is left out.
+    parts: rule.steps
+      ? [
+          [
+            rule.steps.open && 'Opening',
+            rule.steps.gate && 'follow check',
+            rule.steps.open?.more?.length ? rule.steps.open.more.length + 1 + ' replies' : 'reply',
+          ]
+            .filter(Boolean)
+            .join(' → '),
+          ...(rule.steps.gate?.remind || rule.steps.final.nudge ? ['follow-up'] : []),
+        ]
+      : ['One message'],
+  }
   const summary = [
     {
       label: 'Trigger',
@@ -230,25 +270,18 @@ function Editor({
         ...(comment ? [r.media ? selected?.caption || 'One post' : 'All posts'] : []),
       ],
     },
-    {
-      label: 'Messages',
-      // From what is saved, not the switches: a step the channel can't send is left out.
-      parts: rule.steps
-        ? [
-            [
-              rule.steps.open && 'Opening',
-              rule.steps.gate && 'follow check',
-              rule.steps.open?.more?.length ? rule.steps.open.more.length + 1 + ' replies' : 'reply',
-            ]
-              .filter(Boolean)
-              .join(' → '),
-            ...(rule.steps.gate?.remind || rule.steps.final.nudge ? ['follow-up'] : []),
-          ]
-        : ['One message'],
-    },
-    ...(comment ? [{ label: 'Public reply', parts: [pub.on ? 'On' : 'Off'] }] : []),
+    ...(only
+      ? [
+          {
+            label: 'Reply',
+            parts: ['Public only', plural(rule.public_replies.length)],
+          },
+        ]
+      : [messages]),
+    ...(comment && !only ? [{ label: 'Public reply', parts: [pub.on ? 'On' : 'Off'] }] : []),
   ]
-  const sample = test || rule.keywords[0] || ''
+  // An any-comment automation has no word to show: an ordinary comment instead.
+  const sample = test || rule.keywords[0] || (any ? (comment ? 'איזה יופי של מקום' : 'היי') : '')
   // Nothing blocks saving any more: drop the marks from "Show me".
   useEffect(() => {
     if (invalid) return
@@ -289,7 +322,9 @@ function Editor({
       !confirm(
         'Go live with ' +
           (r.name || 'this automation') +
-          '? Matching events will send real private replies on ' +
+          '? Matching events will ' +
+          (only ? 'post real public replies' : 'send real private replies') +
+          ' on ' +
           names[r.channel] +
           '.',
       )
@@ -494,7 +529,9 @@ function Editor({
                   </select>
                   {any && (
                     <small id="any-hint">
-                      Keyword automations on the same {comment ? 'post' : 'channel'} win over this one.
+                      {only
+                        ? 'Keyword automations win over this one, also those for all posts.'
+                        : `Keyword automations on the same ${comment ? 'post' : 'channel'} win over this one.`}
                     </small>
                   )}
                 </label>
@@ -567,17 +604,22 @@ function Editor({
               hidden={step !== 1}
               tabIndex={-1}
               role="group"
-              aria-label="Messages"
+              aria-label={STEPS[1].name}
             >
-              <StepsEditor
-                flow={flow}
-                change={(d: Partial<Flow>) => setFlow({ ...flow, ...d })}
-                channel={r.channel}
-                reply={r.reply}
-                setReply={(reply) => patch({ reply })}
-                account={account}
-                comment={comment}
-              />
+              {comment && <ReplyKind only={only} set={setNoDm} />}
+              {only ? (
+                <OnlyPublicCard value={alone} set={setAlone} />
+              ) : (
+                <StepsEditor
+                  flow={flow}
+                  change={(d: Partial<Flow>) => setFlow({ ...flow, ...d })}
+                  channel={r.channel}
+                  reply={r.reply}
+                  setReply={(reply) => patch({ reply })}
+                  account={account}
+                  comment={comment}
+                />
+              )}
             </div>
             <div
               className="stepPane"
@@ -587,7 +629,7 @@ function Editor({
               role="group"
               aria-label={STEPS[2].name}
             >
-              {comment && <PublicReplyCard value={pub} set={setPub} />}
+              {comment && !only && <PublicReplyCard value={pub} set={setPub} />}
               <section className="step">
                 <h3>Ready to go</h3>
                 <dl className="summary">
@@ -668,6 +710,7 @@ function Editor({
                   hit={hit}
                   comment={comment}
                   publicReply={rule.public_replies[0]}
+                  only={only}
                 />
               </div>
               <label>
@@ -688,9 +731,11 @@ function Editor({
                 </small>
               </label>
               <p className="note">
-                {comment
-                  ? 'One private reply per person and post. Further DMs require a response.'
-                  : 'Only eligible inbound messages can trigger a reply. Handled or opted-out contacts stay paused.'}
+                {only
+                  ? 'One public reply per person and post. No DM is sent.'
+                  : comment
+                    ? 'One private reply per person and post. Further DMs require a response.'
+                    : 'Only eligible inbound messages can trigger a reply. Handled or opted-out contacts stay paused.'}
               </p>
             </div>
           </aside>
@@ -885,7 +930,7 @@ export default function Rules({
                     : r.media
                       ? 'One post or Reel'
                       : 'All posts and Reels'}{' '}
-                  · Priority {r.priority}
+                  · {publicOnly(r) && 'Public reply only · '}Priority {r.priority}
                 </small>
               </button>
               <div className="tags">
@@ -918,7 +963,9 @@ export default function Rules({
                     !confirm(
                       'Enable ' +
                         r.name +
-                        '? Matching events will send real private replies on ' +
+                        '? Matching events will ' +
+                        (publicOnly(r) ? 'post real public replies' : 'send real private replies') +
+                        ' on ' +
                         names[r.channel] +
                         '.',
                     )
@@ -936,7 +983,10 @@ export default function Rules({
               </button>
               <RuleStrip
                 rule={r}
-                o={overview && (overview[r.id] ?? { id: r.id, commented: 0, dm: 0, clicked: 0 })}
+                o={
+                  overview &&
+                  (overview[r.id] ?? { id: r.id, commented: 0, dm: 0, replied: 0, clicked: 0 })
+                }
                 open={() => showStats(r)}
               />
             </div>

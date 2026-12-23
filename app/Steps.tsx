@@ -979,6 +979,7 @@ export function StepsPreview({
   hit,
   comment,
   publicReply,
+  only = false,
 }: {
   flow: Flow
   channel: Channel
@@ -988,9 +989,13 @@ export function StepsPreview({
   comment: boolean
   // The first public reply version, shown under the comment.
   publicReply?: string
+  // Only the public reply: there is no chat after it.
+  only?: boolean
 }) {
-  const { gate, open } = stepsFor(flow, channel)
-  const can = followUpsFor(flow, channel)
+  const steps = stepsFor(flow, channel)
+  const gate = steps.gate && !only
+  const open = steps.open && !only
+  const can = only ? { remind: false, nudge: false } : followUpsFor(flow, channel)
   const [follows, setFollows] = useState(false)
   const [acts, setActs] = useState<Act[]>([])
   // Which link buttons were opened, by message and button: only those show "Clicked".
@@ -1022,10 +1027,13 @@ export function StepsPreview({
         { kind: 'meta', text: 'Public reply under the comment' },
         { kind: 'bot', text: publicReply },
       )
-    if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
-    lines.push(...played.lines)
+    if (only) lines.push({ kind: 'quiet', text: 'No DM is sent' })
+    else {
+      if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
+      lines.push(...played.lines)
+    }
   }
-  const pending = hit ? played.pending : null
+  const pending = hit && !only ? played.pending : null
   const taps = acts.filter((a) => a.t === 'tap').length
   const act = (a: Act) => setActs((x) => [...x, a])
   return (

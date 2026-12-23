@@ -259,6 +259,7 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
     {
       commented: 7,
       dm: 7,
+      replied: 7,
       tapped: 7,
       link: 7,
       clicked: 0,

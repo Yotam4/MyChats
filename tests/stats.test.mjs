@@ -81,6 +81,6 @@ test('stats: typed taps are taps, repeats count once, reasons for no DM', async 
   )
 
   const all = Object.fromEntries((await overview(sql)).map((r) => [r.id, r]))
-  assert.deepEqual(all[dm.id], { id: dm.id, commented: 4, dm: 2, clicked: 0 })
-  assert.deepEqual(all[post.id], { id: post.id, commented: 1, dm: 1, clicked: 0 })
+  assert.deepEqual(all[dm.id], { id: dm.id, commented: 4, dm: 2, replied: 2, clicked: 0 })
+  assert.deepEqual(all[post.id], { id: post.id, commented: 1, dm: 1, replied: 1, clicked: 0 })
 })

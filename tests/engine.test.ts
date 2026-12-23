@@ -84,6 +84,13 @@ test('Most specific media wins, followed by priority then ID', () => {
   assert.equal(choose([any, rule], event).id, 'a')
   assert.equal(choose([any], { ...event, body: 'nice' }).id, 'y')
   assert.equal(choose([rule, { ...any, media: '66' }], event).id, 'y')
+  // One that only replies in public leaves a comment a keyword automation catches to it, even
+  // from its own post to one for all posts; anything else it answers.
+  const only = { ...any, media: '66', reply: '', public_replies: ['תודה'] }
+  assert.equal(choose([rule, only], event).id, 'a')
+  assert.equal(choose([rule, only], { ...event, body: 'nice' }).id, 'y')
+  assert.equal(choose([{ ...any, id: 'x' }, only], event).id, 'y')
+  assert.equal(choose([rule, { ...only, mode: 'phrase', keywords: rule.keywords }], event).id, 'y')
 })
 test('Reject echoes, read receipts, wrong recipients and own messages', () => {
   const msg = {

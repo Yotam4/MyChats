@@ -93,6 +93,6 @@ test('stats: typed taps answered with the follow check stay taps', async (t) => 
   )
   assert.deepEqual(
     (await overview(sql)).find((r) => r.id === rule.id),
-    { id: rule.id, commented: 1, dm: 1, clicked: 0 },
+    { id: rule.id, commented: 1, dm: 1, replied: 1, clicked: 0 },
   )
 })

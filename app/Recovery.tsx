@@ -29,6 +29,7 @@ function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
         other.thread === event.thread &&
         other.id !== event.id &&
         other.kind !== 'public' &&
+        !(other.kind === 'comment' && other.action === 'public') &&
         other.reply &&
         ['queued', 'sending', 'accepted', 'unknown'].includes(other.status) &&
         (Date.parse(other.occurred) >= Date.parse(event.occurred) ||
