@@ -676,7 +676,8 @@ export async function chatPage(account: string, token: Tokens, limit: number, af
   const next = page.paging?.next ? page.paging?.cursors?.after : undefined
   return { chats, oldest, after: next ? String(next) : undefined }
 }
-// The account's newest message further back in one long chat, not looking past `since`.
+// The account's newest message further back in one long chat, not looking past `since`. Throws when
+// that can't be told: Instagram may leave older messages without a sender or a date.
 export async function olderMessage(
   account: string,
   token: Tokens,
@@ -698,9 +699,11 @@ export async function olderMessage(
     const last = newestFrom(account, messages)
     if (last !== null) return last
     if (messages.some((m) => graphTime(m.created_time) < since)) return null
+    if (messages.some((m) => !m.from?.id || !Number.isFinite(graphTime(m.created_time)))) break
     after = page.paging?.next ? page.paging.cursors?.after : undefined
+    if (!after) return null
   }
-  return null
+  throw Error('This chat could not be read far enough back.')
 }
 // Whether the person follows this Instagram account. Instagram answers only once the
 // person wrote to us or tapped a button (their consent); otherwise it refuses (Rejected).

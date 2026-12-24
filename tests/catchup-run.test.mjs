@@ -96,7 +96,7 @@ test('catch up on everything: queued reading, one review, send and control toget
       lookups++
       // Ten people on post 42 already got a DM after their comment.
       return chatList(url, [
-        ...strangers(30, now),
+        ...strangers(30, now - HOUR),
         ...Array.from({ length: 10 }, (_, i) => ({
           person: String(142000 + i),
           messages: [{ from: '11', at: now }],

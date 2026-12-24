@@ -4,21 +4,35 @@ const graphTime = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, '+0000')
 // chats: { person, id?, messages: [{ from, at }], more? } (`more`: older messages follow).
 export function chatList(url, chats) {
   const limit = Number(url.searchParams.get('limit') ?? 25)
-  const from = Number(url.searchParams.get('after') ?? 0)
-  const list = chats
+  // The cursor is a point in time, not a place: a chat that moves up while paging is not seen again.
+  const after = url.searchParams.get('after')?.split('|')
+  // An account's list goes back years.
+  const past = { person: 'long-ago', messages: [{ from: '11', at: Date.now() - 400 * 86400000 }] }
+  const list = (chats.length ? [...chats, past] : [])
     .map((c) => ({ ...c, updated: Math.max(...c.messages.map((m) => m.at)) }))
-    .sort((a, b) => b.updated - a.updated)
+    .sort((a, b) => b.updated - a.updated || (a.person < b.person ? -1 : 1))
+    .filter(
+      (c) =>
+        !after ||
+        c.updated < Number(after[0]) ||
+        (c.updated === Number(after[0]) && c.person > after[1]),
+    )
+  const last = list[limit - 1]
   return Response.json({
-    data: list.slice(from, from + limit).map((c) => ({
+    data: list.slice(0, limit).map((c) => ({
       id: c.id ?? 'chat-' + c.person,
       updated_time: graphTime(c.updated),
       participants: { data: [{ id: '11', username: 'ela.maayan' }, { id: c.person }] },
       messages: {
-        data: c.messages.map((m) => ({ from: { id: m.from }, created_time: graphTime(m.at) })),
+        data: c.messages.map((m) => ({
+          // Past the newest 20, Instagram may leave out who and when.
+          ...(m.from ? { from: { id: m.from }, created_time: graphTime(m.at) } : {}),
+        })),
         ...(c.more ? { paging: { cursors: { after: c.more }, next: 'x' } } : {}),
       },
     })),
-    paging: from + limit < list.length ? { cursors: { after: String(from + limit) }, next: 'x' } : {},
+    paging:
+      limit < list.length ? { cursors: { after: last.updated + '|' + last.person }, next: 'x' } : {},
   })
 }
 // Chats with people who never commented, which the account wrote to a moment ago.

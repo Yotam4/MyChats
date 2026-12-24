@@ -92,7 +92,7 @@ test('catch-up answers a viral post once per person, after live replies', async 
   // ManyChat answered these after the comment; person 1041 only got a DM long before. The account
   // also wrote to 60 people who never commented, just now.
   const chats = [
-    ...strangers(60, now),
+    ...strangers(60, now - HOUR),
     ...[...dmByManyChat].map((p) => ({
       person: person(p),
       messages: [{ from: '11', at: byPerson.get(person(p)).at + 60000 }],

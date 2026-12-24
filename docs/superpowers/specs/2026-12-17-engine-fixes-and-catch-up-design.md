@@ -46,7 +46,6 @@ conversation history via `GET /{ig-id}/conversations?platform=instagram&user_id=
 > account's chat list, newest first, back to the post's oldest comment, and matches people by id. It
 > looks at people with a public reply too: a public reply is no proof of a DM.
 
-
 ## 3. Matching and triggers
 
 ### 3.1 Trigger modes (per automation)

@@ -30,6 +30,12 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
       comment('meanwhile', 10),
     ],
     81: [comment('cancelled', 10)],
+    82: [
+      { ...comment('public-and-dm', 10, true), key: 'older' },
+      { ...comment('public-and-dm', 1), key: 'newer' },
+    ],
+    83: [comment('nothing', 10)],
+    84: [comment('nothing', 10)],
   }
   const dm = (person, days, from = '11') => ({ person, messages: [{ from, at: now - days * DAY }] })
   const chats = [
@@ -41,7 +47,7 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
     dm('they-wrote', 9, 'they-wrote'),
     dm('meanwhile', 12),
     // Long before the post: never needed.
-    ...strangers(200, now - 60 * DAY).map((c, i) => ({ ...c, person: 'old-' + i })),
+    ...strangers(1000, now - 60 * DAY).map((c, i) => ({ ...c, person: 'old-' + i })),
   ]
   let pages = 0
   let onChats = async () => {}
@@ -55,7 +61,7 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
     if (page)
       return Response.json({
         data: posts[page[1]].map((c) => ({
-          id: page[1] + '-' + c.id,
+          id: page[1] + '-' + (c.key ?? c.id),
           from: { id: c.id, username: c.id },
           text: 'אל המעיין',
           timestamp: new Date(now - c.days * DAY).toISOString(),
@@ -86,23 +92,28 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
   for (let k = 0; k < 3; k++) await step(id)
   const half = await batchOf(id)
   assert.equal(half.status, 'checking')
-  assert.equal(half.cursor, '25')
-  assert.equal(half.people, 8, 'people with a public reply are checked too')
+  assert.ok(JSON.parse(half.cursor).after, 'keeps its place')
+  assert.equal(half.people, 6, 'people with a public reply are done already')
   assert.equal(half.checked, 0)
   const early = await sql`select external from mychats.events where batch=${id} and answered='none'`
   assert.equal(early.length, 0, 'nobody is called missed before the list reached their comment')
 
+  // Behind the page being read, someone's old chat gets a DM, and 40 other chats move up after it.
+  let moved = false
   onChats = async (url) => {
-    // The list is about to end: someone's old chat gets a DM and moves to the top.
-    if (url.searchParams.get('after') === '50') chats.find((c) => c.person === 'meanwhile').moved = true
-    if (!url.searchParams.get('after') && chats.some((c) => c.moved)) chats.push(dm('meanwhile', 0))
+    if (!url.searchParams.get('after') || moved) return
+    moved = true
+    chats.find((c) => c.person === 'meanwhile').messages[0].at = Date.now()
+    for (const c of chats.filter((c) => c.person.startsWith('old-')).slice(0, 40))
+      c.messages[0].at = Date.now() + 1000
   }
   pages = 0
   while ((await batchOf(id)).status !== 'ready') await step(id)
   const done = await batchOf(id)
   assert.equal(done.checked, done.people)
   assert.equal(done.dm_check, 'ok')
-  assert.ok(pages <= 3, 'stops at the oldest comment: ' + pages)
+  // 3 pages to the oldest comment, then the 41 chats that moved. The whole list is 43 pages.
+  assert.ok(pages <= 13, 'stops at the oldest comment: ' + pages)
   const answered = Object.fromEntries(
     (await sql`select external,answered from mychats.events where batch=${id}`).map((r) => [
       r.external.slice(3),
@@ -114,11 +125,45 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
     'got-dm': 'dm',
     'dm-before': 'none',
     'public-only': 'public',
-    'public-and-dm': 'dm',
+    'public-and-dm': 'public',
     'they-wrote': 'none',
     fresh: 'none',
     meanwhile: 'dm',
   })
+
+  // Answered in public and by DM, then commented again: still answered.
+  const again = await open('82')
+  while ((await batchOf(again)).status !== 'ready') await step(again)
+  const options = {
+    rule_id: null,
+    custom_reply: 'הנה הקישור',
+    since: null,
+    public_enabled: false,
+    public_texts: [],
+  }
+  const preview = await (await request('batch-preview', { id: again, options })).json()
+  assert.equal(preview.groups.publicly.count, 2)
+  assert.equal(preview.groups.send, undefined)
+
+  // A list that ends before the oldest comment may lack some DMs: the review says so.
+  const kept = chats.splice(0)
+  const bare = await open('83')
+  while ((await batchOf(bare)).status !== 'ready') await step(bare)
+  assert.equal((await batchOf(bare)).dm_check, 'unavailable')
+  chats.push(...kept)
+
+  // A page that never comes back stops the check with a reason, and nobody is called missed.
+  onChats = async () => {
+    throw Error('timed out')
+  }
+  const stuck = await open('84')
+  for (let k = 0; k < 14; k++) await step(stuck)
+  const failed = await batchOf(stuck)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.issue, /didn’t return your chats/)
+  const [{ n }] =
+    await sql`select count(*)::int as n from mychats.events where batch=${stuck} and answered='none'`
+  assert.equal(n, 0)
 
   // Cancelled while a page is read: it stays cancelled, and nothing is marked.
   const second = await open('81')
