@@ -41,7 +41,7 @@ export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
   prepare: false,
   // The database takes 60 in all, and a spike runs many workers. Tests set 1: their in-process database runs every connection in one session.
   max: +(Deno.env.get('DB_CONNECTIONS') ?? 2),
-  idle_timeout: 5,
+  idle_timeout: 10,
   // At its default of 100 waiting queries the client loses track of a transaction that starts
   // right then, and later writes land inside it (tests/pile-up.mjs).
   max_pipeline: 1e6,
@@ -61,6 +61,12 @@ export async function patiently<T>(run: () => PromiseLike<T>): Promise<T> {
       await new Promise((done) => setTimeout(done, 200 + Math.random() * 600))
     }
 }
+// The same database, asked patiently: for everything between taking a message and recording what
+// became of it. Await each query; it does not build fragments.
+const steady = Object.assign(
+  (strings: TemplateStringsArray, ...values: never[]) => patiently(() => sql(strings, ...values)),
+  { begin: (run: (tx: DB) => Promise<unknown>) => patiently(() => sql.begin(run)), json: sql.json },
+) as unknown as typeof sql
 export async function readSecret<T>(db: DB, id: string): Promise<T> {
   const [row] = await db`select decrypted_secret from vault.decrypted_secrets where id=${id}`
   if (!row) throw new Problem('Configure the channel first.')
@@ -436,7 +442,8 @@ async function claim(lateAfter: number, catchUp: boolean) {
       -- Live first, then follow-ups (lane 2: they have a deadline), then catch-up; private
       -- before public ('private' < 'public'), oldest comment first.
       order by e.lane = 1, e.lane, e.action, e.occurred, e.id
-      -- A person whose new webhook is being stored right now is left to that webhook's worker.
+      -- A person someone else is writing to right now is left out: usually their own new webhook,
+      -- whose worker sends next. Waiting here could deadlock with it.
       for update of e, t skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
@@ -496,12 +503,12 @@ async function claim(lateAfter: number, catchUp: boolean) {
 // A catch-up is done once nothing of it is waiting or in flight.
 export async function finishBatches() {
   // A send that was retrying when its catch-up ended (e.g. cancelled) must not stay queued.
-  await sql`update mychats.events e set status='skipped',reason='Catch-up cancelled',outcome='resolved',
+  await steady`update mychats.events e set status='skipped',reason='Catch-up cancelled',outcome='resolved',
     review_note='Catch-up: cancelled'
     from mychats.batches b where b.id=e.batch and e.status='queued'
     and b.status in ('cancelled','done','failed')`
   // Rows locked in id order, as a run's pause, resume, cancel and send lock them.
-  await sql.begin(async (tx) => {
+  await steady.begin(async (tx) => {
     const ids = (
       await tx`select id from mychats.batches b where status='sending'
       and not exists(select 1 from mychats.events where batch=b.id and status in ('queued','sending'))
@@ -519,13 +526,13 @@ export async function finishBatches() {
 export async function drainSoon() {
   const until = Date.now() + 15000
   // One share for the whole stay. Once used up, the woken worker goes on with the rest.
-  const share = { left: SHARE }
+  const share = { left: SHARE, calm: CATCH_UP_SHARE }
   do {
     await drain(share)
     if (share.left <= 0) return
     // A check another worker is making now may come back as a second look in 5 s. One stuck
     // for over 30 s belongs to a stopped worker (the sweep will mark it): don't wait on it.
-    const [due] = await sql`select min(case when status='sending' then now() + interval '1 second'
+    const [due] = await steady`select min(case when status='sending' then now() + interval '1 second'
         else next_attempt end) as at from mychats.events
       where step='gate' and (status='sending' and claimed > now() - interval '30 seconds'
         or status='queued' and next_attempt <= now() + interval '10 seconds')`
@@ -536,10 +543,10 @@ export async function drainSoon() {
   } while (Date.now() < until)
   await drain(share)
 }
-export async function drain(share = { left: SHARE }) {
+export async function drain(share = { left: SHARE, calm: CATCH_UP_SHARE }) {
   try {
     // Its share is done and more may wait: the next worker goes on right away.
-    if (await sendDue(share)) await sql`select mychats.wake()`
+    if (await sendDue(share)) await steady`select mychats.wake()`
   } finally {
     await finishBatches()
   }
@@ -556,13 +563,13 @@ async function gateMessage(
   thread: Record<string, any>,
   token: Tokens,
 ): Promise<Gated> {
-  const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
+  const [rule] = await steady`select * from mychats.rules where id=${event.rule_id}`
   if (!rule) throw new Problem('Automation turned off')
   const r = rule as unknown as Rule
   // It stopped sending DMs meanwhile: there is no link to send.
   if (publicOnly(r)) return { skip: 'Button no longer in this automation' }
   const [flow] =
-    await sql`select taps,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+    await steady`select taps,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   // A check from before a newer comment belongs to steps that started over.
   if (flow && +flow.started > +event.created) return { skip: 'Steps started over' }
   // The choice they tapped last; one the owner removed since falls back to the first. A check
@@ -570,7 +577,7 @@ async function gateMessage(
   const wanted = event.choice ?? flow?.choice ?? 0
   const choice = hasChoice(r, wanted) ? wanted : 0
   // A reminder may have sent the link meanwhile.
-  if (flow && (await linkSent(sql, thread.id, r.id!, flow.started, event.id, choice)))
+  if (flow && (await linkSent(steady, thread.id, r.id!, flow.started, event.id, choice)))
     return { skip: 'Link already sent' }
   const gate = r.steps?.gate
   const link = { step: 'final' as const, message: finalOf(r, choice), choice }
@@ -579,7 +586,7 @@ async function gateMessage(
   let following = false
   try {
     following = await follows(thread.account, token, thread.person)
-    await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
+    await steady`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
   } catch (e) {
     // A read that timed out or met a Meta outage is safe to repeat: check again shortly.
     if (!(e instanceof Problem) || (e instanceof Rejected && e.http >= 500)) throw new Transient()
@@ -587,7 +594,7 @@ async function gateMessage(
     // answer warns the owner; anything else (say, a deleted account) is this person alone.
     if (!(e instanceof Rejected)) throw e
     if (FOLLOW_BLOCKED.has(e.code))
-      await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
+      await steady`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
         where channel=${thread.channel}`
   }
   if (following) return link
@@ -616,37 +623,37 @@ async function followUpMessage(
   token: Tokens,
 ): Promise<Due> {
   const kind = String(event.external).split(':')[0]
-  const [rule] = await sql`select * from mychats.rules where id=${event.rule_id}`
+  const [rule] = await steady`select * from mychats.rules where id=${event.rule_id}`
   const r = rule as unknown as Rule | undefined
   // A nudge carries the links of the reply it follows.
   const message = r && (kind === 'remind' ? remindOf(r) : nudgeOf(r, event.choice ?? 0))
   if (!r || !message) return { skip: 'Follow-up turned off' }
   const [flow] =
-    await sql`select stage,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
+    await steady`select stage,started,choice from mychats.flows where thread=${thread.id} and rule_id=${r.id!}`
   if (!flow || +flow.started > +event.created) return { skip: 'Steps started over' }
   if (kind === 'nudge') {
     // A click on the link message or on an earlier nudge of these steps counts.
-    const [clicked] = await sql`select 1 from mychats.links l join mychats.events e on e.id=l.event
+    const [clicked] = await steady`select 1 from mychats.links l join mychats.events e on e.id=l.event
       where e.thread=${thread.id} and e.rule_id=${r.id!} and e.created>=${flow.started}
       and l.first_click is not null limit 1`
     return clicked ? { skip: 'Clicked the link' } : { step: 'nudge', message }
   }
   if (flow.stage === 'quiet') return { skip: 'Steps stopped' }
-  if (await linkSent(sql, thread.id, r.id!, flow.started)) return { skip: 'Already got the link' }
+  if (await linkSent(steady, thread.id, r.id!, flow.started)) return { skip: 'Already got the link' }
   const [checking] =
-    await sql`select 1 from mychats.events where thread=${thread.id} and rule_id=${r.id!}
+    await steady`select 1 from mychats.events where thread=${thread.id} and rule_id=${r.id!}
     and step in ('gate','follow','again') and status in ('queued','sending') limit 1`
   if (checking) return { skip: 'Already checking' }
   // They may have followed without tapping: then the link, not "please follow us".
   try {
     const following = await follows(thread.account, token, thread.person)
-    await sql`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
+    await steady`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
     const choice = hasChoice(r, flow.choice) ? flow.choice : 0
     if (following) return { step: 'final', message: finalOf(r, choice), choice }
   } catch (e) {
     // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
     if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
-      await sql`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
+      await steady`update mychats.channels set follow_issue=${'Instagram did not show follow status (' + e.code + ')'}
         where channel=${thread.channel}`
   }
   return { step: 'remind', message }
@@ -657,7 +664,7 @@ async function followUpMessage(
 async function queueFollowUp(event: Record<string, any>, step: string | null) {
   const kind = step === 'follow' || step === 'again' ? 'remind' : step === 'final' ? 'nudge' : null
   if (!kind || !event.rule_id) return
-  const [row] = await sql`select r.*,f.started as flow_started from mychats.rules r
+  const [row] = await steady`select r.*,f.started as flow_started from mychats.rules r
     join mychats.flows f on f.rule_id=r.id and f.thread=${event.thread}
     where r.id=${event.rule_id} and f.started<=${event.created}`
   if (!row) return
@@ -670,13 +677,13 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
   // A nudge waits on a click: only a message whose links were tracked can have one.
   if (
     kind === 'nudge' &&
-    !(await sql`select 1 from mychats.links where event=${event.id} limit 1`).length
+    !(await steady`select 1 from mychats.links where event=${event.id} limit 1`).length
   )
     return
   const due = new Date(Date.now() + after * 60000)
   // One nudge per run of the steps: a later reply moves it, with that reply's links.
   const choice = kind === 'nudge' ? (event.choice ?? null) : null
-  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt,choice)
+  await steady`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt,choice)
     values(${event.thread},${kind + ':' + r.id + ':' + +row.flow_started},'followup','',${due},${r.id!},${kind},'queued',2,${due},${choice})
     on conflict (thread,kind,external) do update set next_attempt=excluded.next_attempt,occurred=excluded.occurred,
       choice=excluded.choice where events.status='queued'`
@@ -685,7 +692,7 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
 // "Already checking": that choice waits in the steps. The link that just went out shows they
 // follow, so the choice they asked for last goes out as well, once.
 async function sendWaiting(event: Record<string, any>, thread: string) {
-  await sql.begin(async (tx) => {
+  await steady.begin(async (tx) => {
     const [flow] = await tx`select choice,started from mychats.flows where thread=${thread}
       and rule_id=${event.rule_id} and started<=${event.created} for update`
     if (!flow || flow.choice === (event.choice ?? 0)) return
@@ -724,9 +731,8 @@ function nextTask(lateAfter: number, catchUp: boolean) {
   return task
 }
 // Send everything that is due, many people at once. True: stopped at its share, more may wait.
-async function sendDue(share: { left: number }) {
+async function sendDue(share: { left: number; calm: number }) {
   const lateAfter = await patiently(() => replyWindow(sql))
-  let calm = CATCH_UP_SHARE
   let failure: { error: unknown } | null = null
   // A lane stopped for its share: more may wait, even if another lane then found nothing.
   let full = false
@@ -737,13 +743,13 @@ async function sendDue(share: { left: number }) {
   const lane = async (first: boolean) => {
     while (share.left > 0 && !failure) {
       share.left--
-      const task = await nextTask(lateAfter, first && calm > 0)
+      const task = await nextTask(lateAfter, first && share.calm > 0)
       if (task === null) {
         share.left++
         return
       }
       if (!task) continue
-      if (task.event.lane === 1) calm--
+      if (task.event.lane === 1) share.calm--
       if (active < AT_ONCE) open(false)
       await deliverOne(task)
     }
@@ -784,12 +790,12 @@ async function deliverOne(task: Task) {
     // A follow check picks its message now; it is recorded once Instagram took it.
     const gated = event.step === 'gate' ? await gateMessage(event, thread, token) : null
     if (gated && 'recheck' in gated) {
-      await sql`update mychats.events set status='queued',reason=${RECHECK},
+      await steady`update mychats.events set status='queued',reason=${RECHECK},
           next_attempt=now()+${GATE_WAIT}::int*interval '1 millisecond' where id=${event.id}`
       return
     }
     if (gated && 'skip' in gated) {
-      await sql`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
+      await steady`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
           review_note=${'Tap: ' + gated.skip},finished=now() where id=${event.id}`
       return
     }
@@ -798,19 +804,19 @@ async function deliverOne(task: Task) {
     // A tap is being checked: the reminder waits for its answer. A "Not yet" then starts
     // the reminder's wait again (§ 6); the link ends it.
     if (due && 'skip' in due && due.skip === 'Already checking') {
-      await sql`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
+      await steady`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
           where id=${event.id}`
       return
     }
     if (due && 'skip' in due) {
-      await sql`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
+      await steady`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
           review_note=${'Follow-up: ' + due.skip},finished=now() where id=${event.id}`
       return
     }
     if (due) {
       Object.assign(message, due.message)
-      await sql`update mychats.events set reply=${due.message.text},step=${due.step},
-          message=${sql.json(due.message)},choice=${due.step === 'final' ? due.choice || null : (event.choice ?? null)}
+      await steady`update mychats.events set reply=${due.message.text},step=${due.step},
+          message=${steady.json(due.message)},choice=${due.step === 'final' ? due.choice || null : (event.choice ?? null)}
           where id=${event.id}`
       if (due.step === 'final') event.choice = due.choice || null
     }
@@ -818,8 +824,8 @@ async function deliverOne(task: Task) {
     if (gated) {
       Object.assign(message, gated.message)
       // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
-      await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
-          message=${sql.json(gated.message)},choice=${gated.step === 'final' ? (gated.choice ?? 0) : null} where id=${event.id}`
+      await steady`update mychats.events set reply=${gated.message.text},step=${gated.step},
+          message=${steady.json(gated.message)},choice=${gated.step === 'final' ? (gated.choice ?? 0) : null} where id=${event.id}`
       // The nudge after it carries this choice's links.
       event.choice = gated.step === 'final' ? (gated.choice ?? 0) : null
     }
@@ -828,7 +834,7 @@ async function deliverOne(task: Task) {
     let sent = message
     if (event.action !== 'public')
       try {
-        sent = await track(sql, event.id, message, FUNCTION_URL)
+        sent = await track(steady, event.id, message, FUNCTION_URL)
       } catch (e) {
         console.error('Link tracking failed', e instanceof Error ? e.name : 'Unknown')
       }
@@ -837,9 +843,9 @@ async function deliverOne(task: Task) {
       const owner = m !== message && bytes(plainText(m)) > 1000
       const id = await deliver({ text: plainText(owner ? message : m) })
       // The inbox keeps the owner's own links, not the tracked ones that went out.
-      await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
+      await steady`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
       // Untracked after all: no codes, so nothing waits on a click that cannot be counted.
-      if (owner) await sql`delete from mychats.links where event=${event.id}`
+      if (owner) await steady`delete from mychats.links where event=${event.id}`
       return id
     }
     const attempt = async (m: Message) => {
@@ -853,7 +859,7 @@ async function deliverOne(task: Task) {
         // Only a tap button tells us about buttons in private replies: a refused link
         // (one bad URL) falls back for this message alone.
         if (m.buttons.every((b) => !('url' in b)))
-          await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
+          await steady`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
         return id
       }
     }
@@ -873,25 +879,18 @@ async function deliverOne(task: Task) {
         // the owner's own links, untracked (it may have refused for another reason too).
         if (!(e instanceof Rejected) || sent === message) throw e
         console.warn("Refused with tracked links; trying the owner's links", e.code)
-        await sql`delete from mychats.links where event=${event.id}`
+        await steady`delete from mychats.links where event=${event.id}`
         receipt = await attempt(message)
       }
     if (gated) {
-      await patiently(
-        () => sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
-          where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`,
-      )
+      await steady`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
+          where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`
     }
-    await patiently(
-      () =>
-        sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`,
-    )
+    await steady`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
     if (step === 'final' && event.rule_id)
       // A link from before a new comment does not end the steps that comment started.
-      await patiently(
-        () => sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
-          and started<=${event.created}`,
-      )
+      await steady`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
+          and started<=${event.created}`
     // Another choice tapped while the follow was being checked goes out now too.
     if (step === 'final' && (gated || due))
       await sendWaiting(event, thread.id).catch((e) =>
@@ -901,7 +900,7 @@ async function deliverOne(task: Task) {
     await queueFollowUp(event, step).catch((e) =>
       console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
     )
-    await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0
+    await steady`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0
         and (throttled_until is null or throttled_until <= now())`
   } catch (e) {
     await markRevoked(task.ref, e)
@@ -934,14 +933,14 @@ async function deliverOne(task: Task) {
       // Meta refused a public reply: pause public replies only, so DMs keep going.
       if (event.action === 'public') {
         const until = new Date(Date.now() + (e.wait ?? BACKOFF.at(-1)!))
-        await sql.begin(async (tx) => {
+        await steady.begin(async (tx) => {
           await tx`update mychats.channels set public_throttled_until=greatest(public_throttled_until,${until}) where channel=${thread.channel}`
           await later(tx, until, e.message, e.counts ? 1 : 0)
         })
         return
       }
       // Meta refused the call: pause the whole channel, then send this reply again.
-      await sql.begin(async (tx) => {
+      await steady.begin(async (tx) => {
         const [link] = await tx`select throttle_hits,throttled_until from mychats.channels
             where channel=${thread.channel} for update`
         // Many go out at once: one pause refuses them all, and counts once.
@@ -958,7 +957,7 @@ async function deliverOne(task: Task) {
     }
     if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
       const until = new Date(Date.now() + BACKOFF[event.attempts])
-      await later(sql, until, e.message, 1)
+      await later(steady, until, e.message, 1)
       return
     }
     const known = e instanceof Problem
@@ -970,11 +969,9 @@ async function deliverOne(task: Task) {
           : 'Check the provider inbox before responding'
     // A public reply is never sent by hand: it stays in Activity, not in review.
     const quiet = quietPublic(event)
-    await patiently(
-      () => sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
+    await steady`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
         outcome=case when ${quiet} then 'resolved' else outcome end,
-        review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`,
-    )
+        review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`
   }
 }
 // A send stuck mid-way (the worker stopped) must not hold a person's steps forever: a
