@@ -11,6 +11,7 @@ import {
   dismiss,
   duration,
   firstText,
+  fits,
   itemFor,
   minutesLeft,
   n,
@@ -33,6 +34,11 @@ const PRIVATE_PER_HOUR = 700
 const PUBLIC_PER_HOUR = 750
 // What the owner prepared, per checked post: still there after a look at another page.
 const drafts = new Map<string, Setup>()
+const left = new Map<string, string[]>()
+export function forget() {
+  drafts.clear()
+  left.clear()
+}
 
 export function Bar({ children }: { children: ReactNode }) {
   return <div className="recBar">{children}</div>
@@ -198,7 +204,11 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const broken = run.posts.filter((b) => b.status === 'failed')
   const [at, show] = useState<string | undefined>(run.posts.length === 1 ? ready[0]?.id : undefined)
   const [, redraw] = useState(0)
-  const [skipped, skip] = useState<string[]>([])
+  const skipped = left.get(run.id) ?? []
+  const skip = (ids: string[]) => {
+    left.set(run.id, ids)
+    redraw((x) => x + 1)
+  }
   const [previews, setPreviews] = useState<Record<string, Preview>>()
   const [stale, setStale] = useState(true)
   const [problem, setProblem] = useState('')
@@ -223,7 +233,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const key = JSON.stringify([
     ready.map((b) => {
       const { rule } = plans.get(b.id)!
-      return [b.id, rule.id, rule.keywords, rule.exclusions, rule.mode, rule.endings]
+      return [b.id, b.found, rule.id, rule.keywords, rule.exclusions, rule.mode, rule.endings]
     }),
     [...skipped].sort(),
     ws.rules.map((r) => r.id + r.revision + r.enabled),
@@ -237,7 +247,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     const timer = setTimeout(() => {
       api<{ previews: Record<string, Preview> }>('run-preview', {
         run: run.id,
-        items: ready.map((b) => itemFor(b, plans.get(b.id)!, true)),
+        items: ready.map((b) => itemFor(b, plans.get(b.id)!, null)),
         dropped: skipped,
       })
         .then((p) => live && (setPreviews(p.previews), setProblem(''), setStale(false)))
@@ -267,13 +277,16 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     void task(async () => {
       await api('run-confirm', {
         run: run.id,
-        items: list.map((b) => {
-          const item = itemFor(b, plans.get(b.id)!, false)
-          // Nobody to answer there: its automation is not created on the side.
-          return gets(b) ? item : { ...item, draft: null, public_enabled: false, public_texts: [] }
-        }),
+        items: list.map((b) =>
+          itemFor(b, plans.get(b.id)!, { send: count(b, 'send'), public: count(b, 'public') }),
+        ),
         dropped: ready.filter((b) => !list.includes(b)).map((b) => b.id),
+      }).catch((e) => {
+        // Something changed meanwhile: look again before the next try.
+        retry((x) => x + 1)
+        throw e
       })
+      ready.forEach((b) => drafts.delete(b.id))
     }, done)
   const discard = () => {
     if (!confirm('Discard this check? You would have to check again to send.')) return
@@ -283,6 +296,12 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       back()
     }, 'Discarded. Nothing was sent.')
   }
+  const close = () =>
+    void task(async () => {
+      await api('run-cancel', { run: run.id })
+      dismiss(run.id)
+      back()
+    })
   const post = ready.find((b) => b.id === at)
   const wait = !previews || stale
   const footer = (
@@ -309,9 +328,10 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       </>
     )
   const failure = problem && (
-    <p className="error" role="alert">
-      {problem}
-    </p>
+    <div className="recNote" role="alert">
+      <p className="error">{problem}</p>
+      <button onClick={() => retry(tries + 1)}>Try again</button>
+    </div>
   )
   if (post) {
     const one = run.posts.length === 1
@@ -331,10 +351,13 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
           preview={previews[post.id]}
           change={(part) => change(post, part)}
           edit={edit}
+          us={ws.connections.find((c) => c.channel === 'instagram')?.label ?? ''}
           turnOn={() =>
             void task(async () => {
               const { rule } = plans.get(post.id)!
               const saved = await api<{ id: string; revision: string }>('save', { rule })
+              // Saved but not on yet: a second try turns this one on.
+              change(post, { draft: { ...rule, ...saved } })
               await api('toggle', { ...saved, enabled: true })
             }, 'On. New comments on this post get the DM.')
           }
@@ -352,17 +375,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                   {unwritten.length ? 'Write the DM first' : 'Send to ' + people(total)}
                 </button>
               ) : (
-                <button
-                  className="primary"
-                  disabled={wait}
-                  onClick={() =>
-                    void task(async () => {
-                      await api('run-cancel', { run: run.id })
-                      dismiss(run.id)
-                      back()
-                    })
-                  }
-                >
+                <button className="primary" disabled={wait} onClick={close}>
                   Done
                 </button>
               )}
@@ -391,8 +404,8 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       </>
     )
   }
-  const waiting = ready.reduce((s, b) => s + missed(b), 0)
-  const hit = ready.filter((b) => missed(b) > 0).length
+  const waiting = kept.reduce((s, b) => s + missed(b), 0)
+  const hit = kept.filter((b) => missed(b) > 0).length
   return (
     <>
       <Back to="Recovery" go={back} tools={tools} />
@@ -464,7 +477,15 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
           won’t be sent.
         </p>
       )}
-      {footer}
+      {waiting > 0 || !ready.length || skipped.length ? (
+        footer
+      ) : (
+        <Bar>
+          <button className="primary" disabled={wait} onClick={close}>
+            Done
+          </button>
+        </Bar>
+      )}
       {total > 0 && (
         <Bar>
           <button
@@ -488,6 +509,7 @@ function PostResult({
   preview,
   change,
   edit,
+  us,
   turnOn,
 }: {
   b: Batch
@@ -496,6 +518,7 @@ function PostResult({
   preview?: Preview
   change: (part: Partial<Setup>) => void
   edit: () => void
+  us: string
   turnOn: () => void
 }) {
   const [sheet, open] = useState<'dm' | 'public' | { title: string; list: Sample[]; all: number }>()
@@ -696,7 +719,7 @@ function PostResult({
                 <div>
                   <span className="recFace us" />
                   <span>
-                    <b>ela.maayan</b>
+                    <b>{us.replace(/^@/, '')}</b>
                     <span dir="auto">{plan.texts[0]}</span>
                   </span>
                 </div>
@@ -773,7 +796,8 @@ function MessageSheet({
           e.preventDefault()
           const to = url.trim() && !/^\w+:/.test(url.trim()) ? 'https://' + url.trim() : url.trim()
           if (!text.trim()) return setProblem('Write the message.')
-          if ([...text.trim()].length > 640) return setProblem('Keep the message to 640 characters.')
+          if ([...text.trim()].length > 640 || !fits(text))
+            return setProblem('Keep the message to about 500 letters.')
           if (!label.trim() !== !to) return setProblem('A button needs both a name and a link.')
           if (to && !/^https:\/\/[^\s]+\.[^\s]+$/.test(to))
             return setProblem('Use a full https:// link.')
@@ -790,7 +814,11 @@ function MessageSheet({
           Message
           <textarea rows={4} dir="auto" value={text} onChange={(e) => setText(e.target.value)} />
         </label>
-        <SavedReplies texts={[text]} set={([t]) => setText(t)} fits={(t) => [...t].length <= 640} />
+        <SavedReplies
+          texts={[text]}
+          set={([t]) => setText(t)}
+          fits={(t) => [...t].length <= 640 && fits(t)}
+        />
         <label>
           Button (optional)
           <input

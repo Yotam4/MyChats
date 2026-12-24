@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Check, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { api, date, usable, type Item, type Task, type Workspace } from './shared'
-import RecoveryRun, { Bar, Thumb } from './RecoveryRun'
+import RecoveryRun, { Bar, forget as forgetRuns, Thumb } from './RecoveryRun'
 import { day, isShown, n, OPEN, postsOf, readShare, runsOf, type Post, type Run } from './recoveryData'
 
 // What a check is doing, in one line: on the Recovery page and on top of every other one.
@@ -68,6 +68,11 @@ const unsent = (events: Item[]) =>
 
 // The posts of the last visit, so the grid is there at once while it loads again.
 let loaded: Post[] = []
+// On sign-out: nothing of one owner is left for the next.
+export function forget() {
+  loaded = []
+  forgetRuns()
+}
 
 export default function Recovery({
   ws,
@@ -201,7 +206,7 @@ export default function Recovery({
         />
       )}
       {failed.length > 0 && (
-        <button className="recRow recLink" onClick={() => go('unsent')}>
+        <button className="recRow" onClick={() => go('unsent')}>
           <span className="grow">
             <b>Couldn’t be sent</b>
             <small>

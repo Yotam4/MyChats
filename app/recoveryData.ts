@@ -50,7 +50,7 @@ export function coverFor(rules: Ws[], { media, caption }: Batch) {
     )[0]
   return (
     order(live.filter((r) => r.media === media)) ??
-    order(live.filter((r) => !r.media && (!normalize(asked) || matches(r, asked))))
+    order(live.filter((r) => !r.media && (!asked || matches(r, asked))))
   )
 }
 // This post's own automation that is switched off, never another post's.
@@ -64,12 +64,22 @@ export const offFor = (rules: Ws[], media: string) =>
       !publicOnly(r),
   )
 // The word a caption asks for: comment “חם” and we’ll send it.
-export const askedIn = (caption: string) =>
-  /(?:^|\s)["“”״„'‘’׳]([^"“”״„'‘’׳]{1,30})["“”״'‘’׳]/u.exec(caption)?.[1].trim() ?? ''
+// Next to "comment" or "תגיבו" anywhere in it, or else the first quoted words of its opening.
+const QUOTED = `["“”״„'‘’׳]([^"“”״„'‘’׳\\n]{1,30})["“”״'‘’׳]`
+export function askedIn(caption: string) {
+  const asked =
+    new RegExp(
+      `(?:הגיבו?|תגיבו?|תגובה|כתבו|תכתבו|רשמו|תרשמו|comment|type|write)[^\\n"“”״„'‘’׳]{0,25}${QUOTED}`,
+      'iu',
+    ).exec(caption)?.[1] ??
+    new RegExp(`(?:^|\\s)${QUOTED}`, 'u').exec(caption.slice(0, 80))?.[1] ??
+    ''
+  return normalize(asked) ? asked.trim() : ''
+}
 // The word the public reply asks for: the caption's own, when the automation answers it.
 export function wordFor(rule: Rule, caption: string) {
   const asked = askedIn(caption)
-  if (asked && normalize(asked) && matches(rule, asked)) return asked
+  if (asked && matches(rule, asked)) return asked
   return rule.mode === 'any' ? '' : (rule.keywords[0] ?? '')
 }
 export const publicTexts = (word: string) =>
@@ -90,7 +100,15 @@ export type Setup = {
   texts: string[] | null
 }
 export function setupFor(rules: Ws[], b: Batch): Setup {
-  const off = offFor(rules, b.media)
+  // Its unpublished edits are the latest thing the owner wrote.
+  const found = offFor(rules, b.media)
+  const off = found && {
+    ...found,
+    ...found.draft,
+    id: found.id,
+    revision: found.revision,
+    draft: undefined,
+  }
   const asked = askedIn(b.caption)
   return {
     draft: off ?? {
@@ -112,6 +130,8 @@ export function setupFor(rules: Ws[], b: Batch): Setup {
     texts: null,
   }
 }
+// Every message fits Instagram's 1,000 bytes: about 500 Hebrew letters.
+export const fits = (text: string) => new TextEncoder().encode(text.trim()).length <= 1000
 export const complete = (r: Rule) => !!r.reply.trim() && (r.mode === 'any' || r.keywords.length > 0)
 // Everything a post sends, from its setup and the live automations.
 export function planFor(rules: Ws[], b: Batch, setup: Setup) {
@@ -133,23 +153,31 @@ export function planFor(rules: Ws[], b: Batch, setup: Setup) {
 }
 export type Plan = ReturnType<typeof planFor>
 // The post as the server takes it. A message still being written previews by its words alone.
-export function itemFor(b: Batch, plan: Plan, preview: boolean) {
+export function itemFor(b: Batch, plan: Plan, shown: { send: number; public: number } | null) {
   const { live, rule } = plan
-  const draft = live
-    ? null
-    : !preview
-      ? rule
-      : {
-          ...rule,
-          reply: rule.reply.trim() || '…',
-          mode: rule.mode !== 'any' && !rule.keywords.length ? 'any' : rule.mode,
-        }
+  const preview = !shown
+  // Nobody there gets anything: its automation is not touched, and nothing goes out.
+  const none = !!shown && !(shown.send + (plan.publicOn ? shown.public : 0))
+  // Only when the owner saw the public reply is it ever sent.
+  const publicly = plan.publicOn && !none && (preview || shown.public > 0)
+  const draft =
+    live || none
+      ? null
+      : !preview
+        ? rule
+        : {
+            ...rule,
+            reply: rule.reply.trim() || '…',
+            mode: rule.mode !== 'any' && !rule.keywords.length ? 'any' : rule.mode,
+          }
   return {
     id: b.id,
     draft,
     answer: plan.answer,
-    public_enabled: plan.publicOn,
-    public_texts: preview || !plan.publicOn ? [] : plan.texts,
+    only: none || draft ? null : { id: live!.id, revision: live!.revision! },
+    ...(shown && { expect: shown }),
+    public_enabled: publicly,
+    public_texts: preview || !publicly ? [] : plan.texts,
   }
 }
 

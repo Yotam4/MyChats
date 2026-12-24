@@ -532,16 +532,18 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 const DELTA_LIMIT = 500
-// Open catch-ups, every post of the 5 latest runs, and the 20 newest single-post ones that ended in the last
+// Open catch-ups, every post of the 5 latest runs and of any still open or just finished, and the 20 newest single-post ones that ended in the last
 // week, with a tally of their replies. An open one is never cut off by the limit.
 async function batches() {
   return await sql`
     with latest as (select run from mychats.batches where run is not null and created > now() - interval '30 days'
       group by run order by max(created) desc limit 5),
+    active as (select distinct run from mychats.batches where run is not null
+      and (finished is null or finished > now() - interval '1 day')),
     shown as (
       select id from mychats.batches
         where status in ('waiting','scanning','checking','ready','sending','paused')
-          or run in (select run from latest)
+          or run in (select run from latest) or run in (select run from active)
       union
       (select id from mychats.batches where finished > now() - interval '7 days' and run is null
         order by created desc limit 20)
@@ -583,10 +585,22 @@ const saveDraft: SaveDraft = async (tx, draft, on) => {
   const account = await liveAccount(tx, r.channel)
   if (!account) throw new Problem('Check the Instagram connection first.')
   if (on) await canTap(tx, r.channel, fieldsOf(r).steps)
+  // Someone set one up since this result was opened: two would compete for each comment.
+  const others = (await tx`select * from mychats.rules where enabled and channel='instagram'
+    and trigger='comment' and media=${r.media}`) as unknown as Rule[]
+  const other = others.find((o) => !publicOnly(o) || o.mode !== 'any')
+  if (other)
+    throw new Problem(
+      publicOnly(other)
+        ? '“' + other.name + '” already answers this post with public replies only. Turn it off first.'
+        : 'This post has an automation now. Look at the result again.',
+      409,
+    )
   const record = { ...columns(tx, r), account, enabled: on }
   const [row] = r.id
     ? await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid()
-        where id=${r.id} and revision=${uuid.parse(r.revision)} and not enabled returning id`
+        where id=${r.id} and revision=${uuid.parse(r.revision)} and not enabled
+          and channel='instagram' and trigger='comment' and media=${r.media} returning id`
     : await tx`insert into mychats.rules ${tx(record)} returning id`
   if (!row) throw new Problem('The automation changed. Refresh and try again.', 409)
   return row.id
@@ -601,6 +615,9 @@ const runItems = z
       // The automation the owner is setting up on a post none answers yet.
       draft: z.unknown().optional(),
       answer: z.boolean().default(false),
+      // The live automation the screen showed (null: nothing goes out), and how many it reached.
+      only: z.object({ id: uuid, revision: uuid }).nullable().optional(),
+      expect: z.object({ send: z.number().int().min(0), public: z.number().int().min(0) }).optional(),
     }),
   )
   .max(50)

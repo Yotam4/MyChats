@@ -28,7 +28,7 @@ import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
-import Recovery, { RunLine } from './Recovery'
+import Recovery, { forget, RunLine } from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
 const pages = {
@@ -388,6 +388,7 @@ function App() {
     }
   }, [])
   const logout = async () => {
+    forget()
     try {
       await api('logout')
     } finally {

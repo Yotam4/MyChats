@@ -129,9 +129,9 @@ export async function ingest(events: Inbound[]) {
      on conflict(channel,account,person) do update set label=case when excluded.label=excluded.person then t.label else excluded.label end returning *`
       const [prev] =
         await tx`select id,status from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
-      if (prev?.status === 'held' && Date.now() - ev.time <= lateAfter) {
-        // Still waiting in a catch-up nobody confirmed, and recent enough to answer live:
-        // answer it live. A late duplicate of an old comment stays with the catch-up.
+      if (prev?.status === 'held' && Date.now() - ev.time <= lateAfter && choose(await live(), ev)) {
+        // Still waiting in a catch-up nobody confirmed, recent enough and with an automation:
+        // answer it live. Any other late duplicate stays with the catch-up.
         const [taken] =
           await tx`delete from mychats.events where id=${prev.id} and status='held' returning id`
         if (!taken) continue
@@ -169,6 +169,17 @@ export async function ingest(events: Inbound[]) {
         const [already] =
           await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and (action='private' or ${only}::boolean) and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
+      }
+      if (reason === 'No matching rule' && ev.kind === 'comment') {
+        // The post is being caught up right now: this comment joins, or it would be missed again.
+        const [open] = await tx`select id,status from mychats.batches where media=${ev.media}
+          and status in ('waiting','scanning','checking','ready') for share`
+        if (open) {
+          await tx`insert into mychats.events(thread,external,kind,media,body,occurred,status,batch,answered)
+            values(${thread.id},${ev.external},'comment',${ev.media},${ev.body},${new Date(ev.time)},'held',${open.id},
+              ${open.status === 'ready' ? 'none' : null})`
+          continue
+        }
       }
       if (only) {
         // One that gets no public reply needs nothing from the owner: it stays out of review.
@@ -507,6 +518,18 @@ async function claim(lateAfter: number, catchUp: boolean) {
             and o.id<>e.id and o.action='public' and o.status in ('queued','sending','accepted','unknown'))
         returning e.id`
       if (turned) return false
+    }
+    // They commented again before our "comment again" went out, and the DM is on its way.
+    if (event.batch && event.action === 'public' && !reason) {
+      const [dm] =
+        await tx`select 1 from mychats.events where thread=${event.thread} and media=${event.media}
+        and id<>${event.id} and kind='comment' and action='private' and reply is not null
+        and status in ('queued','sending','accepted','unknown') limit 1`
+      if (dm) {
+        await tx`update mychats.events set status='skipped',reason='They already got the DM',reply=null,
+          outcome='resolved',review_note='Catch-up: they already got the DM',finished=now() where id=${event.id}`
+        return false
+      }
     }
     if (reason) {
       // A follow-up or public reply that is not sent needs no review: it was only ever a maybe.

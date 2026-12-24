@@ -950,15 +950,6 @@ footer {
     flex-shrink: 0;
   }
 }
-.excerpt {
-  color: inherit;
-  margin: 6px 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
 @media (max-width: 430px) {
   nav {
     padding-inline: 7px;
