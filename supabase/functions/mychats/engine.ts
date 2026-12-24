@@ -132,6 +132,8 @@ export type Inbound = {
   media: string
   body: string
   time: number
+  // A comment written as a reply under another comment.
+  nested?: boolean
 }
 export const day = 86400000
 // Emoji tokens: flag pairs, keycaps (1️⃣) and pictographs. Everything else is words.
@@ -410,6 +412,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
     time: number,
     media = '',
     tap?: string,
+    nested = false,
   ) {
     if (
       !account ||
@@ -433,6 +436,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
       media,
       kind: tap !== undefined ? 'tap' : media ? 'comment' : 'dm',
       ...(tap !== undefined ? { payload: tap.slice(0, 1000) } : {}),
+      ...(nested ? { nested } : {}),
     })
   }
   for (const p of many(data)) {
@@ -491,17 +495,21 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
         for (const c of many(change.value)) {
           const media = id(c.media?.id),
             person = id(c.from?.id)
-          if (!media || c.parent_id || ['STORY', 'AD', 'LIVE'].includes(c.media?.media_product_type))
-            continue
+          // Our own comments and replies never trigger an automation.
+          if (c.from?.self_ig_scoped_id) continue
+          if (!media || ['STORY', 'AD', 'LIVE'].includes(c.media?.media_product_type)) continue
           add(
             account,
             person,
             person,
             c.from?.username,
             id(c.id),
-            c.text,
+            // Instagram starts a reply with the @name it answers: that is not what they wrote.
+            c.parent_id && typeof c.text === 'string' ? c.text.replace(/^\s*(@[\w.]+\s*)+/, '') : c.text,
             ms(c.timestamp ?? e.time),
             media,
+            undefined,
+            !!c.parent_id,
           )
         }
       }

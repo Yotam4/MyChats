@@ -116,6 +116,8 @@ export type Batch = {
   since: string | null
   created: string
   finished: string | null
+  // While the check runs: people who already have an answer, and people with none so far.
+  found?: { answered: number; missed: number } | null
   // "status:action" → number of comments, e.g. "accepted:private".
   counts: Record<string, number>
 }

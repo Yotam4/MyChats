@@ -28,14 +28,13 @@ import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
-import Recovery from './Recovery'
-import { RunLine } from './CatchUpAll'
+import Recovery, { RunLine } from './Recovery'
 import { Inbox, Activity } from './Inbox'
 
 const pages = {
   Automations: [Workflow, 'Manage how your accounts respond to comments and messages.'],
   Inbox: [Tray, 'Review conversations and take over from an automation.'],
-  Recovery: [History, 'Review missed requests and check prior replies before taking action.'],
+  Recovery: [History, 'Pick a post. We’ll find who never got an answer.'],
   Activity: [ActivityIcon, 'See what happened to each incoming message and reply.'],
   Channels: [Link2, 'Authorize the accounts you manage for El Hamaayan.'],
 } as const
@@ -295,7 +294,10 @@ function App() {
     focusThread('')
     start(undefined)
     go(p)
+    if (p !== 'Recovery') wanted.current = undefined
   }
+  // The check to open on the Recovery page, when its line on another page was tapped.
+  const wanted = useRef<string | undefined>(undefined)
   const [starter, start] = useState<Channel>()
   const [channel, select] = useState<Channel>(returning ?? 'instagram')
   const [thread, focusThread] = useState('')
@@ -436,20 +438,31 @@ function App() {
           </nav>
           <main className="content">
             <Expiry connections={ws.connections} run={run} />
-            {page !== 'Recovery' && <RunLine ws={ws} open={() => void navigate('Recovery')} />}
-            <div className="line spread heading">
-              <div>
-                <h1>{page}</h1>
-                <p>{pages[page][1]}</p>
+            {page !== 'Recovery' && (
+              <RunLine
+                ws={ws}
+                open={(run) => {
+                  wanted.current = run
+                  void navigate('Recovery')
+                }}
+              />
+            )}
+            {/* Recovery has its own title: its steps replace it. */}
+            {page !== 'Recovery' && (
+              <div className="line spread heading">
+                <div>
+                  <h1>{page}</h1>
+                  <p>{pages[page][1]}</p>
+                </div>
+                <button
+                  className="icon"
+                  aria-label="Refresh"
+                  onClick={() => void run(async () => {}, 'Workspace refreshed.')}
+                >
+                  <RefreshCw size={18} />
+                </button>
               </div>
-              <button
-                className="icon"
-                aria-label="Refresh"
-                onClick={() => void run(async () => {}, 'Workspace refreshed.')}
-              >
-                <RefreshCw size={18} />
-              </button>
-            </div>
+            )}
             {page === 'Channels' ? (
               <Connections
                 connections={ws.connections}
@@ -476,13 +489,16 @@ function App() {
               <Inbox ws={ws} run={run} initial={thread} />
             ) : page === 'Recovery' ? (
               <Recovery
+                key={wanted.current ?? ''}
                 ws={ws}
                 run={run}
+                refresh={() => void run(async () => {}, 'Workspace refreshed.')}
+                start={wanted.current}
                 open={(id) => {
                   focusThread(id)
                   go('Inbox')
                 }}
-                leave={() => go('Automations')}
+                edit={() => void navigate('Automations')}
               />
             ) : (
               <Activity ws={ws} />

@@ -156,8 +156,9 @@ export async function browserApp(t) {
               media_type: 'VIDEO',
               thumbnail_url: 'https://mock.cdninstagram.com/thumb',
               timestamp: '2026-07-01T12:00:00Z',
+              comments_count: 2,
             },
-            // Recent posts for catch up on everything.
+            // Recent posts for Recovery.
             {
               id: '26',
               caption: 'עין חרדלית אחרי הגשם 💧',
@@ -173,6 +174,17 @@ export async function browserApp(t) {
               media_url: 'https://mock.cdninstagram.com/27',
               timestamp: new Date(Date.now() - 3 * 86400000).toISOString(),
               comments_count: 1,
+            },
+          ],
+        })
+      if (pathname.endsWith('/27/comments'))
+        return json({
+          data: [
+            {
+              id: '271',
+              from: { id: '405', username: 'noa.hikes' },
+              text: 'Wow',
+              timestamp: new Date(Date.now() - 3600000),
             },
           ],
         })

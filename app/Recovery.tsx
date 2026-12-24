@@ -1,287 +1,330 @@
-import { useState } from 'react'
-import { History, ScanSearch } from 'lucide-react'
-import {
-  api,
-  date,
-  Dialog,
-  Empty,
-  Icon,
-  names,
-  usable,
-  type Workspace,
-  type Task,
-  type Item,
-  type Thread,
-} from './shared'
-import { day, normalize, windowOpen } from '../supabase/functions/mychats/engine'
-import CatchUp, { type Post } from './CatchUp'
-import CatchUpAll from './CatchUpAll'
-type Scan = { scanned: number; added: number; skipped: number; known: number; more: boolean }
+import { useEffect, useState, type ReactNode } from 'react'
+import { Check, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { api, date, usable, type Item, type Task, type Workspace } from './shared'
+import RecoveryRun, { Bar, Thumb } from './RecoveryRun'
+import { day, isShown, n, OPEN, postsOf, readShare, runsOf, type Post, type Run } from './recoveryData'
 
-function eligibility(event: Item, t: Thread | undefined, events: Item[]) {
-  if (!t) return 'Review thread in the provider inbox'
-  if (t.stopped) return 'Opted out'
-  if (event.status === 'unknown') return 'Uncertain send · reconcile with provider'
-  if (event.status === 'accepted') return 'Provider accepted · verify fulfillment'
-  if (
-    events.some(
-      (other) =>
-        other.thread === event.thread &&
-        other.id !== event.id &&
-        other.kind !== 'public' &&
-        !(other.kind === 'comment' && other.action === 'public') &&
-        other.reply &&
-        ['queued', 'sending', 'accepted', 'unknown'].includes(other.status) &&
-        (Date.parse(other.occurred) >= Date.parse(event.occurred) ||
-          (event.media && other.media === event.media)),
-    )
-  )
-    return 'Related reply found · check thread'
-  if (event.kind === 'comment') {
-    const until = Date.parse(event.occurred) + 7 * day
-    return until <= Date.now()
-      ? 'Comment window expired'
-      : 'Verify unused private reply in Instagram · deadline ' + date(new Date(until).toISOString())
+// What a check is doing, in one line: on the Recovery page and on top of every other one.
+function lineOf(run: Run) {
+  const many = postsOf(run.posts.length)
+  if (run.phase === 'check')
+    return {
+      title: 'Checking ' + many,
+      note: '',
+      pct: (run.posts.reduce((s, b) => s + readShare(b), 0) / run.posts.length) * 100,
+    }
+  if (run.phase === 'review')
+    return { title: 'Checked ' + many, note: 'See who never got an answer. Nothing is sent yet.' }
+  if (run.phase === 'send') {
+    const paused = !run.posts.some((b) => b.status === 'sending')
+    return {
+      title: `${paused ? 'Paused at' : 'Sending'} ${n(run.sent)} of ${n(run.planned)}`,
+      note: '',
+      pct: run.planned ? (run.sent / run.planned) * 100 : 0,
+    }
   }
-  if (!t.last_dm || !windowOpen(t.channel, Date.parse(t.last_dm))) return 'Wait for a new DM'
+  if (!run.planned) return { title: 'Couldn’t check ' + many, note: 'Nothing was sent.' }
+  return {
+    title: `Sent ${n(run.sent)} of ${n(run.planned)}`,
+    note: run.failed ? `${n(run.failed)} couldn’t be sent.` : '',
+  }
+}
+function RunCard({ run, open }: { run: Run; open: () => void }) {
+  const { title, note, pct } = lineOf(run)
   return (
-    'Check current DM context · window ends ' +
-    date(new Date(Date.parse(t.last_dm) + (t.channel === 'tiktok' ? 2 : 1) * day).toISOString())
+    <button className={'runLine' + (pct === undefined ? ' calm' : '')} onClick={open}>
+      <span className="grow">
+        <b>{title}</b>
+        {note && <small>{note}</small>}
+        {pct !== undefined && (
+          <span className="progress" aria-hidden="true">
+            <i style={{ width: Math.round(pct) + '%' }} />
+          </span>
+        )}
+      </span>
+      <span className="go">Open</span>
+    </button>
   )
 }
+// The line on top of the other pages while something runs, waits for the owner or just finished.
+export function RunLine({ ws, open }: { ws: Workspace; open: (run: string) => void }) {
+  const runs = runsOf(ws.batches ?? []).filter(isShown)
+  const run = ['send', 'review', 'check', 'done'].flatMap((p) => runs.filter((r) => r.phase === p))[0]
+  return run ? <RunCard run={run} open={() => open(run.id)} /> : null
+}
+
+// Messages we meant to send and that did not go out, or that Instagram never confirmed.
+const unsent = (events: Item[]) =>
+  events
+    .filter(
+      (e) =>
+        e.outcome === 'open' &&
+        e.kind !== 'manual' &&
+        e.kind !== 'public' &&
+        (e.kind !== 'followup' || e.step === 'final') &&
+        (e.status === 'failed' || e.status === 'unknown' || (e.status === 'skipped' && !!e.reply)),
+    )
+    .sort((a, b) => Date.parse(b.occurred) - Date.parse(a.occurred))
+
+// The posts of the last visit, so the grid is there at once while it loads again.
+let loaded: Post[] = []
+
 export default function Recovery({
   ws,
   run,
+  refresh,
+  start,
   open,
-  leave,
+  edit,
 }: {
   ws: Workspace
   run: Task
-  open: (id: string) => void
-  leave: () => void
+  refresh: () => void
+  // The check the line on another page was tapped for.
+  start?: string
+  open: (thread: string) => void
+  edit: () => void
 }) {
-  const [posts, setPosts] = useState<Post[]>([])
-  const [post, select] = useState('')
-  const [scan, setScan] = useState<Scan>()
-  const [query, find] = useState('')
-  const [filter, show] = useState('review')
-  const [selected, pick] = useState<Item>()
-  const [note, setNote] = useState('')
-  const [outcome, decide] = useState('resolved')
+  const [posts, setPosts] = useState<Post[]>(loaded)
+  const [problem, setProblem] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [view, show] = useState<{ run: string } | 'choose' | 'unsent'>(start ? { run: start } : 'choose')
   const connected = usable(ws.connections.find((c) => c.channel === 'instagram'))
-  const people = new Map(ws.threads.map((t) => [t.id, t]))
-  const items = ws.events
-    .filter(
-      (e) =>
-        // Follow-ups are never answered by hand: one that did not go out is simply not sent.
-        // But a reminder that became the link and may not have gone out, or failed, needs a look.
-        e.kind !== 'manual' &&
-        e.kind !== 'public' &&
-        (e.kind !== 'followup' || (e.step === 'final' && ['unknown', 'failed'].includes(e.status))) &&
-        !['queued', 'sending'].includes(e.status) &&
-        (!post || e.media === post) &&
-        (filter === 'review'
-          ? e.outcome === 'open' && e.status !== 'accepted'
-          : filter === 'closed'
-            ? e.outcome !== 'open'
-            : true) &&
-        normalize([e.body, e.reason, e.media, people.get(e.thread)?.label].join(' ')).includes(
-          normalize(query),
-        ),
+  const load = () => {
+    setLoading(true)
+    setProblem('')
+    api<{ items: Post[] }>('media')
+      .then(({ items }) => setPosts((loaded = items)))
+      .catch((e) => setProblem(e instanceof Error ? e.message : 'Could not load your posts.'))
+      .finally(() => setLoading(false))
+  }
+  useEffect(() => {
+    if (connected) load()
+  }, [connected])
+  const go = (to: typeof view) => {
+    show(to)
+    window.scrollTo(0, 0)
+  }
+  const runs = runsOf(ws.batches ?? [])
+  const current = typeof view === 'object' ? runs.find((r) => r.id === view.run) : undefined
+  const failed = unsent(ws.events)
+  const tools = (
+    <button className="icon" aria-label="Refresh" onClick={refresh}>
+      <RefreshCw size={18} />
+    </button>
+  )
+  const back = () => go('choose')
+  if (current)
+    return (
+      <RecoveryRun
+        key={current.id}
+        ws={ws}
+        task={run}
+        run={current}
+        posts={posts}
+        back={back}
+        tools={tools}
+        edit={edit}
+        unsent={() => go('unsent')}
+      />
     )
-    .sort((a, b) => Date.parse(b.occurred) - Date.parse(a.occurred))
-  const loadPosts = () =>
-    void run(async () => {
-      const { items } = await api<{ items: Post[] }>('media')
-      setPosts(items)
-      if (!items.length) throw Error('No recent posts are visible to this account.')
-    })
-  return (
-    <div className="stack">
-      {connected && ws.batches && (
-        <CatchUpAll ws={ws} run={run} posts={posts} loadPosts={loadPosts} leave={leave} />
-      )}
-      {connected && ws.batches && <CatchUp ws={ws} run={run} posts={posts} loadPosts={loadPosts} />}
-      {/* The server before catch-up: keep the read-only import. */}
-      {!ws.batches && (
-        <section className="panel connect">
-          <h3>Instagram comment history</h3>
-          <p>
-            Scan up to 100 comments from one recent post. Import identifiable requests between one hour
-            and 30 days old for review. This never sends messages or extends a reply window.
-          </p>
-          {!connected ? (
-            <small>Connect Instagram first to access post history.</small>
-          ) : (
-            <div className="line wrap">
-              <button onClick={loadPosts}>Load posts</button>
-              {posts.length > 0 && (
-                <>
-                  <select
-                    className="grow"
-                    aria-label="Post or Reel"
-                    value={post}
-                    onChange={(e) => {
-                      select(e.target.value)
-                      setScan(undefined)
-                    }}
-                  >
-                    <option value="">All captured interactions</option>
-                    {posts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.date?.slice(0, 10)} · {p.caption || p.id}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="primary"
-                    disabled={!post}
-                    onClick={() =>
-                      void run(async () => {
-                        setScan(undefined)
-                        const result = await api<Scan>('discover', { media: post })
-                        setScan(result)
-                        show('review')
-                        find('')
-                      })
-                    }
-                  >
-                    <ScanSearch size={17} /> Scan comments
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-          {scan && (
-            <p>
-              {scan.scanned} scanned · {scan.added} imported · {scan.known} already recorded ·{' '}
-              {scan.skipped} outside scope or unavailable.{' '}
-              {scan.more ? 'Additional pages exist. Only the first page was scanned.' : ''}
-            </p>
-          )}
-        </section>
-      )}
-      <div className="line wrap">
-        <input
-          className="grow"
-          placeholder="Search request, contact, post ID or reason"
-          type="search"
-          value={query}
-          onChange={(e) => find(e.target.value)}
-        />
-        <select onChange={(e) => show(e.target.value)} value={filter} aria-label="Review state">
-          <option value="review">Needs review</option>
-          <option value="closed">Resolved or dismissed</option>
-          <option value="all">All completed attempts</option>
-        </select>
-      </div>
-      <div>
-        <b>
-          {items.length} interactions · {new Set(items.map((e) => e.thread)).size} conversations
-        </b>
-        <small>
-          Latest 500 workspace events. Replies made elsewhere may be missing. Check the native inbox
-          before following up.
-        </small>
-      </div>
-      <section className="panel">
-        {items.length === 0 ? (
-          <Empty title="No matching cases" icon={<History />}>
-            <p>Only captured or imported activity is included.</p>
-          </Empty>
-        ) : (
-          items.map((e) => {
-            const t = people.get(e.thread)
+  if (view === 'unsent')
+    return (
+      <div className="rec">
+        <Back to="Recovery" go={back} tools={tools} />
+        <div>
+          <h2>Couldn’t be sent</h2>
+          <p>Check these in Instagram, then clear them.</p>
+        </div>
+        {!failed.length && <p>Nothing here. Every message went out.</p>}
+        <div className="recRows">
+          {failed.map((e) => {
+            const person = ws.threads.find((t) => t.id === e.thread)
             return (
-              <div className="ruleRow" key={e.id}>
-                {t && <Icon channel={t.channel} />}
-                <div className="grow">
+              <div className="recRow" key={e.id}>
+                <button className="recWho" disabled={!person} onClick={() => open(e.thread)}>
+                  <b>{person ? '@' + person.label : 'Removed contact'}</b>
                   <small>
-                    {t?.label || 'Archived thread'} · {e.kind} · {date(e.occurred)} · {e.status}
+                    <bdi>{e.body || 'No text'}</bdi> · {date(e.occurred)}
                   </small>
-                  <p dir="auto" className="excerpt">
-                    {e.body || 'Non-text interaction'}
-                  </p>
                   <small>
-                    {e.reason} · {eligibility(e, t, ws.events)}
+                    {e.status === 'unknown'
+                      ? 'Instagram didn’t confirm. It probably arrived.'
+                      : (e.reason ?? 'Not sent')}
                   </small>
-                  {e.outcome !== 'open' && (
-                    <small>
-                      {e.outcome} · {e.review_note}
-                    </small>
-                  )}
-                </div>
+                </button>
                 <button
-                  onClick={() => {
-                    pick(e)
-                    setNote(e.review_note || '')
-                    decide(e.outcome === 'open' ? 'resolved' : 'open')
-                  }}
+                  className="text"
+                  aria-label={'Clear ' + (person ? '@' + person.label : 'this one')}
+                  onClick={() =>
+                    void run(async () => {
+                      await api('review', { id: e.id, outcome: 'resolved', note: 'Cleared in Recovery' })
+                    }, 'Cleared.')
+                  }
                 >
-                  Review
+                  Clear
                 </button>
               </div>
             )
-          })
-        )}
-      </section>
-      {selected && (
-        <Dialog title="Review request" onClose={() => pick(undefined)}>
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void run(async () => {
-                await api('review', { id: selected.id, outcome, note })
-                pick(undefined)
-              }, 'Decision recorded. No message sent.')
-            }}
-          >
+          })}
+        </div>
+      </div>
+    )
+  return (
+    <div className="rec">
+      <div className="line spread">
+        <div>
+          <h1>Recovery</h1>
+          <p>Pick a post. We’ll find who never got an answer.</p>
+        </div>
+        {tools}
+      </div>
+      {runs.filter(isShown).map((r) => (
+        <RunCard key={r.id} run={r} open={() => go({ run: r.id })} />
+      ))}
+      {!connected ? (
+        <p className="recNote">Connect Instagram in Channels to see your posts.</p>
+      ) : (
+        <Choose
+          posts={posts}
+          loading={loading}
+          problem={problem}
+          again={load}
+          runs={runs}
+          open={(id) => go({ run: id })}
+          check={(ids) =>
+            void run(async () => {
+              const { run: id } = await api<{ run: string }>('run-start', { posts: ids })
+              go({ run: id })
+            })
+          }
+        />
+      )}
+      {failed.length > 0 && (
+        <button className="recRow recLink" onClick={() => go('unsent')}>
+          <span className="grow">
+            <b>Couldn’t be sent</b>
             <small>
-              {people.get(selected.thread)?.label} · {selected.media ? 'Post ' + selected.media : 'DM'} ·{' '}
-              {date(selected.occurred)}
+              {failed.length === 1
+                ? '1 message needs a look'
+                : n(failed.length) + ' messages need a look'}
             </small>
-            <div className="bubble" dir="auto">
-              {selected.body || 'Non-text interaction'}
-            </div>
-            {selected.reply && (
-              <div>
-                <small>Recorded reply · {selected.status}</small>
-                <div dir="auto" className="bubble sent">
-                  {selected.reply}
-                </div>
-              </div>
-            )}
-            <p>{eligibility(selected, people.get(selected.thread), ws.events)}</p>
-            {people.has(selected.thread) && (
-              <button type="button" onClick={() => open(selected.thread)}>
-                View {names[people.get(selected.thread)!.channel]} thread in Inbox
-              </button>
-            )}
-            <label>
-              Decision
-              <select value={outcome} onChange={(e) => decide(e.target.value)}>
-                <option value="open">Keep open</option>
-                <option value="resolved">Request fulfilled</option>
-                <option value="dismissed">No answer needed</option>
-              </select>
-            </label>
-            <label>
-              Internal note
-              <textarea
-                rows={3}
-                dir="auto"
-                maxLength={500}
-                value={note}
-                required={outcome !== 'open'}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Record the evidence or next step"
-              />
-            </label>
-            <button className="primary">Save decision</button>
-          </form>
-        </Dialog>
+          </span>
+          <ChevronRight size={20} aria-hidden />
+        </button>
       )}
     </div>
+  )
+}
+
+export function Back({ to, go, tools }: { to: string; go: () => void; tools?: ReactNode }) {
+  return (
+    <div className="line spread recBack">
+      <button className="text" onClick={go}>
+        <ChevronLeft size={20} aria-hidden /> {to}
+      </button>
+      {tools}
+    </div>
+  )
+}
+
+const states: Record<string, string> = { ready: 'Checked', sending: 'Sending', paused: 'Paused' }
+function Choose({
+  posts,
+  loading,
+  problem,
+  again,
+  runs,
+  open,
+  check,
+}: {
+  posts: Post[]
+  loading: boolean
+  problem: string
+  again: () => void
+  runs: Run[]
+  open: (run: string) => void
+  check: (ids: string[]) => void
+}) {
+  const [sort, setSort] = useState<'comments' | 'date'>('comments')
+  const [picked, pick] = useState<string[]>([])
+  const busy = new Map(
+    runs.flatMap((r) => r.posts.filter((b) => OPEN.includes(b.status)).map((b) => [b.media, { r, b }])),
+  )
+  const list = posts
+    .filter((p) => (p.comments ?? 0) > 0 || busy.has(p.id))
+    .sort((a, b) =>
+      sort === 'comments'
+        ? (b.comments ?? 0) - (a.comments ?? 0)
+        : Date.parse(b.date) - Date.parse(a.date),
+    )
+  const chosen = picked.filter((id) => list.some((p) => p.id === id) && !busy.has(id))
+  if (problem && !posts.length)
+    return (
+      <div className="recNote" role="alert">
+        <p>{problem}</p>
+        <button onClick={again}>Try again</button>
+      </div>
+    )
+  if (!posts.length && loading)
+    return (
+      <div className="recGrid" role="status" aria-label="Loading your posts">
+        {Array.from({ length: 9 }, (_, i) => (
+          <span key={i} className="recPhoto wait" />
+        ))}
+      </div>
+    )
+  if (!list.length) return <p className="recNote">None of your recent posts has comments yet.</p>
+  return (
+    <>
+      <div className="recSort" role="group" aria-label="Order">
+        <button aria-pressed={sort === 'comments'} onClick={() => setSort('comments')}>
+          Most comments
+        </button>
+        <button aria-pressed={sort === 'date'} onClick={() => setSort('date')}>
+          Newest
+        </button>
+      </div>
+      <div className="recGrid">
+        {list.map((p) => {
+          const now = busy.get(p.id)
+          const on = chosen.includes(p.id)
+          return (
+            <button
+              key={p.id}
+              className="recPost"
+              aria-pressed={now ? undefined : on}
+              onClick={() =>
+                now ? open(now.r.id) : pick(on ? chosen.filter((x) => x !== p.id) : [...chosen, p.id])
+              }
+            >
+              <Thumb src={p.thumbnail}>
+                {now ? (
+                  <span className="recState">{states[now.b.status] ?? 'Checking'}</span>
+                ) : (
+                  <span className="recTick" aria-hidden="true">
+                    <Check size={14} strokeWidth={3} />
+                  </span>
+                )}
+              </Thumb>
+              <b>
+                {n(p.comments ?? 0)} <small>{p.comments === 1 ? 'comment' : 'comments'}</small>
+              </b>
+              <span className="recCap" dir="auto">
+                {p.caption || 'No caption'}
+              </span>
+              <small>{day(p.date)}</small>
+            </button>
+          )
+        })}
+      </div>
+      {chosen.length > 0 && (
+        <Bar>
+          <button className="primary" onClick={() => check(chosen)}>
+            Check {postsOf(chosen.length)}
+          </button>
+        </Bar>
+      )}
+    </>
   )
 }
