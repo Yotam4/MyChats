@@ -31,7 +31,7 @@ const STEP_MS = 45000
 const CHATS = 25
 const FEWER_CHATS = 5
 // A page that keeps failing is tried again each minute, this many times, before the check stops.
-const PAGE_TRIES = 10
+const PAGE_TRIES = 30
 // The list is read again from the top for what moved meanwhile, at most this many times.
 const ROUNDS = 5
 const LOOKUP_GAP = +(Deno.env.get('MYCHATS_LOOKUP_GAP') ?? 500)
@@ -331,7 +331,7 @@ async function check(
   })
   // Only for this step: a short outage must not slow down the rest of the check.
   let small = false
-  let walk: Walk = batch.cursor ? JSON.parse(batch.cursor) : top(oldest, 0)
+  let walk: Walk = batch.cursor?.startsWith('{') ? JSON.parse(batch.cursor) : top(oldest, 0)
   const paced = async <T>(run: () => Promise<T>) => {
     const began = Date.now()
     try {
@@ -352,12 +352,14 @@ async function check(
             small = true
             return read(FEWER_CHATS)
           })
+      // There were chats a moment ago: an empty answer now is a glitch, not proof nothing moved.
+      if (walk.round && !walk.after && !page.chats.length) throw new Transient()
       let unread = 0
       const long = page.chats.filter((c) => c.older)
       if (long.length) {
         const ours = await sql`select distinct t.person from mychats.events e
           join mychats.threads t on t.id=e.thread where e.batch=${batch.id} and e.status='held'
-          and t.account=${account} and t.person = any(${long.map((c) => c.person)})`
+          and e.answered is distinct from 'public' and t.account=${account} and t.person = any(${long.map((c) => c.person)})`
         for (const chat of long.filter((c) => ours.some((o) => o.person === c.person)))
           try {
             chat.last = await paced(() => olderMessage(account, tokens, chat.older!, oldest))
@@ -422,8 +424,8 @@ async function settle(
         status=case when ${!next} then 'ready' else status end,
         unreadable=unreadable+${page.unread},
         dm_check=case when ${!next && page.cut} then 'unavailable' else dm_check end,
-        checked=people-(select count(distinct thread) from mychats.events
-          where batch=${id} and status='held' and answered is null)
+        checked=greatest(0,people-(select count(distinct thread) from mychats.events
+          where batch=${id} and status='held' and answered is null))
       where id=${id}`
     return true
   })

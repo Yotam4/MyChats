@@ -83,8 +83,7 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
       })
       return chatList(url, [...strangers(8, now), long(2001), long(2002)])
     }
-    if (path === 'conv-2001/messages')
-      return Response.json({ error: { code: 100, message: 'Gone' } }, { status: 400 })
+    if (path === 'conv-2001/messages') return Response.json({ data: [] })
     if (path === 'conv-2002/messages') {
       assert.equal(url.searchParams.get('after'), 'p2')
       return Response.json({ data: [{ from: { id: '11' }, created_time: graphTime(now - 10 * 60000) }] })

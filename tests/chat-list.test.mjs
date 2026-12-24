@@ -171,7 +171,7 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
     throw Error('timed out')
   }
   const stuck = await open('84')
-  for (let k = 0; k < 14; k++) await step(stuck)
+  for (let k = 0; k < 34; k++) await step(stuck)
   const failed = await batchOf(stuck)
   assert.equal(failed.status, 'failed')
   assert.match(failed.issue, /didn’t return your chats/)

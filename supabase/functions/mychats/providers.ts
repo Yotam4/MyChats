@@ -699,7 +699,12 @@ export async function olderMessage(
     const last = newestFrom(account, messages)
     if (last !== null) return last
     if (messages.some((m) => graphTime(m.created_time) < since)) return null
-    if (messages.some((m) => !m.from?.id || !Number.isFinite(graphTime(m.created_time)))) break
+    // Nothing back from a page that should have some, or messages without a sender or a date.
+    if (
+      !messages.length ||
+      messages.some((m) => !m.from?.id || !Number.isFinite(graphTime(m.created_time)))
+    )
+      break
     after = page.paging?.next ? page.paging.cursors?.after : undefined
     if (!after) return null
   }
