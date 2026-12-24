@@ -91,6 +91,8 @@ export type Batch = {
   // Set when the catch-up is one post of a "catch up on everything" run.
   run: string | null
   caption: string
+  // The word its caption asks people to comment, if any.
+  asked: string
   posted: string | null
   status:
     | 'waiting'
@@ -116,6 +118,8 @@ export type Batch = {
   since: string | null
   created: string
   finished: string | null
+  // While the check runs: people who already have an answer, and people with none so far.
+  found?: { answered: number; missed: number } | null
   // "status:action" → number of comments, e.g. "accepted:private".
   counts: Record<string, number>
 }

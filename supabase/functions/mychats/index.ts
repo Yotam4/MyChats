@@ -9,6 +9,7 @@ import {
   parseEvents,
   openingOf,
   publicOnly,
+  askedIn,
   finalOf,
   remindOf,
   nudgeOf,
@@ -54,6 +55,7 @@ import {
   startBatch,
   startRun,
   step,
+  type SaveDraft,
 } from './batches.ts'
 import { BOT, click } from './links.ts'
 import { detail, overview } from './stats.ts'
@@ -531,15 +533,18 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
 }
 const DELTA_LIMIT = 500
-// Open catch-ups, every post of the latest run, and the 20 newest single-post ones that ended in the last
+// Open catch-ups, every post of the 5 latest runs and of any still open or just finished, and the 20 newest single-post ones that ended in the last
 // week, with a tally of their replies. An open one is never cut off by the limit.
 async function batches() {
-  return await sql`
-    with latest as (select run from mychats.batches where run is not null order by created desc limit 1),
+  const list = await sql`
+    with latest as (select run from mychats.batches where run is not null and created > now() - interval '30 days'
+      group by run order by max(created) desc limit 5),
+    active as (select distinct run from mychats.batches where run is not null
+      and (finished is null or finished > now() - interval '1 day')),
     shown as (
       select id from mychats.batches
         where status in ('waiting','scanning','checking','ready','sending','paused')
-          or run = (select run from latest)
+          or run in (select run from latest) or run in (select run from active)
       union
       (select id from mychats.batches where finished > now() - interval '7 days' and run is null
         order by created desc limit 20)
@@ -550,9 +555,16 @@ async function batches() {
         select case when e.status='skipped' and e.reason='Catch-up cancelled' and e.reply is not null
             then 'cancelled' else e.status end || ':' || e.action as k,
           count(*)::int as n from mychats.events e
-        where e.batch=b.id group by 1) x), '{}') as counts
+        where e.batch=b.id group by 1) x), '{}') as counts,
+      -- While it reads: how many people already have an answer, and how many have none.
+      case when b.status in ('checking','ready') then (select json_build_object(
+          'answered',count(*) filter (where a), 'missed',count(*) filter (where not a and m))
+        from (select bool_or(answered in ('dm','public')) is true as a, bool_or(answered='none') is true as m
+          from mychats.events where batch=b.id and status='held' group by thread) x) end as found
     from mychats.batches b join shown using(id)
     order by b.created desc`
+  // Captions run to 2,200 letters, and this goes out on every refresh.
+  return list.map((b) => ({ ...b, caption: b.caption.slice(0, 80), asked: askedIn(b.caption) }))
 }
 const catchUp = z
   .object({
@@ -563,20 +575,75 @@ const catchUp = z
     public_texts: z.array(text.max(300)).max(4),
   })
   .refine((o) => !!o.rule_id !== !!o.custom_reply, 'Choose an automation or write a reply.')
-// A run's posts each get the automation the live engine would pick, so only the public reply is set.
+// The automation of one post, written on the Recovery screen.
+function postRule(value: unknown) {
+  const r = parseRule(value)
+  if (r.channel !== 'instagram' || r.trigger !== 'comment' || !r.media)
+    throw new Problem('Choose an automation for this post.')
+  return r as Rule
+}
+// Saves it while the catch-up is sent, on when it should answer new comments too.
+const saveDraft: SaveDraft = async (tx, draft, on) => {
+  const r = draft as RuleInput
+  const account = await liveAccount(tx, r.channel)
+  if (!account) throw new Problem('Check the Instagram connection first.')
+  if (on) await canTap(tx, r.channel, fieldsOf(r).steps)
+  // Someone set one up since this result was opened: two would compete for each comment.
+  const others = (await tx`select * from mychats.rules where enabled and channel='instagram'
+    and trigger='comment' and media=${r.media}`) as unknown as Rule[]
+  const other = others.find((o) => !publicOnly(o) || o.mode !== 'any')
+  if (other)
+    throw new Problem(
+      publicOnly(other)
+        ? '“' + other.name + '” already answers this post with public replies only. Turn it off first.'
+        : 'This post has an automation now. Look at the result again.',
+      409,
+    )
+  const record = { ...columns(tx, r), account, enabled: on }
+  const [row] = r.id
+    ? await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid()
+        where id=${r.id} and revision=${uuid.parse(r.revision)} and not enabled
+          and channel='instagram' and trigger='comment' and media=${r.media} returning id`
+    : await tx`insert into mychats.rules ${tx(record)} returning id`
+  if (!row) throw new Problem('The automation changed. Refresh and try again.', 409)
+  return row.id
+}
+// A run's posts each get the automation the live engine would pick, or the one written for them.
 const runItems = z
   .array(
     z.object({
       id: uuid,
       public_enabled: z.boolean(),
       public_texts: z.array(text.max(300)).max(4),
+      // The automation the owner is setting up on a post none answers yet.
+      draft: z.unknown().optional(),
+      answer: z.boolean().default(false),
+      // The live automations the screen showed, and how many people it said get a message.
+      only: z
+        .array(z.object({ id: uuid, revision: uuid }))
+        .max(100)
+        .optional(),
+      expect: z
+        .object({
+          send: z.number().int().min(0),
+          public: z.number().int().min(0),
+          at: z.iso.datetime({ offset: true }),
+        })
+        .optional(),
+      main: uuid.optional(),
     }),
   )
   .max(50)
   .transform((items) =>
-    items.map(({ id, ...pub }) => ({
+    items.map(({ id, draft, ...rest }) => ({
       id,
-      options: { rule_id: null, custom_reply: null, since: null, live: true, ...pub },
+      options: {
+        rule_id: null,
+        custom_reply: null,
+        since: null,
+        draft: draft ? postRule(draft) : null,
+        ...rest,
+      },
     })),
   )
 function checkInstagramWebhook(login: string | null, verifiedAt: unknown) {
@@ -793,6 +860,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
         .max(50)
         .parse(b.dropped ?? []),
       user.id,
+      saveDraft,
     )
     EdgeRuntime.waitUntil(drain())
     return result

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import {
+  askedIn,
   choose,
   command,
   day,
@@ -897,4 +898,21 @@ test('Choices: each opening button has its own reply and links; old payloads sti
   assert.deepEqual(parseTap('mc:open:' + U), { step: 'open', rule: U, choice: 0 })
   for (const bad of [':10', ':0', ':x', ':1:1']) assert.equal(parseTap('mc:open:' + U + bad), null)
   assert.equal(parseTap('mc:followed:' + U + ':1'), null)
+})
+
+test('The word a caption asks for, and nothing else that looks quoted', () => {
+  for (const [caption, word] of [
+    ['תגיבו ״אל המעיין״ ונשלח לכם קישור', 'אל המעיין'],
+    ['x'.repeat(200) + '\nכתבי לנו בתגובות "חם" ונשלח', 'חם'],
+    ['A great “day” out. Comment “MAP” and we’ll send it', 'MAP'],
+    ['"טבע" לכל המשפחה', 'טבע'],
+    ["Comment below if you're going, it's free", ''],
+    ['כתבו כמה ק"מ הלכתם ב"דרך', ''],
+    ['כתבו לי מה דעתכם על רמה"ג וחרמון"', ''],
+    ['הגיבו ב"חם" ונשלח', 'חם'],
+    ['תגיבו בתגובות את ה"מפה" ונשלח', 'מפה'],
+    ['"..." ואז', ''],
+    ['', ''],
+  ])
+    assert.equal(askedIn(caption), word, caption)
 })

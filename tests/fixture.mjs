@@ -56,6 +56,8 @@ export async function start(t) {
     DB_CONNECTIONS: '1',
     SUPABASE_URL: 'https://test.invalid',
     SUPABASE_ANON_KEY: 'fixture',
+    // No need to hold back a fake Instagram.
+    MYCHATS_LOOKUP_GAP: '0',
   }
   globalThis.Deno = {
     env: { get: (name) => env[name] },

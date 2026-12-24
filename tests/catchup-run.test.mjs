@@ -118,7 +118,7 @@ test('catch up on everything: queued reading, one review, send and control toget
   await settle()
   const started = await api('run-start', { posts: ['41', '42', '43', '44', '45', '46'] })
   assert.deepEqual(started.busy, ['45'])
-  assert.equal((await request('run-start', { posts: ['42'] })).status, 409, 'one run at a time')
+  assert.equal((await request('run-start', { posts: ['42'] })).status, 409, 'one open check per post')
   assert.equal((await request('run-start', { posts: ['99'] })).status, 400, 'only recent posts')
   await settle()
   const run = started.run
@@ -265,9 +265,8 @@ test('catch up on everything: queued reading, one review, send and control toget
   assert.equal(post41.run, run)
   assert.equal(post41.counts['cancelled:private'], 260)
   await api('run-start', { posts: ['42'] })
-  // Once a newer run starts, the old one's posts leave the list: they'd crowd out the
-  // single-post catch-ups.
+  // A newer run hides neither the earlier one nor the single post's own catch-up.
   const later = await api('workspace', {})
-  assert.ok(!later.batches.some((b) => b.run === run))
+  assert.ok(later.batches.some((b) => b.run === run))
   assert.ok(later.batches.some((b) => b.id === single))
 })

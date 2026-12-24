@@ -12,12 +12,24 @@ import {
   media as recentMedia,
   type Tokens,
 } from './providers.ts'
-import { finishBatches, firstMessage, markRevoked, readSecret, sql, type DB } from './store.ts'
+import {
+  claimTurn,
+  finishBatches,
+  firstMessage,
+  markRevoked,
+  readSecret,
+  sql,
+  type DB,
+} from './store.ts'
 
 // Meta allows a private reply within 7 days of a comment. Leave time for the queue to reach it.
 export const PRIVATE_AGE = 7 * day - 3 * 3600000
 const STEP_MS = 45000
 const CHECKS_PER_STEP = 100
+// DM histories read at the same time. Instagram allows 2 of these calls a second per account, so
+// a group never takes less than this for each person in it.
+const LOOKUPS = 4
+const LOOKUP_GAP = +(Deno.env.get('MYCHATS_LOOKUP_GAP') ?? 500)
 const SAMPLE = 50
 export const OPEN = ['waiting', 'scanning', 'checking', 'ready', 'sending', 'paused']
 // Posts of one run read at the same time. The rest wait their turn.
@@ -32,10 +44,25 @@ export type Options = {
   public_texts: string[]
   // Catch up on everything: each comment gets the automation the live engine would pick for it.
   live?: boolean
+  // A post no live automation answers: the automation the owner is setting up for it. Sending
+  // saves it, and turns it on when `answer` is set.
+  draft?: Rule | null
+  answer?: boolean
+  // The live automations whose messages the result showed for this post, with their versions:
+  // sending through any other is refused. Left out (older open tabs): no such check.
+  only?: { id: string; revision: string }[]
+  // What the result showed, and when: sending never reaches more of the people there were then.
+  expect?: { send: number; public: number; at: string }
+  // The automation the "comment again" texts are about: only its people are asked to.
+  main?: string
 }
-export type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
+// Saves a post's new automation while its catch-up is sent (index.ts owns automations).
+export type SaveDraft = (tx: DB, draft: Rule, on: boolean) => Promise<string>
+export type Group =
+  'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'late' | 'repeat' | 'before'
 type Row = {
   id: string
+  created: Date
   thread: string
   label: string
   body: string
@@ -93,7 +120,7 @@ export async function startRun(posts: string[], actor: string) {
   if (chosen.length > RUN_POSTS) throw new Problem('Choose up to ' + RUN_POSTS + ' posts.')
   const link = await instagram(sql)
   const tokens = await readSecret<Tokens>(sql, link.token_secret)
-  let owned: { id: string; comments: number; caption: string; date: string }[]
+  let owned: { id: string; comments: number; full: string; date: string }[]
   try {
     owned = await recentMedia(link.account, tokens)
   } catch (error) {
@@ -104,14 +131,10 @@ export async function startRun(posts: string[], actor: string) {
   if (chosen.some((id) => !found.has(id))) throw new Problem('Choose recent posts from this account.')
   const input = chosen.map((media, place) => {
     const item = found.get(media)!
-    return { media, place, total: item.comments, caption: item.caption ?? '', posted: item.date || null }
+    return { media, place, total: item.comments, caption: item.full ?? '', posted: item.date || null }
   })
   return await sql.begin(async (tx) => {
-    // One run at a time: two taps of Start must not open two.
-    await tx`select pg_advisory_xact_lock(hashtext('mychats.run'))`
-    const [open] =
-      await tx`select 1 from mychats.batches where run is not null and status = any(${OPEN})`
-    if (open) throw new Problem('A catch-up on everything is already open.', 409)
+    // A post is in one open catch-up at most (one_open_batch), so two taps of Check open one.
     const [{ run }] = await tx`select gen_random_uuid() as run`
     const added = await tx`
       insert into mychats.batches(media,created_by,total,status,run,created,caption,posted)
@@ -126,23 +149,17 @@ export async function startRun(posts: string[], actor: string) {
   })
 }
 
-// Let waiting posts start while fewer than AT_ONCE of their run are reading.
+// Let waiting posts start while fewer than AT_ONCE are reading, across every run.
 async function promote() {
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext('mychats.promote'))`
     // Rows locked in id order, as pause, resume, cancel and send lock them.
     await tx`select id from mychats.batches where status='waiting' order by id for update`
     await tx`
-      with active as (
-        select run,count(*) as n from mychats.batches
-        where run is not null and status in ('scanning','checking') group by run
-      ), turn as (
-        select w.id,row_number() over (partition by w.run order by w.created,w.id) as place,
-          coalesce(a.n,0) as reading
-        from mychats.batches w left join active a using(run) where w.status='waiting'
-      )
-      update mychats.batches b set status='scanning' from turn
-      where b.id=turn.id and turn.place <= ${AT_ONCE} - turn.reading and b.status='waiting'`
+      update mychats.batches set status='scanning' where status='waiting' and id in (
+        select id from mychats.batches where status='waiting' order by created,id
+        limit greatest(0, ${AT_ONCE}::int - (select count(*) from mychats.batches
+          where run is not null and status in ('scanning','checking'))))`
   })
 }
 
@@ -153,9 +170,16 @@ const retryable = (error: unknown) =>
   error instanceof Throttled || error instanceof Transient || !(error instanceof Problem)
 // One worker at a time per batch, for at most one step.
 async function lease(id: string) {
-  const [batch] = await sql`update mychats.batches set lease=now()+interval '150 seconds'
-    where id=${id} and status in ('scanning','checking') and (lease is null or lease<now()) returning *, lease::text as lease_key`
-  return batch
+  return await sql.begin(async (tx) => {
+    // DM histories are read for one post at a time, so the pace holds for the whole account.
+    await tx`select pg_advisory_xact_lock(hashtextextended('mychats.lease', 0))`
+    const [batch] = await tx`update mychats.batches b set lease=now()+interval '90 seconds'
+      where id=${id} and status in ('scanning','checking') and (lease is null or lease<now())
+        and (status='scanning' or not exists(select 1 from mychats.batches o
+          where o.id<>b.id and o.status='checking' and o.lease>now()))
+      returning *, lease::text as lease_key`
+    return batch
+  })
 }
 async function fail(id: string, issue: string) {
   await sql.begin(async (tx) => {
@@ -223,21 +247,26 @@ async function scan(
       ]
     })
     const stopped = await sql.begin(async (tx) => {
+      // One thread per person. Before the batch, in the order a live comment locks them.
+      const people = await tx`
+        insert into mychats.threads as t(channel,account,person,label,destination,updated)
+          select distinct on(person) 'instagram',${account},person,label,person,occurred
+            from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
+              as x(person text,label text,external text,occurred timestamptz)
+            order by person,occurred desc,external
+          on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated)
+          returning id,person`
       // The owner may have cancelled while this page was read: lock the batch and check.
       const [current] = await tx`select status from mychats.batches where id=${batch.id} for update`
       if (current?.status !== 'scanning') return true
-      // One thread per person. Comments seen before (e.g. skipped while sending was down)
+      // Comments seen before (e.g. skipped while sending was down)
       // join this catch-up; anything already answered or in flight stays as it is.
       await tx`
         with input as (
           select * from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
             as x(person text,label text,external text,body text,occurred timestamptz,answered text)
         ), people as (
-          insert into mychats.threads as t(channel,account,person,label,destination,updated)
-          select distinct on(person) 'instagram',${account},person,label,person,occurred
-            from input order by person,occurred desc,external
-          on conflict(channel,account,person) do update set updated=greatest(t.updated,excluded.updated)
-          returning id,person
+          select * from jsonb_to_recordset(${JSON.stringify(people)}::text::jsonb) as p(id uuid,person text)
         )
         insert into mychats.events as e(thread,external,kind,media,body,occurred,status,batch,answered)
           select p.id,i.external,'comment',${batch.media},i.body,i.occurred,'held',${batch.id},i.answered
@@ -245,7 +274,7 @@ async function scan(
         on conflict(thread,kind,external) do update
           set status='held',batch=${batch.id},answered=excluded.answered,reason=null,reply=null,
             action='private',outcome='open',review_note=null
-          where e.status in ('skipped','held') and (e.batch is null or e.batch not in
+          where e.status in ('skipped','held') and (e.batch is null or e.batch=${batch.id} or e.batch not in
             (select id from mychats.batches where status = any(${OPEN})))`
       await tx`update mychats.batches set scanned=scanned+${page.items.length},cursor=${page.after ?? null}
         where id=${batch.id}`
@@ -272,8 +301,7 @@ async function check(
     select t.id,t.person,min(e.occurred) as first from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${batch.id} and e.status='held' and e.answered is null
     group by t.id,t.person order by max(e.occurred) desc limit ${CHECKS_PER_STEP}`
-  for (const person of people) {
-    if (Date.now() >= deadline) return
+  const look = async (person: (typeof people)[number]) => {
     let last: number | null = null
     if (batch.dm_check === 'ok') {
       try {
@@ -287,7 +315,7 @@ async function check(
           const [row] = await sql`update mychats.events set attempts=attempts+1
             where batch=${batch.id} and thread=${person.id} and status='held' and answered is null
             returning attempts`
-          if (row && row.attempts < LOOKUP_TRIES) continue
+          if (row && row.attempts < LOOKUP_TRIES) return
           await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
         } else if (error instanceof Rejected && PERMISSION.has(error.code)) {
           // Instagram will not show DM history at all: the rest relies on MyChats and
@@ -304,6 +332,17 @@ async function check(
         and extract(epoch from occurred)*1000 < ${last}::float8 then 'dm' else 'none' end
       where batch=${batch.id} and thread=${person.id} and status='held' and answered is null`
     await sql`update mychats.batches set checked=checked+1 where id=${batch.id}`
+  }
+  for (let i = 0; i < people.length; i += LOOKUPS) {
+    if (Date.now() >= deadline) return
+    const group = people.slice(i, i + LOOKUPS)
+    const began = Date.now()
+    const results = await Promise.allSettled(group.map(look))
+    // Everyone in the group is recorded before a rate limit or revoked access stops the step.
+    const stop = results.find((r) => r.status === 'rejected')
+    if (stop) throw stop.reason
+    const early = began + group.length * LOOKUP_GAP - Date.now()
+    if (batch.dm_check === 'ok' && early > 0) await new Promise((done) => setTimeout(done, early))
   }
   if (people.length < CHECKS_PER_STEP)
     await sql`update mychats.batches set status='ready' where id=${batch.id} and status='checking'
@@ -326,15 +365,18 @@ export async function advance(deadline = Date.now() + STEP_MS) {
 
 async function rows(db: DB, id: string) {
   return (await db`
-    select e.id,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
+    select e.id,e.created,e.thread,t.label,e.body,e.occurred,e.answered,t.stopped,t.paused,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.reply is not null
         and o.status in ('queued','sending','accepted','unknown')
         -- A public reply on its own is no DM: live, they would still get one.
         and not (o.kind='comment' and o.action='public' and o.batch is null)
         and ((o.kind in ('comment','public') and o.media=e.media)
-          or (o.kind not in ('comment','public') and o.created>e.occurred))) as mychats,
+          or (o.kind not in ('comment','public') and o.created>e.occurred))
+        -- "Comment again" answers what came before it, not the comment they then wrote.
+        and not (o.action='public' and o.batch is not null and e.occurred>coalesce(o.claimed,o.created))) as mychats,
       exists(select 1 from mychats.events o where o.thread=e.thread and o.id<>e.id and o.media=e.media
-        and o.action='public' and o.status in ('queued','sending','accepted','unknown')) as shown
+        and o.action='public' and o.status in ('queued','sending','accepted','unknown')
+        and not (o.batch is not null and e.occurred>coalesce(o.claimed,o.created))) as shown
     from mychats.events e join mychats.threads t on t.id=e.thread
     where e.batch=${id} and e.status='held'
     order by e.occurred desc, e.id`) as unknown as Row[]
@@ -344,6 +386,15 @@ async function ruleFor(db: DB, options: Options) {
   if (!rule) throw new Problem('Choose an automation or write a reply.')
   return rule as unknown as RuleRow
 }
+const CHANGED = 'Something changed since you looked. Check the result again, then send.'
+async function ownRule(db: DB, options: Options) {
+  const rule = options.draft ? (options.draft as RuleRow) : await ruleFor(db, options)
+  if (publicOnly(rule)) throw new Problem('This automation sends no DM. Choose another one.')
+  // People tap the opening message's button: an automation that is off would ignore them.
+  if (rule.steps?.open && !rule.enabled && !options.draft)
+    throw new Problem('Turn this automation on first: people will tap its button.')
+  return rule
+}
 // Which automation answers a comment, or undefined when none would.
 async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
   if (options.custom_reply) return () => null
@@ -351,7 +402,7 @@ async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
     // The same pick as a live comment: a rule for this post first, then one for any post.
     const rules = (await db`select * from mychats.rules where enabled and channel='instagram'
       and trigger='comment' and (media='' or media=${media})`) as unknown as RuleRow[]
-    return (row) => {
+    const engine: Pick = (row) => {
       const rule = choose(rules, {
         channel: 'instagram',
         account: '',
@@ -367,12 +418,14 @@ async function chooser(db: DB, media: string, options: Options): Promise<Pick> {
       // A catch-up sends the DMs people missed: a comment that gets no DM live gets none here.
       return rule && !publicOnly(rule) ? rule : undefined
     }
+    // The post's own automation, being set up now, goes first.
+    if (!options.draft && !options.rule_id) return engine
+    const own = await ownRule(db, options)
+    const pick: Pick = (row) => (matches(own, row.body) ? own : engine(row))
+    pick.owner = () => own
+    return pick
   }
-  const rule = await ruleFor(db, options)
-  if (publicOnly(rule)) throw new Problem('This automation sends no DM. Choose another one.')
-  // People tap the opening message's button: an automation that is off would ignore them.
-  if (rule.steps?.open && !rule.enabled)
-    throw new Problem('Turn this automation on first: people will tap its button.')
+  const rule = await ownRule(db, options)
   const pick: Pick = (row) => (matches(rule, row.body) ? rule : undefined)
   pick.owner = () => rule
   return pick
@@ -385,6 +438,13 @@ function decide(
   skip: Set<string> = new Set(),
   now = Date.now(),
 ): Decision[] {
+  // One shown as getting a DM, with nobody too old, keeps it a little past our own limit: Meta
+  // allows it for 3 h more, and the owner saw no public reply to send instead.
+  const seen = options.expect && !options.expect.public ? Date.parse(options.expect.at) : null
+  const tooOld = (at: number) =>
+    now - at > PRIVATE_AGE &&
+    !(seen !== null && seen - at <= PRIVATE_AGE && now - at <= PRIVATE_AGE + 1800000)
+  const main = options.rule_id ?? options.draft?.id ?? options.main
   const since = options.since ? Date.parse(options.since) : null
   const taken = new Set<string>()
   const publicly = new Set(all.filter((r) => r.answered === 'public').map((r) => r.thread))
@@ -407,10 +467,12 @@ function decide(
       if (chosen && skip.has(row.thread + ':' + chosen.id))
         return ['repeat', 'Gets this DM on another post']
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
+      // The "comment again" reply names the main automation's word, not theirs.
+      if (tooOld(at) && main && chosen && chosen.id !== main)
+        return ['late', 'Older than 7 days, asked for something else']
       taken.add(row.thread)
-      if (now - at > PRIVATE_AGE && row.shown)
-        return ['publicly', 'Already answered under another comment']
-      if (now - at > PRIVATE_AGE)
+      if (tooOld(at) && row.shown) return ['publicly', 'Already answered under another comment']
+      if (tooOld(at))
         return options.public_enabled
           ? ['public', 'Public reply']
           : ['public', 'Older than 7 days, public reply is off']
@@ -464,6 +526,38 @@ function summary(decisions: Decision[]) {
       })
   }
   return groups
+}
+
+// The automations a plan answers with, the one with most people first.
+function used(decisions: Decision[]) {
+  const all = new Map<string, { id: string; revision: string; send: number }>()
+  for (const { group, rule } of decisions) {
+    if (!rule || (group !== 'send' && group !== 'public')) continue
+    const r = all.get(rule.id) ?? { id: rule.id, revision: rule.revision, send: 0 }
+    if (group === 'send') r.send++
+    all.set(rule.id, r)
+  }
+  return [...all.values()].sort((a, b) => b.send - a.send)
+}
+// The same decisions as people, one place each: missed (gets a DM or a public reply), already
+// answered, or didn't ask for it.
+function people(decisions: Decision[]) {
+  const best = new Map<string, number>()
+  const rank = (g: Group) =>
+    g === 'send' || g === 'public'
+      ? 2
+      : g === 'answered' || g === 'publicly' || g === 'repeat'
+        ? 1
+        : g === 'late'
+          ? 0.5
+          : 0
+  for (const d of decisions) best.set(d.row.thread, Math.max(best.get(d.row.thread) ?? 0, rank(d.group)))
+  const all = [...best.values()]
+  return {
+    missed: all.filter((x) => x === 2).length,
+    answered: all.filter((x) => x === 1).length,
+    other: all.filter((x) => x === 0).length,
+  }
 }
 
 function single(batch: Record<string, any>) {
@@ -581,13 +675,21 @@ async function runBatches(db: DB, run: string, lock = false) {
   return list as unknown as { id: string; media: string; status: string }[]
 }
 type Item = { id: string; options: Options }
+// A post answers with its own new automation (a draft, or `rule_id` once saved), then like the live
+// engine. A draft without an id yet still counts as this post's own (see `once`).
+const withRules = ({ id, options }: Item): Options => ({
+  ...options,
+  live: true,
+  draft: options.draft ? { ...options.draft, id: options.draft.id ?? id } : null,
+})
 // Every chosen post's plan, with each person's DM from an automation counted once.
 async function planRun(db: DB, run: string, items: Item[], lock = false) {
   const all = await runBatches(db, run, lock)
   if (items.some((item) => !all.some((b) => b.id === item.id)))
     throw new Problem('Refresh the workspace.', 409)
   const plans = []
-  for (const item of items) plans.push(await planOf(db, item.id, { ...item.options, live: true }))
+  const plain = items.map(withRules)
+  for (const [i, item] of items.entries()) plans.push(await planOf(db, item.id, plain[i]))
   // A post that gave someone's DM away decides again, so their other comment there can get
   // another automation's DM. Each pass only adds pairs, so this ends.
   const skips = plans.map(() => new Set<string>())
@@ -597,7 +699,7 @@ async function planRun(db: DB, run: string, items: Item[], lock = false) {
     plans.forEach((p, i) => {
       if (!moved[i].size) return
       for (const k of moved[i]) skips[i].add(k)
-      p.decisions = decide(p.all, p.pick, { ...items[i].options, live: true }, skips[i])
+      p.decisions = decide(p.all, p.pick, plain[i], skips[i])
     })
   }
   return { all, plans }
@@ -606,34 +708,109 @@ async function planRun(db: DB, run: string, items: Item[], lock = false) {
 // Kept posts are planned together, as the send will be; each dropped one on its own.
 export async function previewRun(run: string, items: Item[], dropped: string[] = []) {
   const kept = items.filter((i) => !dropped.includes(i.id))
-  const previews: Record<string, { status: string; groups: ReturnType<typeof summary> }> = {}
+  const previews: Record<
+    string,
+    {
+      status: string
+      groups: ReturnType<typeof summary>
+      people: ReturnType<typeof people>
+      // The automations that answer here, and how many get each one's DM.
+      rules: { id: string; revision: string; send: number }[]
+    }
+  > = {}
+  // A little early: a comment saved just now may not be visible yet.
+  const [{ at }] = await sql`select now()-interval '2 seconds' as at`
   const show = (plans: { batch: Record<string, any>; decisions: Decision[] }[]) => {
     for (const { batch, decisions } of plans)
-      previews[batch.id] = { status: batch.status, groups: summary(decisions) }
+      previews[batch.id] = {
+        status: batch.status,
+        groups: summary(decisions),
+        people: people(decisions),
+        rules: used(decisions),
+      }
   }
   if (kept.length) show((await planRun(sql, run, kept)).plans)
   for (const item of items.filter((i) => dropped.includes(i.id)))
     show((await planRun(sql, run, [item])).plans)
-  return { previews }
+  return { previews, at }
 }
 // Sends every chosen post in one go and cancels the posts the owner dropped. Each post's
 // groups are decided again now: a comment that turned 7 days old while the review waited
 // gets the public reply (if on) instead of a DM.
-export async function confirmRun(run: string, items: Item[], dropped: string[], actor: string) {
+export async function confirmRun(
+  run: string,
+  items: Item[],
+  dropped: string[],
+  actor: string,
+  saveDraft?: SaveDraft,
+) {
   if (!items.length) throw new Problem('Keep at least one post, or cancel the catch-up.')
   if (items.some((i) => dropped.includes(i.id))) throw new Problem('A post is both kept and dropped.')
   return await confirming(() =>
     sql.begin(async (tx) => {
       for (const item of items) checkTexts(item.options)
+      // Claims lock events, then automations: take their turn before changing an automation.
+      if (items.some((i) => i.options.draft)) await claimTurn(tx)
       // Locked in one order, the same as pause, resume and cancel.
-      const { all, plans } = await planRun(tx, run, items, true)
+      const mine = new Map((await runBatches(tx, run, true)).map((b) => [b.id, b.media]))
+      const ready: Item[] = []
+      for (const { id, options } of items) {
+        const { draft, answer, ...rest } = options
+        if (draft && draft.media !== mine.get(id)) throw new Problem('Refresh the workspace.', 409)
+        ready.push({
+          id,
+          options: { ...rest, answer, ...(draft && { rule_id: await saveDraft!(tx, draft, !!answer) }) },
+        })
+      }
+      // Comments that joined after the owner looked are new ones: answered with the rest when new
+      // comments are, or left for the next check.
+      for (const { id, options } of ready)
+        if (options.expect && !options.answer)
+          await tx`update mychats.events set batch=null,answered=null,status='skipped',reason='No matching rule'
+            where batch=${id} and status='held' and created>${options.expect.at}`
+      // Every automation shown is still the one that was shown.
+      // (A post's own new automation was just saved, so it has a new version.)
+      const shown = new Map(
+        ready.flatMap((i) =>
+          (i.options.only ?? [])
+            .filter((o) => o.id !== i.options.rule_id)
+            .map((o): [string, string] => [o.id, o.revision]),
+        ),
+      )
+      if (shown.size) {
+        const now =
+          await tx`select id,revision from mychats.rules where enabled and id = any(${[...shown.keys()]}::uuid[])`
+        if (now.filter((r) => shown.get(r.id) === r.revision).length < shown.size)
+          throw new Problem(CHANGED, 409)
+      }
+      const { all, plans } = await planRun(tx, run, ready, true)
       const named = new Set([...items.map((i) => i.id), ...dropped])
       // Every open post is either sent or dropped on purpose: never one the owner didn't see.
       if (all.some((b) => OPEN.includes(b.status) && !named.has(b.id)))
         throw new Problem('The catch-up changed. Refresh and review it again.', 409)
       const totals = { private: 0, public: 0, skipped: 0 }
       for (const [i, { batch, decisions }] of plans.entries()) {
-        const result = await apply(tx, batch, { ...items[i].options, live: true }, decisions, actor)
+        const { options } = ready[i]
+        // Fewer is fine (someone was answered meanwhile), and a DM may have become a public reply.
+        const seen = options.expect
+        const then = decisions.filter((d) => !seen || +new Date(d.row.created) <= Date.parse(seen.at))
+        const count = (g: Group) => then.filter((d) => d.group === g).length
+        if (
+          seen &&
+          (count('send') > seen.send || count('send') + count('public') > seen.send + seen.public)
+        )
+          throw new Problem(CHANGED, 409)
+        if (
+          options.only &&
+          used(decisions).some(
+            (r) =>
+              r.id !== options.rule_id &&
+              !options.only!.some((o) => o.id === r.id && o.revision === r.revision),
+          )
+        )
+          throw new Problem(CHANGED, 409)
+        if (options.public_enabled) await answersAgain(tx, batch.media, options, decisions)
+        const result = await apply(tx, batch, options, decisions, actor)
         totals.private += result.private
         totals.public += result.public
         totals.skipped += result.skipped
@@ -643,6 +820,22 @@ export async function confirmRun(run: string, items: Item[], dropped: string[], 
       return totals
     }),
   )
+}
+// A public reply asks people to comment again, because their comment is too old for a DM. That is
+// only true while a live automation would answer that new comment with a DM.
+async function answersAgain(db: DB, media: string, options: Options, decisions: Decision[]) {
+  const old = decisions.filter((d) => d.group === 'public')
+  if (!old.length) return
+  const live = await chooser(db, media, {
+    ...options,
+    rule_id: null,
+    custom_reply: null,
+    live: true,
+  })
+  if (old.some((d) => !live(d.row)))
+    throw new Problem(
+      'Turn on “Answer new comments” first. Without it, people who comment again get no DM.',
+    )
 }
 async function cancelIn(tx: DB, ids: string[]) {
   await tx`update mychats.batches set status='cancelled',finished=now() where id = any(${ids}::uuid[])`

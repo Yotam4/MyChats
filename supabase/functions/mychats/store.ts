@@ -112,17 +112,26 @@ export async function ingest(events: Inbound[]) {
     const lateAfter = await replyWindow(tx)
     for (const ev of events) {
       const [link] =
-        await tx`select account from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
+        await tx`select account,label from mychats.channels where channel=${ev.channel} and token_secret is not null and account=${ev.account} for share`
       if (!link || ev.time > Date.now() + 60000 || ev.time < Date.now() - 7 * day) continue
+      const live = async () => {
+        const rules =
+          (await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`) as unknown as Rule[]
+        // People also talk to each other under a comment: only a keyword answers there.
+        return ev.nested ? rules.filter((r) => r.mode !== 'any') : rules
+      }
+      // A reply under a comment that asks for nothing (or is our own) leaves no trace.
+      if (ev.nested && ('@' + ev.label.toLowerCase() === link.label || !choose(await live(), ev)))
+        continue
       const [thread] =
         await tx`insert into mychats.threads as t(channel,account,person,label,destination)
      values(${ev.channel},${ev.account},${ev.person},${ev.label},${ev.destination})
      on conflict(channel,account,person) do update set label=case when excluded.label=excluded.person then t.label else excluded.label end returning *`
       const [prev] =
         await tx`select id,status from mychats.events where thread=${thread.id} and kind=${ev.kind} and external=${ev.external}`
-      if (prev?.status === 'held' && Date.now() - ev.time <= lateAfter) {
-        // Still waiting in a catch-up nobody confirmed, and recent enough to answer live:
-        // answer it live. A late duplicate of an old comment stays with the catch-up.
+      if (prev?.status === 'held' && Date.now() - ev.time <= lateAfter && choose(await live(), ev)) {
+        // Still waiting in a catch-up nobody confirmed, recent enough and with an automation:
+        // answer it live. Any other late duplicate stays with the catch-up.
         const [taken] =
           await tx`delete from mychats.events where id=${prev.id} and status='held' returning id`
         if (!taken) continue
@@ -152,9 +161,7 @@ export async function ingest(events: Inbound[]) {
       }
       // A typed button title counts as the tap.
       if (!held && ev.kind === 'dm' && ev.body && (await typedTap(tx, ev, thread.id))) continue
-      const rules =
-        await tx`select * from mychats.rules where enabled and channel=${ev.channel} and account=${ev.account} and updated<=${new Date(ev.time)}`
-      const match = choose(rules as unknown as Rule[], ev)
+      const match = choose(await live(), ev)
       let reason = held ?? (!ev.body ? 'Non-text message' : !match ? 'No matching rule' : null)
       // Only a public reply, no DM. After one, a comment that asks for a DM still gets it.
       const only = !!match && publicOnly(match)
@@ -162,6 +169,17 @@ export async function ingest(events: Inbound[]) {
         const [already] =
           await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and (action='private' or ${only}::boolean) and status in ('queued','sending','accepted','unknown') limit 1`
         if (already) reason = 'Already replied on this media'
+      }
+      if (reason === 'No matching rule' && ev.kind === 'comment') {
+        // The post is being caught up right now: this comment joins, or it would be missed again.
+        const [open] = await tx`select id,status from mychats.batches where media=${ev.media}
+          and status in ('waiting','scanning','checking','ready') for share`
+        if (open) {
+          await tx`insert into mychats.events(thread,external,kind,media,body,occurred,status,batch,answered)
+            values(${thread.id},${ev.external},'comment',${ev.media},${ev.body},${new Date(ev.time)},'held',${open.id},
+              ${open.status === 'ready' ? 'none' : null})`
+          continue
+        }
       }
       if (only) {
         // One that gets no public reply needs nothing from the owner: it stays out of review.
@@ -486,6 +504,32 @@ async function claim(lateAfter: number, catchUp: boolean) {
       const [quota] =
         await tx`select count(*) as count from mychats.events where thread=${thread.id} and status in ('accepted','sending','unknown') and claimed>now()-interval '48 hours'`
       if (+quota.count >= 10) reason = 'TikTok reply limit'
+    }
+    // A catch-up DM that waited until its comment turned 7 days old: they get the "comment again"
+    // reply instead, when the owner turned it on, unless they already have a public one there.
+    if (reason === 'Reply expired' && event.batch && event.kind === 'comment') {
+      const [turned] = await tx`
+        update mychats.events e set action='public',reply=b.public_texts[1+floor(random()*cardinality(b.public_texts))::int],
+          step=null,message=null,attempts=0,next_attempt=null,reason=null
+        from mychats.batches b where e.id=${event.id} and b.id=e.batch and b.public_enabled
+          and cardinality(b.public_texts) > 0
+          and exists(select 1 from mychats.rules r where r.id=e.rule_id and r.enabled)
+          and not exists(select 1 from mychats.events o where o.thread=e.thread and o.media=e.media
+            and o.id<>e.id and o.action='public' and o.status in ('queued','sending','accepted','unknown'))
+        returning e.id`
+      if (turned) return false
+    }
+    // They commented again before our "comment again" went out, and the DM is on its way.
+    if (event.batch && event.action === 'public' && !reason) {
+      const [dm] =
+        await tx`select 1 from mychats.events where thread=${event.thread} and media=${event.media}
+        and id<>${event.id} and kind='comment' and action='private' and reply is not null
+        and status in ('queued','sending','accepted','unknown') limit 1`
+      if (dm) {
+        await tx`update mychats.events set status='skipped',reason='They already got the DM',reply=null,
+          outcome='resolved',review_note='Catch-up: they already got the DM',finished=now() where id=${event.id}`
+        return false
+      }
     }
     if (reason) {
       // A follow-up or public reply that is not sent needs no review: it was only ever a maybe.

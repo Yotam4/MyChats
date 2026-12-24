@@ -402,32 +402,60 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(seen.sends.at(-1).recipient, 'chat')
     assert.equal(seen.sends.length, 3)
   })
-  await t.test('Catch up on a post: check, review, send once', async () => {
+  await t.test('Recovery on one post: pick, check, write the DM, send once', async () => {
     const { advance } = await import('../../supabase/functions/mychats/batches.ts')
+    const live = await sql`update mychats.rules set enabled=false where enabled and channel='instagram'
+      and trigger='comment' returning id`
+    await sql`update mychats.rules set media='99' where media='25'`
     await click('Recovery')
-    await click('Choose a post')
-    await field('Post or Reel to catch up on').selectOption('25')
-    await click('Check comments')
-    await visible('Checking who still needs a reply')
+    await page.locator('.recPost').filter({ hasText: 'Hidden spring' }).click()
+    await click('Check 1 post')
+    await visible('Checking who’s still waiting')
     // The one-minute worker checks DM history.
     await advance()
     await click('Refresh')
-    await visible('Invite older commenters to DM')
-    await page.getByLabel('Reply with').selectOption({ label: 'Any comment, my own reply' })
-    await page.getByRole('textbox', { name: /^Private reply/ }).fill('Sorry for the wait! Here it is')
-    await visible('Old question')
-    await page.getByRole('button', { name: /Older than 7 days/ }).click()
-    await visible('Where is this?')
-    await visible('Confirm and send 2')
-    assert.equal(seen.sends.length, 3, 'nothing is sent before confirm')
-    await click('Confirm and send 2')
-    assert.equal(seen.sends.at(-1).recipient.comment_id, '123')
-    assert.equal(seen.sends.at(-1).message.text, 'Sorry for the wait! Here it is')
-    assert.equal(seen.publicReplies.length, 1)
+    await visible('2 people never got an answer')
+    // Nothing is made up: no message, no send.
+    assert.ok(await btn('Write the DM first').isDisabled())
+    for (const word of ['question', 'where']) {
+      await field('They comment').fill(word)
+      await page.keyboard.press('Enter')
+    }
+    await click('Write the DM')
+    await field('Message').fill('Sorry for the wait! Here it is')
+    await field('Link').fill('example.com/spring')
+    await click('Save')
+    await visible('A button needs both a name and a link')
+    await field('Button (optional)').fill('Open')
+    await click('Save')
+    await visible('1 gets a public reply')
+    // Without an automation nobody is asked to comment again.
+    await page.getByRole('switch', { name: 'Answer new comments too' }).click()
+    await visible('Off, because new comments aren’t answered')
+    await btn('Send to 1 person').waitFor()
+    await page.getByRole('switch', { name: 'Answer new comments too' }).click()
+    // Another page and back: nothing written is lost.
+    await click('Automations')
+    await page.locator('.runLine').click()
+    await visible('Sorry for the wait! Here it is')
+    assert.equal(seen.sends.length, 3, 'nothing is sent before the button')
+    await click('Send to 2 people')
     await advance()
     await click('Refresh')
-    await visible('All 2 replies sent')
+    await visible('All 2 sent')
     assert.equal(seen.sends.length, 4)
+    assert.equal(seen.sends.at(-1).recipient.comment_id, '123')
+    assert.match(JSON.stringify(seen.sends.at(-1).message), /Sorry for the wait! Here it is/)
+    assert.equal(seen.publicReplies.length, 1)
+    assert.match(seen.publicReplies[0], /"question"/)
+    await click('Done')
+    await visible('Most comments')
+    assert.equal(await page.locator('.runLine').count(), 0)
+    const [made] = await sql`select * from mychats.rules where media='25'`
+    assert.ok(made.enabled, 'their next comment is answered')
+    await sql`delete from mychats.rules where id=${made.id}`
+    await sql`update mychats.rules set media='25' where media='99'`
+    await sql`update mychats.rules set enabled=true where id = any(${live.map((r) => r.id)}::uuid[])`
   })
   await t.test('An erased contact cannot pass a draft to another conversation', async () => {
     await click('Inbox')
@@ -1109,7 +1137,7 @@ test('Private workspace in Chromium', async (t) => {
     await click('Close')
     assert.notEqual(await page.evaluate(() => getComputedStyle(document.body).overflow), 'hidden')
   })
-  await t.test('Catch up on everything: check in the background, review, send', async () => {
+  await t.test('Recovery on several posts: check in the background, review, send', async () => {
     const { advance } = await import('../../supabase/functions/mychats/batches.ts')
     const shot = async (name) => {
       if (!process.env.SCREENSHOTS) return
@@ -1128,51 +1156,49 @@ test('Private workspace in Chromium', async (t) => {
     await sql`insert into mychats.rules(channel,account,name,trigger,keywords,exclusions,mode,reply,priority,enabled,media)
       values('instagram','11','Spring guide 26','comment','{מדריך}','{}','phrase','Here is the guide',1,true,'26')`
     await click('Recovery')
-    await click('Find posts with comments')
-    await visible('1 post has no automation, so it’s left out')
-    await visible('Behind the scenes')
-    await shot('run-start')
+    const post = (name) => page.locator('.recPost').filter({ hasText: name })
+    await post('עין חרדלית').click()
+    await post('Behind the scenes').click()
+    await shot('rec-choose')
     const sent = seen.sends.length
-    await click('Check 1 post')
-    await shot('run-check')
-    // Leave: the line on top of every page shows how far it got.
-    await click('Close, it keeps going')
+    await click('Check 2 posts')
+    await visible('Nothing is sent. You can close the app.')
+    // Leave: the line on top of every page shows it.
+    await click('Automations')
     await page
       .locator('.runLine')
-      .getByText(/Catch up: checking/)
+      .getByText(/Check(ing|ed) 2 posts/)
       .waitFor()
-    await shot('run-line')
     for (let i = 0; i < 10; i++) {
       await advance()
-      const [b] = await sql`select status from mychats.batches where media='26' and run is not null`
-      if (b.status === 'ready') break
+      const left = await sql`select id from mychats.batches where media in ('26','27')
+        and status in ('waiting','scanning','checking')`
+      if (!left.length) break
     }
     await click('Refresh')
-    await visible('Catch up is ready to review')
+    await visible('See who never got an answer')
     await page.locator('.runLine').click()
     await settle()
-    await visible('It waits here until you send or cancel it')
-    await page.getByText('Who and why').click()
-    await visible('No matching words')
-    await shot('run-review')
-    const tile = (name) => page.locator('.tallies div').filter({ hasText: name }).locator('dd')
-    assert.equal(await tile('Get a DM').textContent(), '1')
-    assert.equal(await tile('Skipped').textContent(), '1')
-    assert.match(
-      await page.locator('.catchUp small').filter({ hasText: 'On the first post' }).textContent(),
-      /“מדריך”/,
-    )
+    await visible('Open each one to check its messages')
+    await shot('rec-posts')
+    await page.locator('.recRow').filter({ hasText: 'עין חרדלית' }).click()
+    await visible('1 person never got an answer')
+    await visible('Here is the guide')
+    await visible('1 person wrote something else')
+    await shot('rec-post')
+    await click('Looks good')
+    // Post 27 has no DM: it is left out, and says so.
+    await visible('1 post has no DM yet and won’t be sent')
     assert.equal(seen.sends.length, sent, 'nothing is sent before Send')
-    await click('Send 1 reply')
+    await click('Send to 1 person')
     await advance()
     await click('Refresh')
     assert.equal(seen.sends.length, sent + 1)
     assert.equal(seen.sends.at(-1).recipient.comment_id, '261')
-    await visible('The reply is sent')
-    await click('Start a new catch-up')
-    await visible('Find posts with comments')
+    await visible('Sent')
+    await click('Done')
     await click('Automations')
-    assert.equal(await page.locator('.runLine').count(), 0, 'a finished run is not shown again')
+    assert.equal(await page.locator('.runLine').count(), 0, 'a closed run is not shown again')
     await sql`update mychats.rules set enabled=true where id = any(${others.map((r) => r.id)}::uuid[])`
     await sql`update mychats.rules set enabled=false where media='26'`
   })

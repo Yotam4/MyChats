@@ -557,6 +557,8 @@ export async function media(account: string, token: Tokens) {
   return data.map((item: Record<string, string>) => ({
     id: item.id,
     caption: (item.caption ?? '').slice(0, 80),
+    // The word a post asks for often comes at the end.
+    full: item.caption ?? '',
     // Meta writes '+0000': make it a time every browser reads.
     date: (item.timestamp ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'),
     url: item.permalink,
