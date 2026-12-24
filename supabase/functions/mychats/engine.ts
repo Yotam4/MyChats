@@ -355,9 +355,10 @@ export function command(text: string) {
 export const matches = (rule: Rule, body: string) => explain(rule, body).matched
 // The word a caption asks people to comment: next to "comment" or "תגיבו" anywhere in it, or else
 // the first quoted words of its opening. A quote mark inside a word (ק"מ, don't) opens nothing.
-const QUOTED = `(?<![\\p{L}\\p{N}])["“”״„'‘’׳]([^"“”״„'‘’׳\\n]{1,30})["“”״'‘’׳](?![\\p{L}\\p{N}])`
+const WORD = `["“”״„'‘’׳]([^"“”״„'‘’׳\\n]{1,30})["“”״'‘’׳](?![\\p{L}\\p{N}])`
+const QUOTED = '(?<![\\p{L}\\p{N}])' + WORD
 const ASKS = new RegExp(
-  `(?:הגיבו?|תגיבו?|תגובה|תגובות|כתב[וי]|תכתב[וי]|רשמ[וי]|תרשמ[וי]|comment|type|write)[^\\n"“”״„'‘’׳]{0,25}${QUOTED}`,
+  `(?:הגיבו?|תגיבו?|תגובה|תגובות|כתב[וי]|תכתב[וי]|רשמ[וי]|תרשמ[וי]|comment|type|write)[^\\n"“”״„'‘’׳]{0,25}(?<=(?<![\\p{L}\\p{N}])[בלהו]?)${WORD}`,
   'iu',
 )
 export function askedIn(caption: string) {

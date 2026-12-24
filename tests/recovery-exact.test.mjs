@@ -24,6 +24,16 @@ test('recovery: sends only what the result showed', async (t) => {
     62: [['d', 'חם', 9]],
     63: [['e', 'קר', 1]],
     64: [['f', 'קר', 1]],
+    // One person on two posts, most recently on the one nobody wrote a DM for.
+    70: [
+      ['k', 'מחיר', 1],
+      ['q', 'ירח', 1],
+    ],
+    71: [['k', 'מחיר', 2]],
+    72: [
+      ['s', 'שמש', 10],
+      ['u', 'כוכב', 10],
+    ],
   }
   const captions = { 62: 'x'.repeat(300) + ' תגיבו "חם"' }
   const sent = []
@@ -120,6 +130,10 @@ test('recovery: sends only what the result showed', async (t) => {
   const none = { only: [], expect: { send: 0, public: 0, at: looked.at } }
   await api('run-confirm', { run: one.run, items: [items[0], { ...items[1], ...none }] }, 409)
   await api('run-confirm', { run: one.run, items: [{ ...items[0], only: [price] }, items[1]] }, 409)
+  // One shown automation was turned off meanwhile: refused, not quietly skipped.
+  await sql`update mychats.rules set enabled=false where id=${price.id}`
+  await api('run-confirm', { run: one.run, items }, 409)
+  await sql`update mychats.rules set enabled=true where id=${price.id}`
   assert.equal(sent.length, 0)
   assert.equal((await api('run-confirm', { run: one.run, items })).private, 3)
   await drain()
@@ -208,6 +222,45 @@ test('recovery: sends only what the result showed', async (t) => {
   await sql`delete from mychats.rules where id=${back.id}`
   await api('run-confirm', { ...go, items: [{ ...cold, expect: { send: 1, public: 0, at } }] }, 409)
   assert.equal((await api('run-confirm', go)).private, 3)
+
+  // Post 70 waits for its DM to be written, so it is left out: the person on both posts counts for
+  // post 71, and the send does what the result said.
+  sent.length = 0
+  const moon = { ...draft, name: 'Moon', media: '70', keywords: ['ירח'], reply: '…' }
+  const five = await check('70', '71')
+  const seventy = { id: five.id[70], draft: moon, ...plain }
+  const next = { id: five.id[71], main: price.id, ...plain }
+  const apart = await api('run-preview', {
+    run: five.run,
+    items: [seventy, next],
+    dropped: [five.id[70]],
+  })
+  assert.equal(apart.previews[five.id[71]].groups.send.count, 1)
+  assert.ok(apart.previews[five.id[70]].rules.some((r) => r.id === five.id[70]))
+  const alone = { ...next, ...as(apart, five.id[71]) }
+  assert.equal(
+    (await api('run-confirm', { run: five.run, items: [alone], dropped: [five.id[70]] })).private,
+    1,
+  )
+  await drain()
+  assert.deepEqual(sent.splice(0), [['dm', '71-k', 'Price']])
+
+  // Post 72: two automations, both comments too old for a DM. The public reply names one word, so
+  // the other person is shown on their own line, never as someone who wrote something else.
+  const sun = await rule('Sun', 'שמש', '72')
+  await rule('Star', 'כוכב', '72')
+  const six = await check('72')
+  const old72 = {
+    id: six.id[72],
+    main: sun.id,
+    answer: true,
+    public_enabled: true,
+    public_texts: ['שוב "שמש"'],
+  }
+  const seen72 = (await api('run-preview', { run: six.run, items: [old72] })).previews[six.id[72]]
+  assert.equal(seen72.groups.public.count, 1)
+  assert.equal(seen72.groups.late.count, 1)
+  assert.deepEqual(seen72.people, { missed: 1, answered: 0, other: 0 })
 
   // DM histories are read for one post at a time, whoever asks.
   posts[64] = Array.from({ length: 12 }, (_, i) => ['g' + i, 'x', 1])

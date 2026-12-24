@@ -909,6 +909,8 @@ test('The word a caption asks for, and nothing else that looks quoted', () => {
     ["Comment below if you're going, it's free", ''],
     ['כתבו כמה ק"מ הלכתם ב"דרך', ''],
     ['כתבו לי מה דעתכם על רמה"ג וחרמון"', ''],
+    ['הגיבו ב"חם" ונשלח', 'חם'],
+    ['תגיבו בתגובות את ה"מפה" ונשלח', 'מפה'],
     ['"..." ואז', ''],
     ['', ''],
   ])

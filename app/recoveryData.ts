@@ -10,7 +10,8 @@ import {
 
 export type Post = { id: string; caption: string; date: string; comments?: number; thumbnail?: string }
 export type Ws = Workspace['rules'][number]
-type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
+type Group =
+  'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'late' | 'repeat' | 'before'
 export type Sample = { label: string; body: string; occurred: string; note: string }
 export type Preview = {
   status: string
@@ -142,6 +143,9 @@ export function planFor(rules: Ws[], b: Batch, setup: Setup) {
   }
 }
 export type Plan = ReturnType<typeof planFor>
+// The post's own new automation answers someone here. (Before it is saved it goes by the post's id.)
+export const ownHere = (b: Batch, plan: Plan, preview?: Preview) =>
+  !plan.live && !!preview?.rules.some((r) => r.id === (plan.rule.id ?? b.id))
 export type Shown = { send: number; public: number; at: string; rules: Preview['rules'] }
 // The post as the server takes it. A message still being written previews by its words alone.
 export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
@@ -149,10 +153,12 @@ export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
   const preview = !shown
   // Nobody there gets anything: its automation is not touched, and nothing goes out.
   const none = !!shown && !(shown.send + (plan.publicOn ? shown.public : 0))
+  // Everyone there is answered by other automations, and this one is not written yet: not saved.
+  const unsaved = !live && (none || (!!shown && !plan.ready))
   // Only when the owner saw the public reply is it ever sent.
   const publicly = plan.publicOn && !none && (preview || shown.public > 0)
   const draft =
-    live || none
+    live || unsaved
       ? null
       : !preview
         ? rule
@@ -164,8 +170,9 @@ export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
   return {
     id: b.id,
     draft,
-    answer: plan.answer,
-    ...(live && { main: live.id }),
+    // Comments that arrived since then wait for the next check when nothing here answers them.
+    answer: plan.answer && !unsaved,
+    ...((live || unsaved) && { main: live?.id ?? b.id }),
     ...(shown && {
       expect: { send: shown.send, public: shown.public, at: shown.at },
       only: shown.rules.filter((r) => r.revision).map(({ id, revision }) => ({ id, revision })),

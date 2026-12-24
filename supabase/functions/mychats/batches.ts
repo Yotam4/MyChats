@@ -58,7 +58,8 @@ export type Options = {
 }
 // Saves a post's new automation while its catch-up is sent (index.ts owns automations).
 export type SaveDraft = (tx: DB, draft: Rule, on: boolean) => Promise<string>
-export type Group = 'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'repeat' | 'before'
+export type Group =
+  'send' | 'public' | 'answered' | 'publicly' | 'out' | 'nomatch' | 'late' | 'repeat' | 'before'
 type Row = {
   id: string
   created: Date
@@ -437,8 +438,12 @@ function decide(
   skip: Set<string> = new Set(),
   now = Date.now(),
 ): Decision[] {
-  // Shown as getting a DM with nobody too old: the last ones keep it (Meta allows it for 3 h more).
-  const oldest = PRIVATE_AGE + (options.expect && !options.expect.public ? 1800000 : 0)
+  // One shown as getting a DM, with nobody too old, keeps it a little past our own limit: Meta
+  // allows it for 3 h more, and the owner saw no public reply to send instead.
+  const seen = options.expect && !options.expect.public ? Date.parse(options.expect.at) : null
+  const tooOld = (at: number) =>
+    now - at > PRIVATE_AGE &&
+    !(seen !== null && seen - at <= PRIVATE_AGE && now - at <= PRIVATE_AGE + 1800000)
   const main = options.rule_id ?? options.draft?.id ?? options.main
   const since = options.since ? Date.parse(options.since) : null
   const taken = new Set<string>()
@@ -462,11 +467,12 @@ function decide(
       if (chosen && skip.has(row.thread + ':' + chosen.id))
         return ['repeat', 'Gets this DM on another post']
       if (taken.has(row.thread)) return ['repeat', 'Replied to their newer comment']
-      if (now - at > oldest && main && chosen && chosen.id !== main)
-        return ['nomatch', 'Older than 7 days, asked for something else']
+      // The "comment again" reply names the main automation's word, not theirs.
+      if (tooOld(at) && main && chosen && chosen.id !== main)
+        return ['late', 'Older than 7 days, asked for something else']
       taken.add(row.thread)
-      if (now - at > oldest && row.shown) return ['publicly', 'Already answered under another comment']
-      if (now - at > oldest)
+      if (tooOld(at) && row.shown) return ['publicly', 'Already answered under another comment']
+      if (tooOld(at))
         return options.public_enabled
           ? ['public', 'Public reply']
           : ['public', 'Older than 7 days, public reply is off']
@@ -538,7 +544,13 @@ function used(decisions: Decision[]) {
 function people(decisions: Decision[]) {
   const best = new Map<string, number>()
   const rank = (g: Group) =>
-    g === 'send' || g === 'public' ? 2 : g === 'answered' || g === 'publicly' || g === 'repeat' ? 1 : 0
+    g === 'send' || g === 'public'
+      ? 2
+      : g === 'answered' || g === 'publicly' || g === 'repeat'
+        ? 1
+        : g === 'late'
+          ? 0.5
+          : 0
   for (const d of decisions) best.set(d.row.thread, Math.max(best.get(d.row.thread) ?? 0, rank(d.group)))
   const all = [...best.values()]
   return {
@@ -756,6 +768,21 @@ export async function confirmRun(
         if (options.expect && !options.answer)
           await tx`update mychats.events set batch=null,answered=null,status='skipped',reason='No matching rule'
             where batch=${id} and status='held' and created>${options.expect.at}`
+      // Every automation shown is still the one that was shown.
+      // (A post's own new automation was just saved, so it has a new version.)
+      const shown = new Map(
+        ready.flatMap((i) =>
+          (i.options.only ?? [])
+            .filter((o) => o.id !== i.options.rule_id)
+            .map((o): [string, string] => [o.id, o.revision]),
+        ),
+      )
+      if (shown.size) {
+        const now =
+          await tx`select id,revision from mychats.rules where enabled and id = any(${[...shown.keys()]}::uuid[])`
+        if (now.filter((r) => shown.get(r.id) === r.revision).length < shown.size)
+          throw new Problem(CHANGED, 409)
+      }
       const { all, plans } = await planRun(tx, run, ready, true)
       const named = new Set([...items.map((i) => i.id), ...dropped])
       // Every open post is either sent or dropped on purpose: never one the owner didn't see.

@@ -13,6 +13,7 @@ import {
   firstText,
   fits,
   itemFor,
+  ownHere,
   minutesLeft,
   n,
   offFor,
@@ -230,13 +231,23 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     drafts.set(b.id, { ...setups.get(b.id)!, ...part })
     redraw((x) => x + 1)
   }
+  // Posts that can't be sent yet, because nobody wrote their DM: planned apart, as the send leaves
+  // them out.
+  const blank = ready
+    .filter(
+      (b) =>
+        !skipped.includes(b.id) &&
+        !plans.get(b.id)!.ready &&
+        ownHere(b, plans.get(b.id)!, previews?.[b.id]),
+    )
+    .map((b) => b.id)
   // Only the posts, the words and the clock (comments turn 7 days old) change who gets what.
   const key = JSON.stringify([
     ready.map((b) => {
       const { rule } = plans.get(b.id)!
       return [b.id, b.found, rule.id, rule.keywords, rule.exclusions, rule.mode, rule.endings]
     }),
-    [...skipped].sort(),
+    [...skipped, ...blank].sort(),
     ws.rules.map((r) => r.id + r.revision + r.enabled),
     Math.floor(Date.now() / 600000),
     tries,
@@ -249,7 +260,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       api<{ previews: Record<string, Preview>; at: string }>('run-preview', {
         run: run.id,
         items: ready.map((b) => itemFor(b, plans.get(b.id)!, null)),
-        dropped: skipped,
+        dropped: [...skipped, ...blank],
       })
         .then((p) => live && (setPreviews(p.previews), setSeenAt(p.at), setProblem(''), setStale(false)))
         .catch((e) => live && setProblem(e instanceof Error ? e.message : 'Could not load the result.'))
@@ -264,7 +275,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const gets = (b: Batch) => count(b, 'send') + (plans.get(b.id)!.publicOn ? count(b, 'public') : 0)
   const kept = ready.filter((b) => !skipped.includes(b.id))
   // A post whose message isn't written yet cannot be sent: it is left out, and says so.
-  const unwritten = kept.filter((b) => missed(b) > 0 && !plans.get(b.id)!.ready)
+  const unwritten = kept.filter((b) => blank.includes(b.id))
   const going = kept.filter((b) => !unwritten.includes(b))
   const total = going.reduce((s, b) => s + gets(b), 0)
   const empty = going.some(
@@ -309,7 +320,16 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       back()
     })
   const post = ready.find((b) => b.id === at)
-  const wait = !previews || stale
+  // Every message to send is on the screen, as it is now. Otherwise the next refresh brings it.
+  const drawn = ready.every((b) =>
+    (previews?.[b.id]?.rules ?? []).every(
+      (r) =>
+        !r.revision ||
+        ws.rules.some((x) => x.id === r.id && x.enabled && x.revision === r.revision) ||
+        r.id === plans.get(b.id)!.rule.id,
+    ),
+  )
+  const wait = !previews || stale || !drawn
   const footer = (
     <button className="text danger" onClick={discard}>
       Discard this check
@@ -539,7 +559,7 @@ function PostResult({
   const first = firstText(rule)
   // Buttons that open steps, or several links: that is the full editor's job.
   const simple = !live && !rule.steps?.open && (rule.steps?.final.links.length ?? 0) < 2
-  const who = (title: string, g: 'send' | 'public' | 'nomatch') =>
+  const who = (title: string, g: 'send' | 'public' | 'nomatch' | 'late') =>
     open({ title, list: groups[g]?.sample ?? [], all: groups[g]?.count ?? 0 })
   const example = groups.public?.sample[0]
   const dm = first.text ? (
@@ -612,6 +632,19 @@ function PostResult({
       )}
     </>
   )
+  const mine = !!live || plan.ready || ownHere(b, plan, preview)
+  const late = groups.late?.count ?? 0
+  const lateLine = late > 0 && (
+    <div className="line spread recOthers">
+      <small>
+        {n(late)} older {late === 1 ? 'comment asks' : 'comments ask'} for another automation’s word. A
+        DM isn’t allowed any more, so nothing is sent.
+      </small>
+      <button className="text" onClick={() => who('Asked for something else', 'late')}>
+        See who
+      </button>
+    </div>
+  )
   const others = count.other > 0 && (
     <div className="line spread recOthers">
       <small>{people(count.other)} wrote something else, so nothing is sent to them.</small>
@@ -627,7 +660,7 @@ function PostResult({
       <>
         <div className="recDone">
           <CircleCheck size={44} aria-hidden />
-          <h2>Everyone got an answer</h2>
+          <h2>{late ? 'Nothing more to send' : 'Everyone got an answer'}</h2>
           <p>
             {count.answered
               ? `${people(count.answered)} already ${count.answered === 1 ? 'has' : 'have'} a reply or a DM from you.`
@@ -635,6 +668,7 @@ function PostResult({
           </p>
         </div>
         {others}
+        {lateLine}
         {!live && (
           <section className="recPart">
             <div>
@@ -670,6 +704,7 @@ function PostResult({
       </div>
       {words && <section className="recPart">{words}</section>}
       {others}
+      {lateLine}
       <section className="recPart">
         <div>
           <h3>{recent === 1 ? '1 gets a DM' : n(recent) + ' get a DM'}</h3>
@@ -678,11 +713,11 @@ function PostResult({
           </p>
         </div>
         {!recent && old > 0 && <p>This is what people get when they comment again:</p>}
-        {dm}
+        {mine && dm}
         {extra.map(({ rule, send }) => (
           <div className="recExtra" key={rule.id}>
             <small>
-              {people(send)} of them {send === 1 ? 'gets' : 'get'} “<bdi>{rule.name}</bdi>” instead:
+              {people(send)} {send === 1 ? 'gets' : 'get'} “<bdi>{rule.name}</bdi>”:
             </small>
             <Bubble rule={rule} />
           </div>
@@ -754,7 +789,7 @@ function PostResult({
             </p>
           </div>
         </section>
-      ) : (
+      ) : !mine ? null : (
         <section className="recPart">
           <div className="line spread">
             <div>
