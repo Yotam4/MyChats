@@ -36,6 +36,8 @@ import {
   ingest,
   discover,
   manual,
+  claimTurn,
+  patiently,
   drain,
   drainSoon,
   recover,
@@ -715,6 +717,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     const active = z.boolean().parse(b.enabled)
     const id = uuid.parse(b.id)
     await sql.begin(async (tx) => {
+      await claimTurn(tx)
       const [rule] =
         await tx`select channel,account,steps from mychats.rules where id=${id} and revision=${uuid.parse(b.revision)} for update`
       if (!rule) throw new Problem('Rule changed. Refresh and try again.')
@@ -891,9 +894,9 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
   return { ok: true }
 }
 async function webhook(req: Request, url: URL, channel: Channel) {
-  const [row] = await sql`select * from mychats.channels where channel=${channel}`
+  const [row] = await patiently(() => sql`select * from mychats.channels where channel=${channel}`)
   if (!row.app_secret) throw new Problem('Channel not configured.', 403)
-  const c = await readSecret<Config>(sql, row.app_secret)
+  const c = await patiently(() => readSecret<Config>(sql, row.app_secret))
   if (req.method === 'GET' && channel !== 'tiktok') {
     const p = url.searchParams
     if (
@@ -918,8 +921,11 @@ async function webhook(req: Request, url: URL, channel: Channel) {
   if (!events.length && channel === 'instagram' && data.object === 'instagram')
     await sql`update mychats.channels set signed_at=now() where channel=${channel} and app_secret=${row.app_secret}`
   if (events.length) {
-    await ingest(events)
-    await sql`update mychats.channels set received_at=now(),signed_at=now() where channel=${channel} and generation=${row.generation}`
+    await patiently(() => ingest(events))
+    await patiently(
+      () =>
+        sql`update mychats.channels set received_at=now(),signed_at=now() where channel=${channel} and generation=${row.generation}`,
+    )
     EdgeRuntime.waitUntil(drainSoon())
   }
   return new Response('OK')
