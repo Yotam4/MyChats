@@ -39,7 +39,8 @@ import {
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
   prepare: false,
-  max: 3,
+  // Tests set 1: their in-process database runs every connection in one session.
+  max: +(Deno.env.get('DB_CONNECTIONS') ?? 3),
   idle_timeout: 10,
   connect_timeout: 7,
   onnotice: () => {},
@@ -348,7 +349,16 @@ export const CATCH_UP_BUDGET = 700
 export const PUBLIC_BUDGET = 750
 // Messages in an open conversation (taps, DMs): Meta's Send API allows 100 a second, so
 // this cap only guards against runaway loops. It never takes from the private-reply budget.
-export const DM_BUDGET = 6000
+export const DM_BUDGET = 30000
+// One worker sends to this many people at once, and stops after its share: a worker has 2
+// seconds of processor time in all. The next one is woken right away (mychats.wake).
+export const AT_ONCE = 20
+export const SHARE = 60
+// Catch-up keeps its calm pace: one at a time, and this many a run (one run a minute).
+export const CATCH_UP_SHARE = 20
+// A person's messages go out one after another. A send that takes longer than this belongs to
+// a stopped worker (the sweep will mark it) and no longer holds the next one.
+const ONE_BY_ONE = '45 seconds'
 // Meta's limit for a private reply to a comment.
 const PRIVATE_REPLY_LIMIT = 7 * day - 60000
 const BACKOFF = [1, 5, 15].map((m) => m * 60000)
@@ -356,8 +366,12 @@ const MAX_ATTEMPTS = 3
 // A live public reply (next to a DM, or on its own) that does not go out needs no review.
 const quietPublic = (event: Record<string, any>) =>
   event.kind === 'public' || (event.action === 'public' && !event.batch)
-async function claim(lateAfter: number) {
+async function claim(lateAfter: number, catchUp: boolean) {
   return await sql.begin(async (tx) => {
+    // One claim at a time across all workers, so the hourly limits below are exact and
+    // two workers never pick two messages of one person. A worker that dies here lets go.
+    await tx`select set_config('idle_in_transaction_session_timeout','10s',true),
+      pg_advisory_xact_lock(hashtext('mychats.claim'))`
     // Live replies (lane 0) always go before catch-up (lane 1). A channel near Meta's
     // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
     // A public reply whose DM will not go out would say something untrue, and one past the
@@ -390,6 +404,9 @@ async function claim(lateAfter: number) {
       left join mychats.batches b on b.id=e.batch
       where e.status='queued' and e.id not in (select id from dropped)
         and (e.batch is null or b.status='sending')
+        and (${catchUp}::boolean or e.lane <> 1)
+        and not exists(select 1 from mychats.events o where o.thread=e.thread and o.status='sending'
+          and o.claimed > now() - ${ONE_BY_ONE}::interval)
         and (e.next_attempt is null or e.next_attempt <= now())
         and (c.throttled_until is null or c.throttled_until <= now())
         and (e.action <> 'public' or c.public_throttled_until is null or c.public_throttled_until <= now())
@@ -500,7 +517,8 @@ export async function drainSoon() {
 }
 export async function drain() {
   try {
-    await send20()
+    // Its share is done and more may wait: the next worker goes on right away.
+    if (await sendDue()) await sql`select mychats.wake()`
   } finally {
     await finishBatches()
   }
@@ -666,205 +684,254 @@ async function sendWaiting(event: Record<string, any>, thread: string) {
       on conflict do nothing`
   })
 }
-async function send20() {
+// Send everything that is due, many people at once. True: stopped at its share, more may wait.
+async function sendDue() {
   const lateAfter = await replyWindow(sql)
-  for (let i = 0; i < 20; i++) {
-    const task = await claim(lateAfter)
-    if (task === null) return
-    if (!task) continue
-    const { event, thread, token, link } = task
-    try {
-      const privateReply = event.kind === 'comment' && event.action === 'private'
-      const message: Message = { ...(event.message ?? { text: event.reply }) }
-      const deliver = (m: Message) =>
-        send(
-          thread.channel,
-          token,
-          thread.account,
-          thread.destination,
-          event.kind === 'comment' ? event.external : null,
-          m,
-        )
-      // A follow check picks its message now; it is recorded once Instagram took it.
-      const gated = event.step === 'gate' ? await gateMessage(event, thread, token) : null
-      if (gated && 'recheck' in gated) {
-        await sql`update mychats.events set status='queued',reason=${RECHECK},
+  let left = SHARE
+  let calm = CATCH_UP_SHARE
+  let turn: Promise<unknown> = Promise.resolve()
+  let failure: { error: unknown } | null = null
+  const lanes: Promise<void>[] = []
+  let active = 0
+  // Claims take turns, so waiting for one never uses more than one connection.
+  const next = (catchUp: boolean) => {
+    const task = turn.then(() => claim(lateAfter, catchUp && calm > 0))
+    turn = task.catch(() => {})
+    return task
+  }
+  // Only the first lane takes catch-up. Each message found opens a lane to look for another,
+  // so a single message costs a single extra look.
+  const lane = async (first: boolean) => {
+    while (left > 0 && !failure) {
+      left--
+      const task = await next(first)
+      if (task === null) {
+        left++
+        return
+      }
+      if (!task) continue
+      if (task.event.lane === 1) calm--
+      if (active < AT_ONCE) open(false)
+      await deliverOne(task)
+    }
+  }
+  // A lane that fails stops the others from taking more; what they are sending finishes first.
+  const open = (first: boolean) => {
+    active++
+    lanes.push(
+      lane(first)
+        .catch((error) => {
+          failure ??= { error }
+        })
+        .finally(() => active--)
+        .then(() => {}),
+    )
+  }
+  open(true)
+  for (let i = 0; i < lanes.length; i++) await lanes[i]
+  if (failure) throw (failure as { error: unknown }).error
+  return left <= 0
+}
+type Task = Exclude<Awaited<ReturnType<typeof claim>>, null | false>
+async function deliverOne(task: Task) {
+  const { event, thread, token, link } = task
+  try {
+    const privateReply = event.kind === 'comment' && event.action === 'private'
+    const message: Message = { ...(event.message ?? { text: event.reply }) }
+    const deliver = (m: Message) =>
+      send(
+        thread.channel,
+        token,
+        thread.account,
+        thread.destination,
+        event.kind === 'comment' ? event.external : null,
+        m,
+      )
+    // A follow check picks its message now; it is recorded once Instagram took it.
+    const gated = event.step === 'gate' ? await gateMessage(event, thread, token) : null
+    if (gated && 'recheck' in gated) {
+      await sql`update mychats.events set status='queued',reason=${RECHECK},
           next_attempt=now()+${GATE_WAIT}::int*interval '1 millisecond' where id=${event.id}`
-        continue
-      }
-      if (gated && 'skip' in gated) {
-        await sql`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
+      return
+    }
+    if (gated && 'skip' in gated) {
+      await sql`update mychats.events set status='skipped',reason=${gated.skip},outcome='resolved',
           review_note=${'Tap: ' + gated.skip},finished=now() where id=${event.id}`
-        continue
-      }
-      // A follow-up checks again now whether it is still wanted, and what it sends.
-      const due = event.kind === 'followup' ? await followUpMessage(event, thread, token) : null
-      // A tap is being checked: the reminder waits for its answer. A "Not yet" then starts
-      // the reminder's wait again (§ 6); the link ends it.
-      if (due && 'skip' in due && due.skip === 'Already checking') {
-        await sql`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
+      return
+    }
+    // A follow-up checks again now whether it is still wanted, and what it sends.
+    const due = event.kind === 'followup' ? await followUpMessage(event, thread, token) : null
+    // A tap is being checked: the reminder waits for its answer. A "Not yet" then starts
+    // the reminder's wait again (§ 6); the link ends it.
+    if (due && 'skip' in due && due.skip === 'Already checking') {
+      await sql`update mychats.events set status='queued',next_attempt=now()+${GATE_WAIT + 10000}::int*interval '1 millisecond'
           where id=${event.id}`
-        continue
-      }
-      if (due && 'skip' in due) {
-        await sql`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
+      return
+    }
+    if (due && 'skip' in due) {
+      await sql`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
           review_note=${'Follow-up: ' + due.skip},finished=now() where id=${event.id}`
-        continue
-      }
-      if (due) {
-        Object.assign(message, due.message)
-        await sql`update mychats.events set reply=${due.message.text},step=${due.step},
+      return
+    }
+    if (due) {
+      Object.assign(message, due.message)
+      await sql`update mychats.events set reply=${due.message.text},step=${due.step},
           message=${sql.json(due.message)},choice=${due.step === 'final' ? due.choice || null : (event.choice ?? null)}
           where id=${event.id}`
-        if (due.step === 'final') event.choice = due.choice || null
-      }
-      const step: string | null = gated?.step ?? due?.step ?? event.step
-      if (gated) {
-        Object.assign(message, gated.message)
-        // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
-        await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
+      if (due.step === 'final') event.choice = due.choice || null
+    }
+    const step: string | null = gated?.step ?? due?.step ?? event.step
+    if (gated) {
+      Object.assign(message, gated.message)
+      // Recorded before sending: if the send's fate is unknown, a link still counts as sent.
+      await sql`update mychats.events set reply=${gated.message.text},step=${gated.step},
           message=${sql.json(gated.message)},choice=${gated.step === 'final' ? (gated.choice ?? 0) : null} where id=${event.id}`
-        // The nudge after it carries this choice's links.
-        event.choice = gated.step === 'final' ? (gated.choice ?? 0) : null
+      // The nudge after it carries this choice's links.
+      event.choice = gated.step === 'final' ? (gated.choice ?? 0) : null
+    }
+    // Link buttons go through our redirect so a click can be counted. If that fails, the
+    // link still goes out untracked: sending it matters more than counting it.
+    let sent = message
+    if (event.action !== 'public')
+      try {
+        sent = await track(sql, event.id, message, FUNCTION_URL)
+      } catch (e) {
+        console.error('Link tracking failed', e instanceof Error ? e.name : 'Unknown')
       }
-      // Link buttons go through our redirect so a click can be counted. If that fails, the
-      // link still goes out untracked: sending it matters more than counting it.
-      let sent = message
-      if (event.action !== 'public')
-        try {
-          sent = await track(sql, event.id, message, FUNCTION_URL)
-        } catch (e) {
-          console.error('Link tracking failed', e instanceof Error ? e.name : 'Unknown')
-        }
-      const asText = async (m: Message) => {
-        // Tracked links are longer: past Meta's 1000 bytes, the text carries the owner's own.
-        const owner = m !== message && bytes(plainText(m)) > 1000
-        const id = await deliver({ text: plainText(owner ? message : m) })
-        // The inbox keeps the owner's own links, not the tracked ones that went out.
-        await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
-        // Untracked after all: no codes, so nothing waits on a click that cannot be counted.
-        if (owner) await sql`delete from mychats.links where event=${event.id}`
+    const asText = async (m: Message) => {
+      // Tracked links are longer: past Meta's 1000 bytes, the text carries the owner's own.
+      const owner = m !== message && bytes(plainText(m)) > 1000
+      const id = await deliver({ text: plainText(owner ? message : m) })
+      // The inbox keeps the owner's own links, not the tracked ones that went out.
+      await sql`update mychats.events set reply=${plainText(message)},message=null where id=${event.id}`
+      // Untracked after all: no codes, so nothing waits on a click that cannot be counted.
+      if (owner) await sql`delete from mychats.links where event=${event.id}`
+      return id
+    }
+    const attempt = async (m: Message) => {
+      if (privateReply && m.buttons && recently(link.buttons_rejected)) return await asText(m)
+      try {
+        return await deliver(m)
+      } catch (e) {
+        // Instagram may not take buttons in a private reply. Nothing went out: send text.
+        if (!(e instanceof Rejected) || !privateReply || !m.buttons) throw e
+        const id = await asText(m)
+        // Only a tap button tells us about buttons in private replies: a refused link
+        // (one bad URL) falls back for this message alone.
+        if (m.buttons.every((b) => !('url' in b)))
+          await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
         return id
       }
-      const attempt = async (m: Message) => {
-        if (privateReply && m.buttons && recently(link.buttons_rejected)) return await asText(m)
-        try {
-          return await deliver(m)
-        } catch (e) {
-          // Instagram may not take buttons in a private reply. Nothing went out: send text.
-          if (!(e instanceof Rejected) || !privateReply || !m.buttons) throw e
-          const id = await asText(m)
-          // Only a tap button tells us about buttons in private replies: a refused link
-          // (one bad URL) falls back for this message alone.
-          if (m.buttons.every((b) => !('url' in b)))
-            await sql`update mychats.channels set buttons_rejected=now() where channel=${thread.channel}`
-          return id
-        }
+    }
+    let receipt: string
+    if (event.action === 'public')
+      receipt = await publicReply(thread.account, token, event.external, event.reply).catch((e) => {
+        // Instagram's spam block on comments: pause public replies for an hour, and give
+        // this one up after a few tries rather than posting into the block forever.
+        if (!(e instanceof Rejected && e.code === '368') || event.attempts + 1 >= MAX_ATTEMPTS) throw e
+        throw new Throttled(60 * 60000, true)
+      })
+    else
+      try {
+        receipt = await attempt(sent)
+      } catch (e) {
+        // Meta refused the message with our tracked links: nothing went out. Try once more with
+        // the owner's own links, untracked (it may have refused for another reason too).
+        if (!(e instanceof Rejected) || sent === message) throw e
+        console.warn("Refused with tracked links; trying the owner's links", e.code)
+        await sql`delete from mychats.links where event=${event.id}`
+        receipt = await attempt(message)
       }
-      let receipt: string
-      if (event.action === 'public')
-        receipt = await publicReply(thread.account, token, event.external, event.reply).catch((e) => {
-          // Instagram's spam block on comments: pause public replies for an hour, and give
-          // this one up after a few tries rather than posting into the block forever.
-          if (!(e instanceof Rejected && e.code === '368') || event.attempts + 1 >= MAX_ATTEMPTS) throw e
-          throw new Throttled(60 * 60000, true)
-        })
-      else
-        try {
-          receipt = await attempt(sent)
-        } catch (e) {
-          // Meta refused the message with our tracked links: nothing went out. Try once more with
-          // the owner's own links, untracked (it may have refused for another reason too).
-          if (!(e instanceof Rejected) || sent === message) throw e
-          console.warn("Refused with tracked links; trying the owner's links", e.code)
-          await sql`delete from mychats.links where event=${event.id}`
-          receipt = await attempt(message)
-        }
-      if (gated) {
-        await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
+    if (gated) {
+      await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
           where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`
-      }
-      await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
-      if (step === 'final' && event.rule_id)
-        // A link from before a new comment does not end the steps that comment started.
-        await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
+    }
+    await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
+    if (step === 'final' && event.rule_id)
+      // A link from before a new comment does not end the steps that comment started.
+      await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
           and started<=${event.created}`
-      // Another choice tapped while the follow was being checked goes out now too.
-      if (step === 'final' && (gated || due))
-        await sendWaiting(event, thread.id).catch((e) =>
-          console.error('Waiting choice not queued', e instanceof Error ? e.name : 'Unknown'),
-        )
-      // The message went out: a follow-up that cannot be queued must not put it in review.
-      await queueFollowUp(event, step).catch((e) =>
-        console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
+    // Another choice tapped while the follow was being checked goes out now too.
+    if (step === 'final' && (gated || due))
+      await sendWaiting(event, thread.id).catch((e) =>
+        console.error('Waiting choice not queued', e instanceof Error ? e.name : 'Unknown'),
       )
-      await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0`
-    } catch (e) {
-      await markRevoked(task.ref, e)
-      // A follow check sent again later chooses its message again.
-      // Send this again later, in one statement. A follow check chooses its message again,
-      // unless the steps started over meanwhile: then it is no longer wanted.
-      // A follow check's codes go too: its next run may not send the link.
-      const later = async (db: DB, until: Date, reason: string, attempt: number) => {
-        if (event.step === 'gate' || event.kind === 'followup')
-          await db`delete from mychats.links where event=${event.id}`
-        // A follow-up chooses again when it runs, and is dropped if that would be past the window.
-        if (event.kind === 'followup')
-          return await db`update mychats.events e set step=split_part(e.external,':',1),reply=null,message=null,
+    // The message went out: a follow-up that cannot be queued must not put it in review.
+    await queueFollowUp(event, step).catch((e) =>
+      console.error('Follow-up not queued', e instanceof Error ? e.name : 'Unknown'),
+    )
+    await sql`update mychats.channels set throttle_hits=0 where channel=${thread.channel} and throttle_hits>0
+        and (throttled_until is null or throttled_until <= now())`
+  } catch (e) {
+    await markRevoked(task.ref, e)
+    // A follow check sent again later chooses its message again.
+    // Send this again later, in one statement. A follow check chooses its message again,
+    // unless the steps started over meanwhile: then it is no longer wanted.
+    // A follow check's codes go too: its next run may not send the link.
+    const later = async (db: DB, until: Date, reason: string, attempt: number) => {
+      if (event.step === 'gate' || event.kind === 'followup')
+        await db`delete from mychats.links where event=${event.id}`
+      // A follow-up chooses again when it runs, and is dropped if that would be past the window.
+      if (event.kind === 'followup')
+        return await db`update mychats.events e set step=split_part(e.external,':',1),reply=null,message=null,
               next_attempt=${until},attempts=e.attempts+${attempt}::int,
               status=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'skipped' else 'queued' end,
               reason=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then '24-hour window closed' else ${reason}::text end,
               outcome=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'resolved' else e.outcome end,
               review_note=case when ${until}::timestamptz > t.last_dm + interval '1 day' - interval '5 minutes' then 'Follow-up: 24-hour window closed' else e.review_note end
               from mychats.threads t where e.id=${event.id} and t.id=e.thread`
-        return await (event.step === 'gate'
-          ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
+      return await (event.step === 'gate'
+        ? db`update mychats.events e set step='gate',reply=null,message=null,next_attempt=${until},
               attempts=e.attempts+${attempt}::int,
               status=case when f.started > e.created then 'skipped' else 'queued' end,
               reason=case when f.started > e.created then 'Steps started over' else ${reason}::text end
               from mychats.flows f where e.id=${event.id} and f.thread=e.thread and f.rule_id=e.rule_id`
-          : db`update mychats.events set status='queued',attempts=attempts+${attempt}::int,
+        : db`update mychats.events set status='queued',attempts=attempts+${attempt}::int,
               next_attempt=${until},reason=${reason} where id=${event.id}`)
-      }
-      if (e instanceof Throttled) {
-        // Meta refused a public reply: pause public replies only, so DMs keep going.
-        if (event.action === 'public') {
-          const until = new Date(Date.now() + (e.wait ?? BACKOFF.at(-1)!))
-          await sql.begin(async (tx) => {
-            await tx`update mychats.channels set public_throttled_until=${until} where channel=${thread.channel}`
-            await later(tx, until, e.message, e.counts ? 1 : 0)
-          })
-          continue
-        }
-        // Meta refused the call: pause the whole channel, then send this reply again.
+    }
+    if (e instanceof Throttled) {
+      // Meta refused a public reply: pause public replies only, so DMs keep going.
+      if (event.action === 'public') {
+        const until = new Date(Date.now() + (e.wait ?? BACKOFF.at(-1)!))
         await sql.begin(async (tx) => {
-          const [link] = await tx`update mychats.channels set throttle_hits=least(throttle_hits+1, 100)
-            where channel=${thread.channel} returning throttle_hits`
-          const wait = e.wait ?? BACKOFF[Math.min(link.throttle_hits, BACKOFF.length) - 1]
-          const until = new Date(Date.now() + wait)
-          await tx`update mychats.channels set throttled_until=${until} where channel=${thread.channel}`
-          await later(tx, until, e.message, 0)
+          await tx`update mychats.channels set public_throttled_until=${until} where channel=${thread.channel}`
+          await later(tx, until, e.message, e.counts ? 1 : 0)
         })
-        continue
+        return
       }
-      if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
-        const until = new Date(Date.now() + BACKOFF[event.attempts])
-        await later(sql, until, e.message, 1)
-        continue
-      }
-      const known = e instanceof Problem
-      const reason =
-        e instanceof Transient
-          ? 'Provider unavailable after ' + MAX_ATTEMPTS + ' tries.'
-          : known
-            ? e.message
-            : 'Check the provider inbox before responding'
-      // A public reply is never sent by hand: it stays in Activity, not in review.
-      const quiet = quietPublic(event)
-      await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
+      // Meta refused the call: pause the whole channel, then send this reply again.
+      await sql.begin(async (tx) => {
+        const [link] = await tx`select throttle_hits,throttled_until from mychats.channels
+            where channel=${thread.channel} for update`
+        // Many go out at once: one pause refuses them all, and counts once.
+        const paused = +(link.throttled_until ?? 0) > Date.now()
+        const hits = paused ? link.throttle_hits : Math.min(link.throttle_hits + 1, 100)
+        const wait = e.wait ?? BACKOFF[Math.max(Math.min(hits, BACKOFF.length), 1) - 1]
+        const until = new Date(
+          Math.max(paused ? +link.throttled_until : 0, paused && !e.wait ? 0 : Date.now() + wait),
+        )
+        await tx`update mychats.channels set throttled_until=${until},throttle_hits=${hits} where channel=${thread.channel}`
+        await later(tx, until, e.message, 0)
+      })
+      return
+    }
+    if (e instanceof Transient && event.attempts + 1 < MAX_ATTEMPTS) {
+      const until = new Date(Date.now() + BACKOFF[event.attempts])
+      await later(sql, until, e.message, 1)
+      return
+    }
+    const known = e instanceof Problem
+    const reason =
+      e instanceof Transient
+        ? 'Provider unavailable after ' + MAX_ATTEMPTS + ' tries.'
+        : known
+          ? e.message
+          : 'Check the provider inbox before responding'
+    // A public reply is never sent by hand: it stays in Activity, not in review.
+    const quiet = quietPublic(event)
+    await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
         outcome=case when ${quiet} then 'resolved' else outcome end,
         review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`
-    }
   }
 }
 // A send stuck mid-way (the worker stopped) must not hold a person's steps forever: a

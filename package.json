@@ -15,6 +15,7 @@
     "test:e2e": "npm run build && node --import tsx --test --test-reporter=spec tests/e2e/*.test.mjs",
     "verify": "npm test && npm run check:edge && npm run test:e2e",
     "benchmark": "node tests/benchmark.mjs",
+    "benchmark:burst": "node --import tsx tests/burst.mjs",
     "check:redirect": "node --use-env-proxy scripts/check-redirect.mjs"
   },
   "dependencies": {

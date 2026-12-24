@@ -9,8 +9,8 @@ export const tuning = () =>
       readdirSync('supabase/migrations').find((f) => f.endsWith('_optimize_workspace_reads.sql')),
     'utf8',
   )
-export async function schema() {
-  const db = new PGlite()
+// `db`: anything with exec(); a real PostgreSQL for the burst benchmark.
+export async function schema(db = new PGlite()) {
   // The hosted extensions are outside this test. Emulate Vault with a disposable table.
   await db.exec(`
   create role anon; create role authenticated;
@@ -53,6 +53,7 @@ export async function start(t) {
   const pending = []
   const env = {
     SUPABASE_DB_URL: 'postgres://postgres@' + conn + '/postgres',
+    DB_CONNECTIONS: '1',
     SUPABASE_URL: 'https://test.invalid',
     SUPABASE_ANON_KEY: 'fixture',
   }
