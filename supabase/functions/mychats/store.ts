@@ -39,12 +39,28 @@ import {
 export type DB = postgres.Sql | postgres.TransactionSql
 export const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, {
   prepare: false,
-  // Tests set 1: their in-process database runs every connection in one session.
-  max: +(Deno.env.get('DB_CONNECTIONS') ?? 3),
-  idle_timeout: 10,
+  // The database takes 60 in all, and a spike runs many workers. Tests set 1: their in-process database runs every connection in one session.
+  max: +(Deno.env.get('DB_CONNECTIONS') ?? 2),
+  idle_timeout: 5,
+  // At its default of 100 waiting queries the client loses track of a transaction that starts
+  // right then, and later writes land inside it (tests/pile-up.mjs).
+  max_pipeline: 1e6,
+  // Nothing here waits inside a transaction for long: the database ends one left open.
+  connection: { idle_in_transaction_session_timeout: 10000 },
   connect_timeout: 7,
   onnotice: () => {},
 })
+// In a spike the database can be out of connections for a moment. It refused before running
+// anything, so waiting and asking again is safe; giving up would lose a webhook or a receipt.
+export async function patiently<T>(run: () => PromiseLike<T>): Promise<T> {
+  for (let tries = 0; ; tries++)
+    try {
+      return await run()
+    } catch (e) {
+      if ((e as { code?: string })?.code !== '53300' || tries >= 9) throw e
+      await new Promise((done) => setTimeout(done, 200 + Math.random() * 600))
+    }
+}
 export async function readSecret<T>(db: DB, id: string): Promise<T> {
   const [row] = await db`select decrypted_secret from vault.decrypted_secrets where id=${id}`
   if (!row) throw new Problem('Configure the channel first.')
@@ -366,12 +382,13 @@ const MAX_ATTEMPTS = 3
 // A live public reply (next to a DM, or on its own) that does not go out needs no review.
 const quietPublic = (event: Record<string, any>) =>
   event.kind === 'public' || (event.action === 'public' && !event.batch)
+// One claim at a time across all workers, so the hourly limits are exact and two workers never
+// pick two messages of one person. Anything else that locks an
+// automation and then its queued messages takes this first: a claim locks them the other way.
+export const claimTurn = (tx: DB) => tx`select pg_advisory_xact_lock(hashtext('mychats.claim'))`
 async function claim(lateAfter: number, catchUp: boolean) {
   return await sql.begin(async (tx) => {
-    // One claim at a time across all workers, so the hourly limits below are exact and
-    // two workers never pick two messages of one person. A worker that dies here lets go.
-    await tx`select set_config('idle_in_transaction_session_timeout','10s',true),
-      pg_advisory_xact_lock(hashtext('mychats.claim'))`
+    await claimTurn(tx)
     // Live replies (lane 0) always go before catch-up (lane 1). A channel near Meta's
     // 750 private replies per hour keeps headroom: catch-up stops at 700, live at 740.
     // A public reply whose DM will not go out would say something untrue, and one past the
@@ -419,7 +436,8 @@ async function claim(lateAfter: number, catchUp: boolean) {
       -- Live first, then follow-ups (lane 2: they have a deadline), then catch-up; private
       -- before public ('private' < 'public'), oldest comment first.
       order by e.lane = 1, e.lane, e.action, e.occurred, e.id
-      for update of e skip locked limit 1`
+      -- A person whose new webhook is being stored right now is left to that webhook's worker.
+      for update of e, t skip locked limit 1`
     if (!event) return null
     const [thread] = await tx`select * from mychats.threads where id=${event.thread} for update`
     const [link] = await tx`select * from mychats.channels where channel=${thread.channel} for share`
@@ -500,8 +518,11 @@ export async function finishBatches() {
 // by another worker: its second look comes 5 s later, and the next cron run is a minute away.
 export async function drainSoon() {
   const until = Date.now() + 15000
+  // One share for the whole stay. Once used up, the woken worker goes on with the rest.
+  const share = { left: SHARE }
   do {
-    await drain()
+    await drain(share)
+    if (share.left <= 0) return
     // A check another worker is making now may come back as a second look in 5 s. One stuck
     // for over 30 s belongs to a stopped worker (the sweep will mark it): don't wait on it.
     const [due] = await sql`select min(case when status='sending' then now() + interval '1 second'
@@ -513,12 +534,12 @@ export async function drainSoon() {
       setTimeout(done, Math.min(Math.max(+due.at - Date.now(), 0), 6000, until - Date.now())),
     )
   } while (Date.now() < until)
-  await drain()
+  await drain(share)
 }
-export async function drain() {
+export async function drain(share = { left: SHARE }) {
   try {
     // Its share is done and more may wait: the next worker goes on right away.
-    if (await sendDue()) await sql`select mychats.wake()`
+    if (await sendDue(share)) await sql`select mychats.wake()`
   } finally {
     await finishBatches()
   }
@@ -684,29 +705,41 @@ async function sendWaiting(event: Record<string, any>, thread: string) {
       on conflict do nothing`
   })
 }
+// Everyone in this worker takes turns to claim, so waiting uses one connection and the others
+// stay free to store webhooks. "Nothing due" also answers everyone who asked before that look
+// began: a burst of webhooks does not look once each.
+let turn: Promise<unknown> = Promise.resolve()
+let clock = 0
+const nothing = { live: 0, all: 0 }
+function nextTask(lateAfter: number, catchUp: boolean) {
+  const asked = ++clock
+  const task = turn.then(async () => {
+    if (nothing.all > asked || (!catchUp && nothing.live > asked)) return null
+    const began = ++clock
+    const found = await patiently(() => claim(lateAfter, catchUp))
+    if (found === null) nothing[catchUp ? 'all' : 'live'] = began
+    return found
+  })
+  turn = task.catch(() => {})
+  return task
+}
 // Send everything that is due, many people at once. True: stopped at its share, more may wait.
-async function sendDue() {
-  const lateAfter = await replyWindow(sql)
-  let left = SHARE
+async function sendDue(share: { left: number }) {
+  const lateAfter = await patiently(() => replyWindow(sql))
   let calm = CATCH_UP_SHARE
-  let turn: Promise<unknown> = Promise.resolve()
   let failure: { error: unknown } | null = null
+  // A lane stopped for its share: more may wait, even if another lane then found nothing.
+  let full = false
   const lanes: Promise<void>[] = []
   let active = 0
-  // Claims take turns, so waiting for one never uses more than one connection.
-  const next = (catchUp: boolean) => {
-    const task = turn.then(() => claim(lateAfter, catchUp && calm > 0))
-    turn = task.catch(() => {})
-    return task
-  }
   // Only the first lane takes catch-up. Each message found opens a lane to look for another,
   // so a single message costs a single extra look.
   const lane = async (first: boolean) => {
-    while (left > 0 && !failure) {
-      left--
-      const task = await next(first)
+    while (share.left > 0 && !failure) {
+      share.left--
+      const task = await nextTask(lateAfter, first && calm > 0)
       if (task === null) {
-        left++
+        share.left++
         return
       }
       if (!task) continue
@@ -714,6 +747,7 @@ async function sendDue() {
       if (active < AT_ONCE) open(false)
       await deliverOne(task)
     }
+    if (share.left <= 0) full = true
   }
   // A lane that fails stops the others from taking more; what they are sending finishes first.
   const open = (first: boolean) => {
@@ -730,7 +764,7 @@ async function sendDue() {
   open(true)
   for (let i = 0; i < lanes.length; i++) await lanes[i]
   if (failure) throw (failure as { error: unknown }).error
-  return left <= 0
+  return full
 }
 type Task = Exclude<Awaited<ReturnType<typeof claim>>, null | false>
 async function deliverOne(task: Task) {
@@ -843,14 +877,21 @@ async function deliverOne(task: Task) {
         receipt = await attempt(message)
       }
     if (gated) {
-      await sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
-          where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`
+      await patiently(
+        () => sql`update mychats.flows set stage=${gated.step === 'final' ? 'done' : 'gating'},updated=now()
+          where thread=${thread.id} and rule_id=${event.rule_id} and stage<>'quiet' and started<=${event.created}`,
+      )
     }
-    await sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`
+    await patiently(
+      () =>
+        sql`update mychats.events set status='accepted',reason=null,provider_id=${receipt},finished=now() where id=${event.id}`,
+    )
     if (step === 'final' && event.rule_id)
       // A link from before a new comment does not end the steps that comment started.
-      await sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
-          and started<=${event.created}`
+      await patiently(
+        () => sql`update mychats.flows set stage='done',updated=now() where thread=${thread.id} and rule_id=${event.rule_id}
+          and started<=${event.created}`,
+      )
     // Another choice tapped while the follow was being checked goes out now too.
     if (step === 'final' && (gated || due))
       await sendWaiting(event, thread.id).catch((e) =>
@@ -894,7 +935,7 @@ async function deliverOne(task: Task) {
       if (event.action === 'public') {
         const until = new Date(Date.now() + (e.wait ?? BACKOFF.at(-1)!))
         await sql.begin(async (tx) => {
-          await tx`update mychats.channels set public_throttled_until=${until} where channel=${thread.channel}`
+          await tx`update mychats.channels set public_throttled_until=greatest(public_throttled_until,${until}) where channel=${thread.channel}`
           await later(tx, until, e.message, e.counts ? 1 : 0)
         })
         return
@@ -929,9 +970,11 @@ async function deliverOne(task: Task) {
           : 'Check the provider inbox before responding'
     // A public reply is never sent by hand: it stays in Activity, not in review.
     const quiet = quietPublic(event)
-    await sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
+    await patiently(
+      () => sql`update mychats.events set finished=now(),attempts=attempts+1,status=${known ? 'failed' : 'unknown'},reason=${reason},
         outcome=case when ${quiet} then 'resolved' else outcome end,
-        review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`
+        review_note=case when ${quiet} then ${'Public reply: ' + reason} else review_note end where id=${event.id}`,
+    )
   }
 }
 // A send stuck mid-way (the worker stopped) must not hold a person's steps forever: a
@@ -954,7 +997,7 @@ export async function recover() {
       await sql`update mychats.channels set issue='Token refresh failed. Reconnect.' where channel=${channel} and generation=${generation}`
     }
   }
-  await drain()
+  await drainSoon()
 }
 
 // An explicitly requested, limited import. Does not enter the matcher, update a DM

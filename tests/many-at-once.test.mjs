@@ -5,7 +5,7 @@ import { start } from './fixture.mjs'
 // One worker sends to many people at once, and keeps what one-at-a-time sending promised.
 test('many at once: no double, a person in order, exact limits, one pause, calm catch-up', async (t) => {
   const { sql, db, saveSecret } = await start(t)
-  const { drain, AT_ONCE, SHARE, CATCH_UP_SHARE, LIVE_BUDGET } =
+  const { drain, drainSoon, AT_ONCE, SHARE, CATCH_UP_SHARE, LIVE_BUDGET } =
     await import('../supabase/functions/mychats/store.ts')
   const ref = await saveSecret(sql, { access: 'token' })
   await sql`update mychats.channels set token_secret=${ref},account='11',label='@ela.maayan',
@@ -125,5 +125,16 @@ test('many at once: no double, a person in order, exact limits, one pause, calm 
   assert.equal(most, 1)
   assert.equal(starts().length, CATCH_UP_SHARE)
   assert.equal(await wakes(), before)
+
+  // 6. A follow check due soon keeps a worker around, but not past its share: the next one goes on.
+  await reset()
+  const crowd = await people(SHARE * 2 + 5, 'g')
+  await queue(crowd, 'dm')
+  await sql`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,next_attempt)
+    values(${crowd[0]},'check','tap','',now(),${rule.id},'gate','queued',now()+interval '8 seconds')`
+  const woken = await wakes()
+  await drainSoon()
+  assert.equal(starts().length, SHARE)
+  assert.equal(await wakes(), woken + 1)
   assert.equal(open, 0)
 })

@@ -16,6 +16,8 @@
     "verify": "npm test && npm run check:edge && npm run test:e2e",
     "benchmark": "node tests/benchmark.mjs",
     "benchmark:burst": "node --import tsx tests/burst.mjs",
+    "benchmark:stress": "node --import tsx tests/stress.mjs",
+    "check:pile-up": "node --import tsx tests/pile-up.mjs",
     "check:redirect": "node --use-env-proxy scripts/check-redirect.mjs"
   },
   "dependencies": {
