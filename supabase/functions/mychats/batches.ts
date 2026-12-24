@@ -7,9 +7,10 @@ import {
   Rejected,
   Throttled,
   Transient,
+  chatPage,
   commentPage,
-  lastMessageTo,
   media as recentMedia,
+  olderMessage,
   type Tokens,
 } from './providers.ts'
 import {
@@ -25,10 +26,10 @@ import {
 // Meta allows a private reply within 7 days of a comment. Leave time for the queue to reach it.
 export const PRIVATE_AGE = 7 * day - 3 * 3600000
 const STEP_MS = 45000
-const CHECKS_PER_STEP = 100
-// DM histories read at the same time. Instagram allows 2 of these calls a second per account, so
-// a group never takes less than this for each person in it.
-const LOOKUPS = 4
+// Chats read per call. A page that fails (too slow, too much data) is tried once more at the
+// smaller size. Instagram allows 2 of these calls a second per account.
+const CHATS = 25
+const FEWER_CHATS = 5
 const LOOKUP_GAP = +(Deno.env.get('MYCHATS_LOOKUP_GAP') ?? 500)
 const SAMPLE = 50
 export const OPEN = ['waiting', 'scanning', 'checking', 'ready', 'sending', 'paused']
@@ -164,8 +165,8 @@ async function promote() {
 }
 
 // Graph codes that mean the app may not read conversations at all.
-const LOOKUP_TRIES = 3
 const PERMISSION = new Set(['3', '10', '200', '230'])
+const refused = (error: unknown) => error instanceof Rejected && PERMISSION.has(error.code)
 const retryable = (error: unknown) =>
   error instanceof Throttled || error instanceof Transient || !(error instanceof Problem)
 // One worker at a time per batch, for at most one step.
@@ -281,7 +282,7 @@ async function scan(
       if (!page.after)
         await tx`update mychats.batches set status='checking',people=(
             select count(distinct thread) from mychats.events
-            where batch=${batch.id} and status='held' and answered is null)
+            where batch=${batch.id} and status='held')
           where id=${batch.id}`
       return false
     })
@@ -290,63 +291,102 @@ async function scan(
   }
 }
 
+// Who got a DM after their comment: reads the account's chats, newest first, back to the oldest
+// comment. A chat moves up with every message, so a comment newer than the last chat read, with
+// no DM seen, got none. A public reply alone stays 'public': it is no proof of a DM.
 async function check(
-  batch: { id: string; dm_check: string },
+  batch: { id: string; dm_check: string; cursor: string | null },
   account: string,
   tokens: Tokens,
   deadline: number,
 ) {
-  // Newest commenters first, so a preview taken early is already useful.
-  const people = await sql`
-    select t.id,t.person,min(e.occurred) as first from mychats.events e join mychats.threads t on t.id=e.thread
-    where e.batch=${batch.id} and e.status='held' and e.answered is null
-    group by t.id,t.person order by max(e.occurred) desc limit ${CHECKS_PER_STEP}`
-  const look = async (person: (typeof people)[number]) => {
-    let last: number | null = null
-    if (batch.dm_check === 'ok') {
-      try {
-        last = await lastMessageTo(account, tokens, person.person, +new Date(person.first))
-      } catch (error) {
-        // A rate limit or revoked access stops the whole step.
-        if (error instanceof Throttled || error instanceof AccessRevoked) throw error
-        if (retryable(error)) {
-          // A timeout or outage for this one person: try again next minute, up to 3 times,
-          // then count them as unreadable so one person never stalls the check.
-          const [row] = await sql`update mychats.events set attempts=attempts+1
-            where batch=${batch.id} and thread=${person.id} and status='held' and answered is null
-            returning attempts`
-          if (row && row.attempts < LOOKUP_TRIES) return
-          await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
-        } else if (error instanceof Rejected && PERMISSION.has(error.code)) {
-          // Instagram will not show DM history at all: the rest relies on MyChats and
-          // public replies only, and the review says so.
-          await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
-          batch.dm_check = 'unavailable'
-        } else {
-          // This one person's history could not be read (e.g. a deleted account).
-          await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
-        }
-      }
-    }
-    await sql`update mychats.events set answered=case when ${last}::float8 is not null
-        and extract(epoch from occurred)*1000 < ${last}::float8 then 'dm' else 'none' end
-      where batch=${batch.id} and thread=${person.id} and status='held' and answered is null`
-    await sql`update mychats.batches set checked=checked+1 where id=${batch.id}`
-  }
-  for (let i = 0; i < people.length; i += LOOKUPS) {
-    if (Date.now() >= deadline) return
-    const group = people.slice(i, i + LOOKUPS)
+  const [{ first }] = await sql`select min(occurred) as first from mychats.events
+    where batch=${batch.id} and status='held'`
+  // Nothing to look for, or Instagram will not show DMs at all: the rest relies on MyChats and
+  // public replies only, and the review says so.
+  if (!first || batch.dm_check !== 'ok') return await settle(batch.id, [], null, null)
+  const oldest = +new Date(first)
+  let after = batch.cursor ?? undefined
+  const read = async (cursor?: string) => {
     const began = Date.now()
-    const results = await Promise.allSettled(group.map(look))
-    // Everyone in the group is recorded before a rate limit or revoked access stops the step.
-    const stop = results.find((r) => r.status === 'rejected')
-    if (stop) throw stop.reason
-    const early = began + group.length * LOOKUP_GAP - Date.now()
-    if (batch.dm_check === 'ok' && early > 0) await new Promise((done) => setTimeout(done, early))
+    try {
+      const page = await chatPage(account, tokens, CHATS, cursor).catch((error) => {
+        if (error instanceof Throttled || error instanceof AccessRevoked || refused(error)) throw error
+        return chatPage(account, tokens, FEWER_CHATS, cursor)
+      })
+      const long = page.chats.filter((c) => c.older)
+      if (long.length) {
+        const ours = await sql`select distinct t.person from mychats.events e
+          join mychats.threads t on t.id=e.thread where e.batch=${batch.id} and e.status='held'
+          and t.account=${account} and t.person = any(${long.map((c) => c.person)})`
+        for (const chat of long.filter((c) => ours.some((o) => o.person === c.person)))
+          try {
+            chat.last = await olderMessage(account, tokens, chat.older!, oldest)
+          } catch (error) {
+            if (error instanceof Throttled || error instanceof AccessRevoked) throw error
+            // The rest of this one chat could not be read: they count as missed, and it says so.
+            await sql`update mychats.batches set unreadable=unreadable+1 where id=${batch.id}`
+          }
+      }
+      return page
+    } finally {
+      const early = began + LOOKUP_GAP - Date.now()
+      if (early > 0) await new Promise((done) => setTimeout(done, early))
+    }
   }
-  if (people.length < CHECKS_PER_STEP)
-    await sql`update mychats.batches set status='ready' where id=${batch.id} and status='checking'
-      and not exists(select 1 from mychats.events where batch=${batch.id} and status='held' and answered is null)`
+  while (Date.now() < deadline) {
+    try {
+      const page = await read(after)
+      const end = !page.after || (page.oldest !== null && page.oldest < oldest)
+      // A chat that got a message while the list was read moved to the top: look there again.
+      const top = end && after ? (await read()).chats : []
+      if (!(await settle(batch.id, [...page.chats, ...top], page.oldest, end ? null : page.after!)))
+        return
+      if (end) return
+      after = page.after
+    } catch (error) {
+      if (!refused(error)) {
+        // Any other refusal is about this page, not the check: the next minute tries it again.
+        if (error instanceof Rejected) throw new Transient()
+        throw error
+      }
+      await sql`update mychats.batches set dm_check='unavailable' where id=${batch.id}`
+      await settle(batch.id, [], null, null)
+      return
+    }
+  }
+}
+// Records one page of chats. `after` null: the last one, so everyone left got no DM.
+async function settle(
+  id: string,
+  chats: { person: string; last: number | null }[],
+  reached: number | null,
+  after: string | null,
+) {
+  const sent = chats.flatMap((c) =>
+    c.last === null ? [] : [{ person: c.person, last: new Date(c.last).toISOString() }],
+  )
+  return await sql.begin(async (tx) => {
+    // The owner may have cancelled while this page was read: lock the batch and check.
+    const [current] = await tx`select status from mychats.batches where id=${id} for update`
+    if (current?.status !== 'checking') return false
+    if (sent.length)
+      await tx`update mychats.events e set answered='dm'
+        from mychats.threads t, jsonb_to_recordset(${JSON.stringify(sent)}::text::jsonb)
+          as x(person text,last timestamptz)
+        where e.batch=${id} and e.status='held' and t.id=e.thread and t.person=x.person
+          and e.occurred<x.last and e.answered is distinct from 'dm'`
+    const past = after === null ? null : new Date(reached ?? Date.now()).toISOString()
+    await tx`update mychats.events set answered='none' where batch=${id} and status='held'
+      and answered is null and (${past}::timestamptz is null or occurred>${past}::timestamptz)`
+    await tx`update mychats.batches set cursor=${after},
+        status=case when ${after}::text is null then 'ready' else status end,
+        checked=case when ${after}::text is null then people else (select count(*) from (
+          select 1 from mychats.events where batch=${id} and status='held'
+          group by thread having min(occurred)>${past}::timestamptz) x) end
+      where id=${id}`
+    return true
+  })
 }
 
 // Steps every batch that is still reading, sharing one time limit fairly so a long post

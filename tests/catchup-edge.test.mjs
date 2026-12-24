@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { start } from './fixture.mjs'
+import { chatList, strangers } from './chats.mjs'
 
 // A viral post during an outage: 2,500 comments, some already answered by ManyChat, by hand,
 // publicly or live in MyChats. Catch-up must answer everyone else exactly once.
@@ -31,10 +32,10 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
       p: 1000 + i,
       at: now - HOUR - i * 60000,
     })),
-    // Person 2001: unknown user (code 100). 2002: replied on page 2 of a long chat. 2003: 2 days old.
+    // Person 2001: the rest of a long chat can't be read. 2002: replied on page 2 of a long chat. 2003: 2 days old.
     31: [2001, 2002, 2003].map((p, i) => ({ id: 'b' + i, p, at: now - (p === 2003 ? 2 * DAY : HOUR) })),
     32: [{ id: 'z1', p: 3001, at: now - HOUR }],
-    // 4001's history always times out; 4002 is fine.
+    // The chat list is too slow at the usual page size while this post is checked.
     33: [4001, 4002].map((p, i) => ({ id: 'd' + i, p, at: now - HOUR - i * 60000 })),
     // 5001 was answered publicly under their older comment; their newer one must not get a DM.
     34: [
@@ -45,6 +46,8 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
   }
   let onPage = () => {}
   let throttleSends = false
+  let slowList = false
+  const sizes = []
   const sends = []
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = new URL(String(input))
@@ -69,25 +72,19 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
       })
     }
     if (path === '11/conversations') {
-      const p = Number(url.searchParams.get('user_id')) - 100000
-      if (p === 2001)
-        return Response.json({ error: { code: 100, message: 'Unknown user' } }, { status: 400 })
-      if (p === 4001) return new Response('<html>503</html>', { status: 503 })
-      if (p !== 2002) return Response.json({ data: [] })
-      // 100 newer messages from the person; the account's reply is on the next page.
-      const chatter = Array.from({ length: 100 }, (_, k) => ({
-        from: { id: person(p) },
-        created_time: graphTime(now - k * 1000),
-      }))
-      return Response.json({
-        data: [
-          {
-            id: 'conv-2002',
-            messages: { data: chatter, paging: { cursors: { after: 'p2' }, next: 'x' } },
-          },
-        ],
+      sizes.push(Number(url.searchParams.get('limit')))
+      if (slowList && sizes.at(-1) > 5) return new Response('<html>503</html>', { status: 503 })
+      // 20 newer messages from the person; anything older is on the next page.
+      const long = (p) => ({
+        person: person(p),
+        id: 'conv-' + p,
+        more: 'p2',
+        messages: Array.from({ length: 20 }, (_, k) => ({ from: person(p), at: now - k * 1000 })),
       })
+      return chatList(url, [...strangers(8, now), long(2001), long(2002)])
     }
+    if (path === 'conv-2001/messages')
+      return Response.json({ error: { code: 100, message: 'Gone' } }, { status: 400 })
     if (path === 'conv-2002/messages') {
       assert.equal(url.searchParams.get('after'), 'p2')
       return Response.json({ data: [{ from: { id: '11' }, created_time: graphTime(now - 10 * 60000) }] })
@@ -192,13 +189,16 @@ test('catch-up edge cases: cancel mid-scan, late webhooks, unreadable history, f
   )
   assert.match(cron, /b\.status='sending'\)\)\)/)
 
-  // 6. One person whose history always times out is retried, then counted as unreadable.
+  // 6. A chat list too slow for a full page is read in smaller ones.
+  slowList = true
   const fourth = (await api('batch-start', { media: '33' })).id
   await settle()
   for (let k = 0; k < 10 && (await batchOf(fourth)).status !== 'ready'; k++) await step(fourth)
   const stalled = await batchOf(fourth)
-  assert.equal(stalled.status, 'ready', 'the check never stalls on one person')
-  assert.equal(stalled.unreadable, 1)
+  slowList = false
+  assert.equal(stalled.status, 'ready', 'the check never stalls on a slow page')
+  assert.equal(stalled.dm_check, 'ok')
+  assert.ok(sizes.includes(5))
   await api('batch-cancel', { id: fourth })
 
   // 7. Answered publicly under one comment: no DM for their other comment on the post.

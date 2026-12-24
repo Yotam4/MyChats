@@ -41,6 +41,12 @@ throttling codes 4, 17, 32, 613; Meta's guidance is to stop calling until access
 `POST /{comment-id}/replies` on top-level comments, no documented time limit;
 conversation history via `GET /{ig-id}/conversations?platform=instagram&user_id=…` at about 2 calls/s.
 
+> **Changed 2026-12-24.** On the unified (Facebook) login Instagram ignores `user_id` and returns the
+> account's newest chats for every person, so everyone looked answered. The check now reads the
+> account's chat list, newest first, back to the post's oldest comment, and matches people by id. It
+> looks at people with a public reply too: a public reply is no proof of a DM.
+
+
 ## 3. Matching and triggers
 
 ### 3.1 Trigger modes (per automation)
