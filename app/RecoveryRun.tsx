@@ -213,6 +213,8 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   }
   const [previews, setPreviews] = useState<Record<string, Preview>>()
   const [seenAt, setSeenAt] = useState('')
+  // The words each post's preview was made for.
+  const [madeFor, setMadeFor] = useState<Record<string, string>>({})
   const [stale, setStale] = useState(true)
   const [problem, setProblem] = useState('')
   const [tries, retry] = useState(0)
@@ -236,13 +238,16 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   // them out.
   // Kept until its words or comments change: planning it apart can change who it answers.
   const known = useRef(new Map<string, string>())
+  const words = (b: Batch) => {
+    const { keywords, exclusions, mode, endings } = plans.get(b.id)!.rule
+    return JSON.stringify([keywords, exclusions, mode, endings, b.found, skipped])
+  }
   const blank = ready
     .filter((b) => {
       const plan = plans.get(b.id)!
       if (plan.ready || skipped.includes(b.id)) return false
-      const { keywords, exclusions, mode, endings } = plan.rule
-      const now = JSON.stringify([keywords, exclusions, mode, endings, b.found, skipped])
-      if (ownHere(b, plan, previews?.[b.id])) known.current.set(b.id, now)
+      const now = words(b)
+      if (madeFor[b.id] === now && ownHere(b, plan, previews?.[b.id])) known.current.set(b.id, now)
       return known.current.get(b.id) === now
     })
     .map((b) => b.id)
@@ -261,13 +266,22 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     if (!ready.length) return
     let live = true
     setStale(true)
+    const made = Object.fromEntries(ready.map((b) => [b.id, words(b)]))
     const timer = setTimeout(() => {
       api<{ previews: Record<string, Preview>; at: string }>('run-preview', {
         run: run.id,
         items: ready.map((b) => itemFor(b, plans.get(b.id)!, null)),
         dropped: [...skipped, ...blank],
       })
-        .then((p) => live && (setPreviews(p.previews), setSeenAt(p.at), setProblem(''), setStale(false)))
+        .then(
+          (p) =>
+            live &&
+            (setPreviews(p.previews),
+            setSeenAt(p.at),
+            setMadeFor(made),
+            setProblem(''),
+            setStale(false)),
+        )
         .catch((e) => live && setProblem(e instanceof Error ? e.message : 'Could not load the result.'))
     }, 250)
     return () => {
