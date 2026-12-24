@@ -146,6 +146,15 @@ export type Plan = ReturnType<typeof planFor>
 // The post's own new automation answers someone here. (Before it is saved it goes by the post's id.)
 export const ownHere = (b: Batch, plan: Plan, preview?: Preview) =>
   !plan.live && !!preview?.rules.some((r) => r.id === (plan.rule.id ?? b.id))
+// Every live message the result names is on the screen as it is now. The post's own new or switched
+// off automation is the one being written here; the server checks its version when it is saved.
+export const drawn = (rules: Ws[], plan: Plan, preview?: Preview) =>
+  (preview?.rules ?? []).every(
+    (r) =>
+      !r.revision ||
+      (!plan.live && r.id === plan.rule.id) ||
+      rules.some((x) => x.id === r.id && x.enabled && x.revision === r.revision),
+  )
 export type Shown = { send: number; public: number; at: string; rules: Preview['rules'] }
 // The post as the server takes it. A message still being written previews by its words alone.
 export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
@@ -175,7 +184,9 @@ export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
     ...((live || unsaved) && { main: live?.id ?? b.id }),
     ...(shown && {
       expect: { send: shown.send, public: shown.public, at: shown.at },
-      only: shown.rules.filter((r) => r.revision).map(({ id, revision }) => ({ id, revision })),
+      only: shown.rules
+        .filter((r) => r.revision && !(unsaved && r.id === rule.id))
+        .map(({ id, revision }) => ({ id, revision })),
     }),
     public_enabled: publicly,
     public_texts: preview || !publicly ? [] : plan.texts,

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, CircleCheck } from 'lucide-react'
 import { api, Dialog, type Batch, type Task, type Workspace } from './shared'
 import { Back } from './Recovery'
@@ -10,6 +10,7 @@ import {
   day,
   dismiss,
   duration,
+  drawn,
   firstText,
   fits,
   itemFor,
@@ -233,13 +234,17 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   }
   // Posts that can't be sent yet, because nobody wrote their DM: planned apart, as the send leaves
   // them out.
+  // Kept until its words or comments change: planning it apart can change who it answers.
+  const known = useRef(new Map<string, string>())
   const blank = ready
-    .filter(
-      (b) =>
-        !skipped.includes(b.id) &&
-        !plans.get(b.id)!.ready &&
-        ownHere(b, plans.get(b.id)!, previews?.[b.id]),
-    )
+    .filter((b) => {
+      const plan = plans.get(b.id)!
+      if (plan.ready || skipped.includes(b.id)) return false
+      const { keywords, exclusions, mode, endings } = plan.rule
+      const now = JSON.stringify([keywords, exclusions, mode, endings, b.found, skipped])
+      if (ownHere(b, plan, previews?.[b.id])) known.current.set(b.id, now)
+      return known.current.get(b.id) === now
+    })
     .map((b) => b.id)
   // Only the posts, the words and the clock (comments turn 7 days old) change who gets what.
   const key = JSON.stringify([
@@ -272,6 +277,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   }, [key])
   const count = (b: Batch, g: 'send' | 'public') => previews?.[b.id]?.groups[g]?.count ?? 0
   const missed = (b: Batch) => previews?.[b.id]?.people.missed ?? 0
+  const old = (b: Batch) => previews?.[b.id]?.groups.late?.count ?? 0
   const gets = (b: Batch) => count(b, 'send') + (plans.get(b.id)!.publicOn ? count(b, 'public') : 0)
   const kept = ready.filter((b) => !skipped.includes(b.id))
   // A post whose message isn't written yet cannot be sent: it is left out, and says so.
@@ -321,15 +327,8 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     })
   const post = ready.find((b) => b.id === at)
   // Every message to send is on the screen, as it is now. Otherwise the next refresh brings it.
-  const drawn = ready.every((b) =>
-    (previews?.[b.id]?.rules ?? []).every(
-      (r) =>
-        !r.revision ||
-        ws.rules.some((x) => x.id === r.id && x.enabled && x.revision === r.revision) ||
-        r.id === plans.get(b.id)!.rule.id,
-    ),
-  )
-  const wait = !previews || stale || !drawn
+  const current = ready.every((b) => drawn(ws.rules, plans.get(b.id)!, previews?.[b.id]))
+  const wait = !previews || stale || !current
   const footer = (
     <button className="text danger" onClick={discard}>
       Discard this check
@@ -375,6 +374,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
           plan={plans.get(post.id)!}
           setup={setups.get(post.id)!}
           preview={previews[post.id]}
+          blank={blank.includes(post.id)}
           change={(part) => change(post, part)}
           edit={edit}
           rules={ws.rules}
@@ -442,7 +442,9 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
             ? 'Couldn’t check these posts'
             : waiting
               ? people(waiting) + ' never got an answer'
-              : 'Everyone got an answer'}
+              : kept.some((b) => old(b) > 0)
+                ? 'Nothing more to send'
+                : 'Everyone got an answer'}
         </h2>
         <p>
           {waiting
@@ -470,7 +472,9 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                       : out
                         ? 'Left out'
                         : !m
-                          ? 'Everyone got an answer'
+                          ? old(b)
+                            ? 'Nothing more to send'
+                            : 'Everyone got an answer'
                           : unwritten.includes(b)
                             ? `${people(m)} missed. Write its DM first`
                             : `${people(m)} missed`}
@@ -534,6 +538,7 @@ function PostResult({
   plan,
   setup,
   preview,
+  blank,
   change,
   edit,
   rules,
@@ -544,6 +549,7 @@ function PostResult({
   plan: Plan
   setup: Setup
   preview?: Preview
+  blank: boolean
   change: (part: Partial<Setup>) => void
   edit: () => void
   rules: Workspace['rules']
@@ -632,7 +638,7 @@ function PostResult({
       )}
     </>
   )
-  const mine = !!live || plan.ready || ownHere(b, plan, preview)
+  const mine = !!live || plan.ready || blank
   const late = groups.late?.count ?? 0
   const lateLine = late > 0 && (
     <div className="line spread recOthers">
@@ -664,7 +670,7 @@ function PostResult({
           <p>
             {count.answered
               ? `${people(count.answered)} already ${count.answered === 1 ? 'has' : 'have'} a reply or a DM from you.`
-              : 'Nobody here is waiting for one.'}
+              : !late && 'Nobody here is waiting for one.'}
           </p>
         </div>
         {others}
