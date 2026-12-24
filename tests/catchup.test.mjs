@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { start } from './fixture.mjs'
+import { chatList, strangers } from './chats.mjs'
 
 // A viral post during an outage: 2,500 comments, some already answered by ManyChat, by hand,
 // publicly or live in MyChats. Catch-up must answer everyone else exactly once.
@@ -88,6 +89,16 @@ test('catch-up answers a viral post once per person, after live replies', async 
   const privateSent = [] // { comment, hour }
   const publicSent = [] // { comment, text, hour }
   let lookups = 0
+  // ManyChat answered these after the comment; person 1041 only got a DM long before. The account
+  // also wrote to 60 people who never commented, just now.
+  const chats = [
+    ...strangers(60, now - HOUR),
+    ...[...dmByManyChat].map((p) => ({
+      person: person(p),
+      messages: [{ from: '11', at: byPerson.get(person(p)).at + 60000 }],
+    })),
+    { person: person(1041), messages: [{ from: '11', at: byPerson.get(person(1041)).at - DAY }] },
+  ]
   let small = []
   t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
     const url = new URL(String(input))
@@ -115,16 +126,10 @@ test('catch-up answers a viral post once per person, after live replies', async 
     }
     if (path === '11/conversations') {
       lookups++
-      const who = url.searchParams.get('user_id')
-      const p = Number(who) - 100000
-      if (p >= 3000)
+      // While post 27 is checked, Instagram hides DM history.
+      if (small.length)
         return Response.json({ error: { code: 10, message: 'Permission denied' } }, { status: 400 })
-      const c = byPerson.get(who)
-      // ManyChat answered these after the comment; person 1041 only got a DM long before.
-      const at = dmByManyChat.has(p) ? c.at + 60000 : p === 1041 ? c.at - DAY : null
-      return Response.json({
-        data: at ? [{ messages: { data: [{ from: { id: '11' }, created_time: graphTime(at) }] } }] : [],
-      })
+      return chatList(url, chats)
     }
     if (path === '11/messages') {
       privateSent.push({ comment: JSON.parse(init.body).recipient.comment_id, hour })
@@ -160,8 +165,8 @@ test('catch-up answers a viral post once per person, after live replies', async 
   const [batch] = await sql`select * from mychats.batches where id=${id}`
   assert.equal(batch.scanned, 2505)
   assert.equal(batch.dm_check, 'ok')
-  // Everyone with a comment not already answered publicly is looked up once.
-  assert.equal(lookups, batch.people)
+  // The account's chat list is read once, in pages: not once per person.
+  assert.ok(lookups <= 8, lookups + ' chat pages')
   assert.equal(batch.checked, batch.people)
 
   const options = {

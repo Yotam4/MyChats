@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { start } from './fixture.mjs'
+import { chatList, strangers } from './chats.mjs'
 
 // Catch up on everything after a weekend outage: six posts, a few hundred comments each, two
 // automations (a keyword one for post 41, and "any comment" for any post). Posts wait their turn, the owner drops one,
@@ -93,12 +94,14 @@ test('catch up on everything: queued reading, one review, send and control toget
     }
     if (path === '11/conversations') {
       lookups++
-      const p = Number(url.searchParams.get('user_id')) - 100000
       // Ten people on post 42 already got a DM after their comment.
-      const at = p >= 42000 && p < 42010 ? now : null
-      return Response.json({
-        data: at ? [{ messages: { data: [{ from: { id: '11' }, created_time: graphTime(at) }] } }] : [],
-      })
+      return chatList(url, [
+        ...strangers(30, now - HOUR),
+        ...Array.from({ length: 10 }, (_, i) => ({
+          person: String(142000 + i),
+          messages: [{ from: '11', at: now }],
+        })),
+      ])
     }
     // Meta is slowing the account down, so replies stay queued while the run is controlled.
     if (path === '11/messages' || path.endsWith('/replies'))
@@ -144,10 +147,10 @@ test('catch up on everything: queued reading, one review, send and control toget
     const reading = Object.values(s).filter((x) => x === 'scanning' || x === 'checking').length
     assert.ok(reading <= 3, 'at most three posts read at once')
   }
-  // Everyone without a public reply is looked up once (260 + 4 × 120 + 80, plus post 45's own).
+  // Each post reads the account's chat list, not one chat per person.
   const [{ people }] =
     await sql`select sum(people)::int as people from mychats.batches where run=${run} or id=${single}`
-  assert.ok(lookups <= people, lookups + ' lookups for ' + people + ' people')
+  assert.ok(lookups <= 7 * 3, lookups + ' chat pages for ' + people + ' people')
 
   const ids = Object.fromEntries(
     (await sql`select media,id from mychats.batches where run=${run}`).map((b) => [b.media, b.id]),

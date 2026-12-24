@@ -626,49 +626,90 @@ export async function commentPage(account: string, token: Tokens, post: string, 
 }
 // Meta writes "+0000"; make it a time Date.parse reads everywhere.
 const graphTime = (s: unknown) => Date.parse(String(s ?? '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'))
-// When the account last messaged this person after `since` (from any tool: MyChats, ManyChat,
-// by hand), or null. Newest first: pages back until a reply from the account or a message
-// older than `since`, at most 6 pages.
-export async function lastMessageTo(account: string, token: Tokens, person: string, since: number) {
-  const api = graphFor('instagram', token, account)
+// One page of the account's DM chats, newest first: who each is with, and when the account last
+// wrote there (from any tool: MyChats, ManyChat, by hand). Instagram's `user_id` filter can't be
+// used to ask about one person: on this login it is ignored, and every person gets the account's
+// newest chats back (seen live 2026-12-24).
+export type Chat = {
+  person: string
+  // The account's newest message here, or null when none of the messages read is ours.
+  last: number | null
+  // A long chat with no message of ours so far: where its older ones continue.
+  older?: { id: string; after: string }
+}
+type ChatMessage = { from?: { id?: string }; created_time?: string }
+const newestFrom = (account: string, messages: ChatMessage[]) => {
+  const at = messages
+    .filter((m) => String(m?.from?.id) === account)
+    .map((m) => graphTime(m.created_time))
+    .filter(Number.isFinite)
+  return at.length ? Math.max(...at) : null
+}
+export async function chatPage(account: string, token: Tokens, limit: number, after?: string) {
   const page = await call(
-    query(api + account + '/conversations', {
+    query(graphFor('instagram', token, account) + account + '/conversations', {
       platform: 'instagram',
-      user_id: person,
-      fields: 'id,messages.limit(100){from,created_time}',
+      fields: 'id,updated_time,participants,messages.limit(20){from,created_time}',
+      limit: String(limit),
+      ...(after ? { after } : {}),
     }),
     { headers: bearer(token.access) },
   )
-  let last: number | null = null
-  for (const conversation of Array.isArray(page.data) ? page.data : []) {
-    let messages = conversation?.messages
-    for (let pages = 0; messages && pages < 6; pages++) {
-      let older = false
-      for (const message of messages.data ?? []) {
-        const at = graphTime(message?.created_time)
-        if (!Number.isFinite(at)) continue
-        if (at < since) older = true
-        else if (String(message?.from?.id) === account) {
-          if (last === null || at > last) last = at
-          older = true
-          break
-        }
-      }
-      const after = messages.paging?.next && messages.paging?.cursors?.after
-      if (older || !after || !conversation.id) break
-      messages = await call(
-        query(api + conversation.id + '/messages', {
+  if (!Array.isArray(page.data)) throw Error('Instagram did not return a chat page.')
+  const chats: Chat[] = []
+  let oldest: number | null = null
+  for (const chat of page.data) {
+    const updated = graphTime(chat?.updated_time)
+    if (Number.isFinite(updated)) oldest = oldest === null ? updated : Math.min(oldest, updated)
+    const last = newestFrom(account, chat?.messages?.data ?? [])
+    const next = chat?.messages?.paging?.next && chat.messages.paging.cursors?.after
+    for (const { id } of chat?.participants?.data ?? [])
+      if (id && String(id) !== account)
+        chats.push({
+          person: String(id),
+          last,
+          ...(last === null && next && chat.id
+            ? { older: { id: String(chat.id), after: String(next) } }
+            : {}),
+        })
+  }
+  const next = page.paging?.next ? page.paging?.cursors?.after : undefined
+  return { chats, oldest, after: next ? String(next) : undefined }
+}
+// The account's newest message further back in one long chat, not looking past `since`. Throws when
+// that can't be told: Instagram may leave older messages without a sender or a date.
+export async function olderMessage(
+  account: string,
+  token: Tokens,
+  chat: { id: string; after: string },
+  since: number,
+) {
+  let after: string | undefined = chat.after
+  for (let pages = 0; after && pages < 5; pages++) {
+    const page: { data?: ChatMessage[]; paging?: { next?: string; cursors?: { after?: string } } } =
+      await call(
+        query(graphFor('instagram', token, account) + chat.id + '/messages', {
           fields: 'from,created_time',
           limit: '100',
-          after: String(after),
+          after,
         }),
         { headers: bearer(token.access) },
       )
-    }
+    const messages = page.data ?? []
+    const last = newestFrom(account, messages)
+    if (last !== null) return last
+    if (messages.some((m) => graphTime(m.created_time) < since)) return null
+    // Nothing back from a page that should have some, or messages without a sender or a date.
+    if (
+      !messages.length ||
+      messages.some((m) => !m.from?.id || !Number.isFinite(graphTime(m.created_time)))
+    )
+      break
+    after = page.paging?.next ? page.paging.cursors?.after : undefined
+    if (!after) return null
   }
-  return last
+  throw Error('This chat could not be read far enough back.')
 }
-// A public reply under a comment.
 // Whether the person follows this Instagram account. Instagram answers only once the
 // person wrote to us or tapped a button (their consent); otherwise it refuses (Rejected).
 export async function follows(account: string, token: Tokens, person: string) {
@@ -679,6 +720,7 @@ export async function follows(account: string, token: Tokens, person: string) {
   if (typeof data.is_user_follow_business !== 'boolean') throw new Rejected('no_follow_status')
   return data.is_user_follow_business as boolean
 }
+// A public reply under a comment.
 export async function publicReply(account: string, token: Tokens, comment: string, text: string) {
   const result = await call(
     graphFor('instagram', token, account) + comment + '/replies',

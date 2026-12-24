@@ -262,12 +262,12 @@ test('recovery: sends only what the result showed', async (t) => {
   assert.equal(seen72.groups.late.count, 1)
   assert.deepEqual(seen72.people, { missed: 1, answered: 0, other: 0 })
 
-  // DM histories are read for one post at a time, whoever asks.
+  // The chat list is read for one post at a time, whoever asks.
   posts[64] = Array.from({ length: 12 }, (_, i) => ['g' + i, 'x', 1])
   posts[61] = Array.from({ length: 12 }, (_, i) => ['h' + i, 'x', 1])
   most = 0
   const four = await api('run-start', { posts: ['64', '61'] })
   const both = await sql`select id from mychats.batches where run=${four.run}`
   for (let i = 0; i < 4; i++) await Promise.all(both.map((b) => step(b.id)))
-  assert.ok(most <= 4, most + ' lookups at once')
+  assert.equal(most, 1, 'chat pages read at once')
 })
