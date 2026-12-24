@@ -2,13 +2,13 @@
 // whole account. `user_id` is ignored, so asking about one person returns everyone's chats.
 const graphTime = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, '+0000')
 // chats: { person, id?, messages: [{ from, at }], more? } (`more`: older messages follow).
-export function chatList(url, chats) {
+// `whole`: the list ends where the chats end; otherwise it goes back years.
+export function chatList(url, chats, whole = false) {
   const limit = Number(url.searchParams.get('limit') ?? 25)
   // The cursor is a point in time, not a place: a chat that moves up while paging is not seen again.
   const after = url.searchParams.get('after')?.split('|')
-  // An account's list goes back years.
   const past = { person: 'long-ago', messages: [{ from: '11', at: Date.now() - 400 * 86400000 }] }
-  const list = (chats.length ? [...chats, past] : [])
+  const list = (whole ? chats : [...chats, past])
     .map((c) => ({ ...c, updated: Math.max(...c.messages.map((m) => m.at)) }))
     .sort((a, b) => b.updated - a.updated || (a.person < b.person ? -1 : 1))
     .filter(

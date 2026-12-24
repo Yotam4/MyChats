@@ -303,6 +303,9 @@ type Walk = {
   after?: string
   round: number
   fails: number
+  // The list ended before the oldest comment (Instagram leaves out old message requests): some
+  // DMs may be missing from it, and the review says so.
+  cut: boolean
 }
 // Who got a DM after their comment: reads the account's chats, newest first, back to the oldest
 // comment. A chat moves to the top with every message, so when the end is reached the chats that
@@ -319,7 +322,13 @@ async function check(
   // public replies only, and the review says so.
   if (!first || batch.dm_check !== 'ok') return await settle(batch.id, [], null)
   const oldest = +new Date(first)
-  const top = (until: number, round: number): Walk => ({ began: Date.now(), until, round, fails: 0 })
+  const top = (until: number, round: number): Walk => ({
+    began: Date.now(),
+    until,
+    round,
+    fails: 0,
+    cut: false,
+  })
   // Only for this step: a short outage must not slow down the rest of the check.
   let small = false
   let walk: Walk = batch.cursor ? JSON.parse(batch.cursor) : top(oldest, 0)
@@ -365,9 +374,8 @@ async function check(
         // One page from the top leaves nothing that could have moved out of sight. The minute
         // allows for Instagram's clock being a little off ours.
         next = fromTop || walk.round >= ROUNDS ? null : top(walk.began - 60000, walk.round + 1)
-      // The list ended before the oldest comment (Instagram leaves out old message requests):
-      // some DMs may be missing from it, and the review says so.
-      const cut = !walk.round && !page.after && !reached
+      const cut = walk.cut || (!walk.round && !page.after && !reached)
+      if (next) next.cut = cut
       const seen = walk.round || cut ? null : page.oldest
       if (!(await settle(batch.id, page.chats, next, { seen, unread, cut })) || !next) return
       walk = next
@@ -413,7 +421,7 @@ async function settle(
     await tx`update mychats.batches set cursor=${next && JSON.stringify(next)},
         status=case when ${!next} then 'ready' else status end,
         unreadable=unreadable+${page.unread},
-        dm_check=case when ${page.cut} then 'unavailable' else dm_check end,
+        dm_check=case when ${!next && page.cut} then 'unavailable' else dm_check end,
         checked=people-(select count(distinct thread) from mychats.events
           where batch=${id} and status='held' and answered is null)
       where id=${id}`

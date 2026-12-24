@@ -71,7 +71,7 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
     if (path === '11/conversations') {
       pages++
       await onChats(url)
-      return chatList(url, chats)
+      return chatList(url, chats, true)
     }
     throw Error('blocked ' + url.href)
   })
@@ -146,11 +146,25 @@ test('recovery: only a DM in the person’s own chat, after their comment, count
   assert.equal(preview.groups.send, undefined)
 
   // A list that ends before the oldest comment may lack some DMs: the review says so.
+  // What moved while it was read is still looked at again, in a later step.
   const kept = chats.splice(0)
+  chats.push(...strangers(30, now - DAY), dm('nothing', 12))
+  let last = false
+  onChats = async (url) => {
+    if (last) throw Error('timed out')
+    if (!url.searchParams.get('after')) return
+    last = true
+    chats.at(-1).messages[0].at = Date.now()
+  }
   const bare = await open('83')
+  for (let k = 0; k < 3; k++) await step(bare)
+  assert.equal((await batchOf(bare)).status, 'checking')
+  onChats = async () => {}
   while ((await batchOf(bare)).status !== 'ready') await step(bare)
   assert.equal((await batchOf(bare)).dm_check, 'unavailable')
-  chats.push(...kept)
+  const [{ answered: moved83 }] = await sql`select answered from mychats.events where batch=${bare}`
+  assert.equal(moved83, 'dm')
+  chats.splice(0, chats.length, ...kept)
 
   // A page that never comes back stops the check with a reason, and nobody is called missed.
   onChats = async () => {
