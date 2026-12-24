@@ -82,7 +82,7 @@ test('recovery: sends only what the result showed', async (t) => {
       values('instagram','11',${name},'comment',${[word]},'{}','phrase',${name},50,true,${media},now()-interval '1 day') returning id,revision`
     )[0]
   const own = await rule('Hot', 'חם', '60')
-  await rule('Price', 'מחיר', '')
+  const price = await rule('Price', 'מחיר', '')
   const check = async (...list) => {
     const { run } = await api('run-start', { posts: list })
     for (let i = 0; i < 6; i++) await advance()
@@ -90,32 +90,44 @@ test('recovery: sends only what the result showed', async (t) => {
     assert.ok(ids.every((b) => b.status === 'ready'))
     return { run, id: Object.fromEntries(ids.map((b) => [b.media, b.id])), ids }
   }
-  const nothing = { only: null, public_enabled: false, public_texts: [], expect: { send: 0, public: 0 } }
+  // What the app sends back: the counts and automations the preview showed.
+  const as = ({ previews, at }, id) => ({
+    only: previews[id].rules.filter((r) => r.revision).map(({ id, revision }) => ({ id, revision })),
+    expect: {
+      send: previews[id].groups.send?.count ?? 0,
+      public: previews[id].groups.public?.count ?? 0,
+      at,
+    },
+  })
+  const plain = { public_enabled: false, public_texts: [], answer: true }
 
-  // A post with nobody to answer sends nothing, even while another automation would match there.
-  // On post 60 only its own automation, the one shown, answers.
+  // Two automations answer on post 60: the preview names both, and each person gets their own.
   const one = await check('60', '61')
-  const hot = { id: one.id[60], only: own, public_enabled: false, public_texts: [] }
-  const seen = (await api('run-preview', { run: one.run, items: [hot] })).previews[one.id[60]]
-  assert.deepEqual(seen.people, { missed: 1, answered: 0, other: 1 })
-  const items = [
-    { ...hot, expect: { send: 1, public: 0 } },
-    { id: one.id[61], ...nothing },
+  const both60 = [
+    { id: one.id[60], main: own.id, ...plain },
+    { id: one.id[61], ...plain },
   ]
-  // The automation changed, was turned off, or reaches more people than shown: refused, whole.
+  const looked = await api('run-preview', { run: one.run, items: both60 })
+  const first = looked.previews[one.id[60]]
+  assert.deepEqual(first.people, { missed: 2, answered: 0, other: 0 })
+  assert.deepEqual(new Set(first.rules.map((r) => r.id)), new Set([own.id, price.id]))
+  const items = both60.map((b) => ({ ...b, ...as(looked, b.id) }))
+  // An automation changed or reaches more people than shown: refused, whole. A post shown as
+  // reaching nobody sends nothing, even while an automation matches there.
   await sql`update mychats.rules set revision=gen_random_uuid() where id=${own.id}`
   await api('run-confirm', { run: one.run, items }, 409)
-  await sql`update mychats.rules set revision=${own.revision},enabled=false where id=${own.id}`
-  await api('run-confirm', { run: one.run, items }, 409)
-  await sql`update mychats.rules set enabled=true where id=${own.id}`
-  await api(
-    'run-confirm',
-    { run: one.run, items: [{ ...hot, ...{ expect: nothing.expect } }, items[1]] },
-    409,
-  )
-  assert.equal((await api('run-confirm', { run: one.run, items })).private, 1)
+  await sql`update mychats.rules set revision=${own.revision} where id=${own.id}`
+  const none = { only: [], expect: { send: 0, public: 0, at: looked.at } }
+  await api('run-confirm', { run: one.run, items: [items[0], { ...items[1], ...none }] }, 409)
+  await api('run-confirm', { run: one.run, items: [{ ...items[0], only: [price] }, items[1]] }, 409)
+  assert.equal(sent.length, 0)
+  assert.equal((await api('run-confirm', { run: one.run, items })).private, 3)
   await drain()
-  assert.deepEqual(sent, [['dm', '60-a', 'Hot']])
+  assert.deepEqual(sent.splice(0).sort(), [
+    ['dm', '60-a', 'Hot'],
+    ['dm', '60-b', 'Price'],
+    ['dm', '61-c', 'Price'],
+  ])
 
   // Post 62: an old comment waits for its public reply while its person comments again. They get
   // the DM, not a "comment again" on top. The caption's word is kept however long the caption is.
@@ -128,10 +140,11 @@ test('recovery: sends only what the result showed', async (t) => {
     items: [
       {
         id: two.id[62],
-        only: late,
+        only: [late],
+        answer: true,
         public_enabled: true,
         public_texts: ['שוב "חם"'],
-        expect: { send: 0, public: 1 },
+        expect: { send: 0, public: 1, at: new Date().toISOString() },
       },
     ],
   })
@@ -151,7 +164,7 @@ test('recovery: sends only what the result showed', async (t) => {
   await drain()
   await sql`update mychats.channels set public_throttled_until=null where channel='instagram'`
   await drain()
-  assert.deepEqual(sent.slice(1), [['dm', '62-again', 'Late']])
+  assert.deepEqual(sent.splice(0), [['dm', '62-again', 'Late']])
   const [quiet] = await sql`select status,outcome from mychats.events where external='62-d'`
   assert.deepEqual({ ...quiet }, { status: 'skipped', outcome: 'resolved' })
 
@@ -177,7 +190,6 @@ test('recovery: sends only what the result showed', async (t) => {
     id: three.id[63],
     draft,
     answer: true,
-    only: null,
     public_enabled: false,
     public_texts: [],
   }
@@ -185,10 +197,17 @@ test('recovery: sends only what the result showed', async (t) => {
   assert.equal(now63.people.missed, 2)
   // A teammate set one up meanwhile: no second one is made.
   const theirs = await rule('Theirs', 'קר', '63')
-  const go = { run: three.run, items: [{ ...cold, expect: { send: 2, public: 0 } }] }
-  await api('run-confirm', go, 409)
+  await sql`update mychats.events set created=now()-interval '1 minute' where batch=${three.id[63]}`
+  const at = new Date().toISOString()
+  // Someone more comments between the look and the tap: they are answered too, not a refusal.
   await sql`delete from mychats.rules where id=${theirs.id}`
-  assert.equal((await api('run-confirm', go)).private, 2)
+  await ingest([comment('pmore', '63-more', '63', 'קר')])
+  const back = await rule('Theirs', 'קר', '63')
+  const go = { run: three.run, items: [{ ...cold, expect: { send: 2, public: 0, at } }] }
+  await api('run-confirm', go, 409)
+  await sql`delete from mychats.rules where id=${back.id}`
+  await api('run-confirm', { ...go, items: [{ ...cold, expect: { send: 1, public: 0, at } }] }, 409)
+  assert.equal((await api('run-confirm', go)).private, 3)
 
   // DM histories are read for one post at a time, whoever asks.
   posts[64] = Array.from({ length: 12 }, (_, i) => ['g' + i, 'x', 1])

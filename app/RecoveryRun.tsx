@@ -163,7 +163,7 @@ function Checking({ run, posts, task, back, tools }: Props) {
           <b>
             {reading
               ? `${n(sum((b) => b.scanned))} comments read`
-              : `${n(sum((b) => b.checked))} of ${people(sum((b) => b.people))}`}
+              : `${n(sum((b) => Math.min(b.checked, b.people)))} of ${people(sum((b) => b.people))}`}
           </b>
           <small>
             {reading ? '' : left === null ? 'Working out the time left' : `About ${duration(left)} left`}
@@ -210,6 +210,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     redraw((x) => x + 1)
   }
   const [previews, setPreviews] = useState<Record<string, Preview>>()
+  const [seenAt, setSeenAt] = useState('')
   const [stale, setStale] = useState(true)
   const [problem, setProblem] = useState('')
   const [tries, retry] = useState(0)
@@ -245,12 +246,12 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
     let live = true
     setStale(true)
     const timer = setTimeout(() => {
-      api<{ previews: Record<string, Preview> }>('run-preview', {
+      api<{ previews: Record<string, Preview>; at: string }>('run-preview', {
         run: run.id,
         items: ready.map((b) => itemFor(b, plans.get(b.id)!, null)),
         dropped: skipped,
       })
-        .then((p) => live && (setPreviews(p.previews), setProblem(''), setStale(false)))
+        .then((p) => live && (setPreviews(p.previews), setSeenAt(p.at), setProblem(''), setStale(false)))
         .catch((e) => live && setProblem(e instanceof Error ? e.message : 'Could not load the result.'))
     }, 250)
     return () => {
@@ -278,7 +279,12 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
       await api('run-confirm', {
         run: run.id,
         items: list.map((b) =>
-          itemFor(b, plans.get(b.id)!, { send: count(b, 'send'), public: count(b, 'public') }),
+          itemFor(b, plans.get(b.id)!, {
+            send: count(b, 'send'),
+            public: count(b, 'public'),
+            at: seenAt,
+            rules: previews![b.id].rules,
+          }),
         ),
         dropped: ready.filter((b) => !list.includes(b)).map((b) => b.id),
       }).catch((e) => {
@@ -351,6 +357,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
           preview={previews[post.id]}
           change={(part) => change(post, part)}
           edit={edit}
+          rules={ws.rules}
           us={ws.connections.find((c) => c.channel === 'instagram')?.label ?? ''}
           turnOn={() =>
             void task(async () => {
@@ -509,6 +516,7 @@ function PostResult({
   preview,
   change,
   edit,
+  rules,
   us,
   turnOn,
 }: {
@@ -518,6 +526,7 @@ function PostResult({
   preview?: Preview
   change: (part: Partial<Setup>) => void
   edit: () => void
+  rules: Workspace['rules']
   us: string
   turnOn: () => void
 }) {
@@ -533,24 +542,16 @@ function PostResult({
   const who = (title: string, g: 'send' | 'public' | 'nomatch') =>
     open({ title, list: groups[g]?.sample ?? [], all: groups[g]?.count ?? 0 })
   const example = groups.public?.sample[0]
-  const dm = (
-    <>
-      {first.text ? (
-        <div className="recChat">
-          <div className="recMsg" dir="auto">
-            {first.text}
-            {first.buttons.map((t, i) => (
-              <span className="recBtn" key={i} dir="auto">
-                {t}
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <p className="recWarn">Write what the DM says before sending.</p>
-      )}
-    </>
+  const dm = first.text ? (
+    <Bubble rule={rule} />
+  ) : (
+    <p className="recWarn">Write what the DM says before sending.</p>
   )
+  // Some comments here ask for another live automation's word: they get that one's DM.
+  const extra = (preview?.rules ?? []).flatMap((r) => {
+    const other = r.send > 0 && r.id !== live?.id && r.revision ? rules.find((x) => x.id === r.id) : null
+    return other && other.id !== rule.id ? [{ rule: other, send: r.send }] : []
+  })
   const message = live ? (
     <button className="text" onClick={edit}>
       Edit in Automations
@@ -678,6 +679,14 @@ function PostResult({
         </div>
         {!recent && old > 0 && <p>This is what people get when they comment again:</p>}
         {dm}
+        {extra.map(({ rule, send }) => (
+          <div className="recExtra" key={rule.id}>
+            <small>
+              {people(send)} of them {send === 1 ? 'gets' : 'get'} “<bdi>{rule.name}</bdi>” instead:
+            </small>
+            <Bubble rule={rule} />
+          </div>
+        ))}
         <div className="line spread">
           {message}
           {recent > 0 && (
@@ -771,6 +780,22 @@ function PostResult({
       )}
       {sheets}
     </>
+  )
+}
+
+function Bubble({ rule }: { rule: Rule }) {
+  const { text, buttons } = firstText(rule)
+  return (
+    <div className="recChat">
+      <div className="recMsg" dir="auto">
+        {text}
+        {buttons.map((t, i) => (
+          <span className="recBtn" key={i} dir="auto">
+            {t}
+          </span>
+        ))}
+      </div>
+    </div>
   )
 }
 

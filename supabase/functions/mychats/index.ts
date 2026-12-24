@@ -9,6 +9,7 @@ import {
   parseEvents,
   openingOf,
   publicOnly,
+  askedIn,
   finalOf,
   remindOf,
   nudgeOf,
@@ -535,7 +536,7 @@ const DELTA_LIMIT = 500
 // Open catch-ups, every post of the 5 latest runs and of any still open or just finished, and the 20 newest single-post ones that ended in the last
 // week, with a tally of their replies. An open one is never cut off by the limit.
 async function batches() {
-  return await sql`
+  const list = await sql`
     with latest as (select run from mychats.batches where run is not null and created > now() - interval '30 days'
       group by run order by max(created) desc limit 5),
     active as (select distinct run from mychats.batches where run is not null
@@ -562,6 +563,8 @@ async function batches() {
           from mychats.events where batch=b.id and status='held' group by thread) x) end as found
     from mychats.batches b join shown using(id)
     order by b.created desc`
+  // Captions run to 2,200 letters, and this goes out on every refresh.
+  return list.map((b) => ({ ...b, caption: b.caption.slice(0, 80), asked: askedIn(b.caption) }))
 }
 const catchUp = z
   .object({
@@ -615,9 +618,19 @@ const runItems = z
       // The automation the owner is setting up on a post none answers yet.
       draft: z.unknown().optional(),
       answer: z.boolean().default(false),
-      // The live automation the screen showed (null: nothing goes out), and how many it reached.
-      only: z.object({ id: uuid, revision: uuid }).nullable().optional(),
-      expect: z.object({ send: z.number().int().min(0), public: z.number().int().min(0) }).optional(),
+      // The live automations the screen showed, and how many people it said get a message.
+      only: z
+        .array(z.object({ id: uuid, revision: uuid }))
+        .max(100)
+        .optional(),
+      expect: z
+        .object({
+          send: z.number().int().min(0),
+          public: z.number().int().min(0),
+          at: z.iso.datetime({ offset: true }),
+        })
+        .optional(),
+      main: uuid.optional(),
     }),
   )
   .max(50)

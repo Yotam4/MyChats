@@ -91,6 +91,8 @@ export type Batch = {
   // Set when the catch-up is one post of a "catch up on everything" run.
   run: string | null
   caption: string
+  // The word its caption asks people to comment, if any.
+  asked: string
   posted: string | null
   status:
     | 'waiting'

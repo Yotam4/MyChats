@@ -353,6 +353,17 @@ export function command(text: string) {
   if (['human', 'agent', 'נציג', 'נציג אנושי'].includes(value)) return 'human'
 }
 export const matches = (rule: Rule, body: string) => explain(rule, body).matched
+// The word a caption asks people to comment: next to "comment" or "תגיבו" anywhere in it, or else
+// the first quoted words of its opening. A quote mark inside a word (ק"מ, don't) opens nothing.
+const QUOTED = `(?<![\\p{L}\\p{N}])["“”״„'‘’׳]([^"“”״„'‘’׳\\n]{1,30})["“”״'‘’׳](?![\\p{L}\\p{N}])`
+const ASKS = new RegExp(
+  `(?:הגיבו?|תגיבו?|תגובה|תגובות|כתב[וי]|תכתב[וי]|רשמ[וי]|תרשמ[וי]|comment|type|write)[^\\n"“”״„'‘’׳]{0,25}${QUOTED}`,
+  'iu',
+)
+export function askedIn(caption: string) {
+  const asked = ASKS.exec(caption)?.[1] ?? new RegExp(QUOTED, 'u').exec(caption.slice(0, 80))?.[1] ?? ''
+  return normalize(asked) ? asked.trim() : ''
+}
 // The words a typed reply must have to count as this button: emoji don't count.
 export const buttonWords = (title: string) => words(title).join(' ')
 // A typed reply counts as a button tap when its words are the button's words.

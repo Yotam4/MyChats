@@ -345,6 +345,8 @@ function App() {
       await refresh()
       if (message) say(message)
     } catch (e) {
+      // Often because something changed meanwhile: show how it is now, for the next try.
+      await refresh().catch(() => {})
       say(e instanceof Error ? e.message : 'Request failed.')
     } finally {
       running.current = false
@@ -353,6 +355,7 @@ function App() {
   }
   useEffect(() => {
     function reset() {
+      forget()
       set(undefined)
     }
     window.addEventListener('expired', reset)

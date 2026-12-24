@@ -3173,6 +3173,10 @@ body:has(> .savedSheet[open]) {
 .recChat {
   display: grid;
 }
+.recExtra {
+  display: grid;
+  gap: 8px;
+}
 .recMsg {
   max-width: 90%;
   justify-self: end;
