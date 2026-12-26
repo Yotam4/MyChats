@@ -533,7 +533,7 @@ function Chat({
               quiet > 0 && (
                 <div className="line spread">
                   <small>
-                    Automations won’t answer their messages for {plural(Math.min(quiet, 30), 'minute')}.
+                    Automations won’t answer their messages for {plural(Math.min(quiet, 5), 'minute')}.
                   </small>
                   <button type="button" className="text" onClick={() => pause(true)}>
                     Keep off

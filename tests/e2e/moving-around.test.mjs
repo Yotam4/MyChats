@@ -265,7 +265,7 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     await row.click()
     await field('Your reply').fill('Yes')
     await click('Send reply')
-    await chat.getByText('Automations won’t answer their messages for 30 minutes.').waitFor()
+    await chat.getByText('Automations won’t answer their messages for 5 minutes.').waitFor()
     await click('Keep off')
     await chat.getByText('Automations are off for this person.').waitFor()
     await click('Turn on')

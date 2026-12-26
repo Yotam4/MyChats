@@ -383,7 +383,7 @@ test('Private workspace in Chromium', async (t) => {
       await click('Refresh')
       await page.getByLabel('Your reply').fill('Check the map')
       await click('Send reply')
-      await visible('Automations won’t answer their messages for 30 minutes.')
+      await visible('Automations won’t answer their messages for 5 minutes.')
       assert.equal(seen.sends.at(-1).recipient.id, '22')
     },
   )

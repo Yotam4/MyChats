@@ -98,7 +98,7 @@ test('inbox: who waits, and automations after a reply by hand', async (t) => {
   assert.ok(now.asked, 'the newer question still waits')
   assert.equal(now.paused, false)
   const left = Date.parse(now.quiet_until) - Date.now()
-  assert.ok(left > 28 * 60000 && left <= 30 * 60000)
+  assert.ok(left > 4 * 60000 && left <= 5 * 60000)
   await reply({ seen: now.asked })
   await settle()
   assert.equal((await one('1')).asked, null)
@@ -120,7 +120,7 @@ test('inbox: who waits, and automations after a reply by hand', async (t) => {
     'You were chatting',
   )
 
-  // 5. Half an hour later the word is answered again, with nothing to resume.
+  // 5. Five minutes later the word is answered again, with nothing to resume.
   await sql`update mychats.threads set quiet_until=now()-interval '1 second' where id=${before.id}`
   await ingest([ev('1', 'dm', 'prices')])
   assert.equal((await last('1')).status, 'queued')

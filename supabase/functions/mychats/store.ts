@@ -383,8 +383,8 @@ async function typedTap(db: DB, ev: Inbound, thread: string) {
   }
   return false
 }
-// How long after the owner's last reply a chat stays theirs, as in ManyChat.
-const CHAT = '30 minutes'
+// How long after the owner's last reply a chat stays theirs (ManyChat waits 30).
+const CHAT = '5 minutes'
 // `seen` is the last thing the owner had on screen: a message that arrived since still waits.
 export async function manual(threadId: string, reply: string, requestId: string, seen?: string) {
   await sql.begin(async (tx) => {
@@ -513,7 +513,8 @@ async function claim(lateAfter: number, catchUp: boolean) {
     // It waited (a limit, a retry), and meanwhile the owner answered this message by hand. Not
     // a typed button title: like a tap it always goes on (only those have steps under way).
     let replaced = false
-    if (event.kind === 'dm' && !event.batch && !reason) {
+    // Looked up only for someone the owner answered since: a spike of DMs skips it.
+    if (event.kind === 'dm' && !event.batch && !reason && +event.occurred <= +(thread.handled ?? 0)) {
       const [by] = await tx`select 1 from mychats.events e join mychats.threads t on t.id=e.thread
         where e.id=${event.id} and e.occurred <= t.handled
           and exists(select 1 from mychats.events m where m.thread=e.thread and m.kind='manual'
