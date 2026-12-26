@@ -20,7 +20,7 @@ test('many at once: no double, a person in order, exact limits, one pause, calm 
     update mychats.runtime set endpoint='https://test.invalid/recover'`)
   const wakes = async () => (await sql`select count(*)::int as n from net.calls`)[0].n
 
-  // Fake Instagram: slow enough for sends to overlap.
+  // Fake Instagram: slow enough for sends to overlap (taking 20 messages takes ~0.4 s here).
   let open = 0
   let most = 0
   let refuse = false
@@ -31,7 +31,7 @@ test('many at once: no double, a person in order, exact limits, one pause, calm 
     open++
     most = Math.max(most, open)
     log.push('start ' + to + ' ' + message.text)
-    await new Promise((done) => setTimeout(done, 400))
+    await new Promise((done) => setTimeout(done, 1000))
     open--
     log.push('end ' + to + ' ' + message.text)
     if (refuse) return Response.json({ error: { code: 613, message: 'limit' } }, { status: 400 })
