@@ -203,4 +203,38 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     }, first)
     assert.equal(await page.locator('.contacts button', { hasText: first }).count(), 0)
   })
+
+  await t.test('Enter sends once; a reply that is too long stays', async () => {
+    let sent = 0
+    await page.route('**/manual', (r) => (sent++, r.fallback()))
+    await field('Your reply').fill('א'.repeat(600))
+    await field('Your reply').press('Enter')
+    assert.equal(sent, 0)
+    await field('Your reply').fill('Yes, open')
+    await field('Your reply').press('Shift+Enter')
+    assert.equal(sent, 0)
+    await field('Your reply').press('Enter')
+    await settle()
+    await page.waitForFunction(() => !document.querySelector('.thread textarea')?.value)
+    assert.equal(sent, 1)
+  })
+
+  await t.test('Back or Forward to a page that can’t load keeps page and address together', async () => {
+    await click('Automations')
+    await page.route('**/workspace', (r) => r.abort())
+    const together = async () => {
+      await page.waitForTimeout(700)
+      assert.match(page.url(), /#automations$/)
+      await heading('Automations')
+    }
+    await page.goBack()
+    await together()
+    await page.unroute('**/workspace')
+    await back()
+    await heading('Inbox')
+    await click('Automations')
+    await click('Channels')
+    await back()
+    await heading('Automations')
+  })
 })

@@ -61,12 +61,12 @@ export function Activity({ ws, open }: { ws: Workspace; open: (thread: string) =
                       {(e.kind === 'followup'
                         ? [
                             stepLine(e),
-                            e.status !== 'skipped' && why(e.reason),
+                            e.status !== 'skipped' && why(e.reason, e.kind),
                             ws.rules.find((r) => r.id === e.rule_id)?.name,
                           ]
                             .filter(Boolean)
                             .join(' · ')
-                        : why(e.reason)) ||
+                        : why(e.reason, e.kind)) ||
                         [stepLine(e), ws.rules.find((r) => r.id === e.rule_id)?.name]
                           .filter(Boolean)
                           .join(' · ') ||
@@ -123,6 +123,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
     f.style.height = 'auto'
     f.style.height = f.scrollHeight + 2 + 'px'
   }, [body, t?.id])
+  const tooLong = new TextEncoder().encode(body).length > 1000
   const open = t?.last_dm && !t.stopped && windowOpen(t.channel, Date.parse(t.last_dm))
   if (!ws.threads.length)
     return (
@@ -252,7 +253,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   <small>
                     {(e.kind === 'followup' && e.status === 'skipped'
                       ? [stepLine(e)]
-                      : [stepLine(e), outcomes[e.status] ?? e.status, why(e.reason)]
+                      : [stepLine(e), outcomes[e.status] ?? e.status, why(e.reason, e.kind)]
                     )
                       .filter(Boolean)
                       .join(' · ')}
@@ -263,7 +264,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              if (open && body.trim())
+              if (open && body.trim() && !tooLong)
                 void run(async () => {
                   await api('manual', { id: t.id, reply: body, request: crypto.randomUUID() })
                   set('')
@@ -283,7 +284,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                 // Enter sends where there is a real keyboard; on a phone it is a new line.
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
-                  if (!window.matchMedia('(hover: hover)').matches) return
+                  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
                   e.preventDefault()
                   if (body.trim()) e.currentTarget.form?.requestSubmit()
                 }}
@@ -295,7 +296,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               <button
                 className="primary"
                 aria-label="Send reply"
-                disabled={!open || !body.trim() || new TextEncoder().encode(body).length > 1000}
+                disabled={!open || !body.trim() || tooLong}
               >
                 <Send size={17} />
               </button>

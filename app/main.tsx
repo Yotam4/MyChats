@@ -307,7 +307,7 @@ function App() {
     const mine = nav.current + 1
     // Back already changed the address: return to it when the page can't follow.
     const stay = () => {
-      if (!push) undoBack()
+      if (!push) undoBack('#' + activePage.current.toLowerCase())
     }
     if (summary(activePage.current) && !summary(p)) {
       if (running.current) return stay()
@@ -318,7 +318,8 @@ function App() {
         await refresh(p)
       } catch (e) {
         say(e instanceof Error ? e.message : 'Could not load conversations.')
-        return stay()
+        if (nav.current === mine) stay()
+        return
       } finally {
         running.current = false
         lock(false)

@@ -375,7 +375,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
                 <ul className="statsReasons">
                   {Object.entries(
                     data.skipped.reduce<Record<string, number>>((all, s) => {
-                      const k = REASONS[s.reason] ?? why(s.reason)
+                      const k = REASONS[s.reason] ?? why(s.reason, rule.trigger)
                       all[k] = (all[k] ?? 0) + s.people
                       return all
                     }, {}),

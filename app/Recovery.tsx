@@ -156,7 +156,7 @@ export default function Recovery({
                   <small>
                     {e.status === 'unknown'
                       ? 'Instagram didn’t confirm. It probably arrived.'
-                      : why(e.reason) || 'Not sent'}
+                      : why(e.reason, e.kind) || 'Not sent'}
                   </small>
                 </button>
                 <button

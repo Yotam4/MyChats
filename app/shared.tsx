@@ -163,11 +163,12 @@ export const outcomes: Record<string, string> = {
   sending: 'Sending',
   unknown: 'Not confirmed',
 }
-export const why = (reason: string | null) => {
+export const why = (reason: string | null, kind = '') => {
   const code = /^Provider rejected request \((.+?)\)/.exec(reason ?? '')?.[1]
   // 1 is what a second private reply to the same comment gets.
-  if (code === '1') return 'Refused. Another app may have answered this comment first'
-  if (code) return 'Refused (code ' + code + '). Check the connection in Channels'
+  if (code === '1' && kind === 'comment')
+    return 'Refused. Another app may have answered this comment first'
+  if (code) return 'Refused (code ' + code + '). If this repeats, check the connection in Channels'
   return reason === 'No matching rule' ? 'No automation for this' : (reason ?? '')
 }
 export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
@@ -341,9 +342,15 @@ export function useBack(open: boolean, close: () => void) {
   }, [open])
 }
 // Back was pressed but the page can't follow now: return to where they were.
-export function undoBack() {
+export function undoBack(address: string) {
   own = true
   history.forward()
+  // Nothing was ahead (they had pressed Forward): put the address right instead.
+  setTimeout(() => {
+    if (!own) return
+    own = false
+    history.replaceState({}, '', address)
+  }, 400)
 }
 // Back was pressed: true when something open took it. While a request runs, nothing closes:
 // "Go live" must not finish behind an editor they think they left.

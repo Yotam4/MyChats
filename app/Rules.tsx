@@ -411,14 +411,15 @@ function Editor({
       ]
       if (!confirm(parts.filter(Boolean).join('\n\n'))) return
     } else if (next === 'publish') {
-      // A live one that would now answer more people says who, like going live does.
+      // A live one that would now answer other people, or in another way, says so, like going live does.
       const now = ws.rules.find((x) => x.id === rule.id)
-      const wider =
+      const others =
         now &&
         (now.trigger !== rule.trigger ||
-          (!!now.media && !rule.media) ||
-          (now.mode !== 'any' && rule.mode === 'any'))
-      const parts = [wider && ask(rule, selected?.caption), twice].filter(Boolean)
+          (now.media || '') !== (rule.media || '') ||
+          (now.mode !== rule.mode && rule.mode !== 'exact') ||
+          publicOnly(now) !== publicOnly(rule))
+      const parts = [others && ask(rule, selected?.caption), twice].filter(Boolean)
       if (parts.length && !confirm(['Publish these changes?', ...parts].join('\n\n'))) return
     }
     void run(
