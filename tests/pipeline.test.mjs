@@ -250,7 +250,8 @@ test('Postgres + HTTP pipeline, isolated from live providers', async (t) => {
   await api('manual', manual)
   await Promise.all(pending.splice(0))
   assert.equal(sends[1].recipient.id, '22')
-  assert.equal((await api('workspace')).threads[0].paused, true)
+  // A reply by hand leaves their automations on.
+  assert.equal((await api('workspace')).threads[0].paused, false)
   await event('m2', 'STOP', true)
   assert.equal((await request('manual', { ...manual, request: randomUUID() })).status, 400)
   const scan = await api('discover', { media: '25' })

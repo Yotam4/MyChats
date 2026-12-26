@@ -162,7 +162,18 @@ export async function ingest(events: Inbound[]) {
       // A typed button title counts as the tap.
       if (!held && ev.kind === 'dm' && ev.body && (await typedTap(tx, ev, thread.id))) continue
       const match = choose(await live(), ev)
-      let reason = held ?? (!ev.body ? 'Non-text message' : !match ? 'No matching rule' : null)
+      // The owner is chatting with them: a word they type is part of that chat. A comment or a
+      // tapped button still gets its answer.
+      const chatting = ev.kind === 'dm' && ev.time < +(thread.quiet_until ?? 0)
+      let reason =
+        held ??
+        (!ev.body
+          ? 'Non-text message'
+          : !match
+            ? 'No matching rule'
+            : chatting
+              ? 'You were chatting'
+              : null)
       // Only a public reply, no DM. After one, a comment that asks for a DM still gets it.
       const only = !!match && publicOnly(match)
       if (!reason && !dm) {
@@ -372,13 +383,17 @@ async function typedTap(db: DB, ev: Inbound, thread: string) {
   }
   return false
 }
-export async function manual(threadId: string, reply: string, requestId: string) {
+// How long after the owner's last reply a chat stays theirs, as in ManyChat.
+const CHAT = '30 minutes'
+// `seen` is the last thing the owner had on screen: a message that arrived since still waits.
+export async function manual(threadId: string, reply: string, requestId: string, seen?: string) {
   await sql.begin(async (tx) => {
     const [thread] =
       await tx`select t.* from mychats.threads t join mychats.channels c using(channel,account) where t.id=${threadId} and c.token_secret is not null for update of t`
     if (!thread || thread.stopped || !windowOpen(thread.channel, +thread.last_dm))
       throw new Problem('No open reply window for this contact.')
-    await tx`update mychats.threads set paused=true,updated=now() where id=${thread.id}`
+    await tx`update mychats.threads set quiet_until=now()+${CHAT}::interval,
+      handled=greatest(handled,least(now(),${seen ?? null}::text::timestamptz)),updated=now() where id=${thread.id}`
     await tx`insert into mychats.events(thread,external,kind,body,occurred,reply,status) values(${thread.id},${requestId},'manual','',now(),${reply},'queued') on conflict do nothing`
   })
 }
@@ -493,6 +508,8 @@ async function claim(lateAfter: number, catchUp: boolean) {
       Date.now() - +thread.last_dm > day - FOLLOW_UP_MARGIN
     )
       reason = '24-hour window closed'
+    if (event.kind === 'followup' && !reason && +(thread.quiet_until ?? 0) > Date.now())
+      reason = 'You were chatting'
     if (automatic && !event.batch && !reason) {
       const [live] =
         await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`

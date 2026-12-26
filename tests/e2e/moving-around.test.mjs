@@ -12,7 +12,9 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     asked.push([d.type(), d.message()])
     return answer ? d.accept() : d.dismiss()
   })
-  const btn = (name) => page.getByRole('button', { name, exact: true })
+  // The Inbox button carries how many wait.
+  const btn = (name) =>
+    page.getByRole('button', name === 'Inbox' ? { name: /^Inbox/ } : { name, exact: true })
   const click = async (name) => {
     await btn(name).click()
     await settle()
@@ -61,13 +63,13 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
 
   await t.test('Back closes what is open first, and asks before losing an edit', async () => {
     const dialog = page.getByRole('dialog')
-    await click('Stats for Hot springs')
+    await page.locator('.autoOpen', { hasText: 'Hot springs' }).click()
     await dialog.waitFor()
     await back()
     await dialog.waitFor({ state: 'detached' })
     await heading('Automations')
     // Closed by hand: its entry is gone too, so the next Back is not a dead press.
-    await click('Stats for Hot springs')
+    await page.locator('.autoOpen', { hasText: 'Hot springs' }).click()
     await click('Close')
     await dialog.waitFor({ state: 'detached' })
     await click('Inbox')
@@ -96,6 +98,7 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     await page.locator('.thread header strong', { hasText: 'noa' }).waitFor()
     await person('gal', 0)
     await click('Refresh')
+    await click('Everyone')
     await page.locator('.contacts button').first().filter({ hasText: 'gal' }).waitFor()
     assert.equal(await open.textContent(), 'noa')
     await field('Your reply').fill('Open on Saturday')
@@ -196,7 +199,8 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     await click('Inbox')
     const name = page.locator('.thread header strong')
     const first = await name.textContent()
-    await click('Erase conversation')
+    await click('More')
+    await click('Erase this chat')
     await page.waitForFunction((was) => {
       const now = document.querySelector('.thread header strong')?.textContent
       return now && now !== was
@@ -217,6 +221,55 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     await settle()
     await page.waitForFunction(() => !document.querySelector('.thread textarea')?.value)
     assert.equal(sent, 1)
+  })
+
+  await t.test('On a phone: the list, then one chat over the whole screen', async () => {
+    await person('dana', 2)
+    await click('Automations')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await click('Inbox')
+    const chat = page.locator('.thread')
+    assert.equal(await chat.count(), 0, 'nothing opens by itself')
+    const row = page.locator('.contacts button', { hasText: 'dana' })
+    await row.click()
+    await chat.getByText('Hi from dana').waitFor()
+    assert.deepEqual(
+      await chat.evaluate((e) => [e.getBoundingClientRect().top, e.getBoundingClientRect().height]),
+      [0, 844],
+    )
+    await back()
+    await chat.waitFor({ state: 'detached' })
+    await heading('Inbox')
+    // "No answer needed" takes them off the list, and Undo brings them back.
+    await row.click()
+    await click('No answer needed')
+    await chat.waitFor({ state: 'detached' })
+    assert.equal(await row.count(), 0)
+    await click('Undo')
+    await row.waitFor()
+    // An answer takes them off too, and opens nothing else.
+    await row.click()
+    await field('Your reply').fill('Yes')
+    await click('Send reply')
+    await chat.getByText('Automations won’t answer their messages for 30 minutes.').waitFor()
+    await click('Keep off')
+    await chat.getByText('Automations are off for this person.').waitFor()
+    await click('Turn on')
+    await click('Back to inbox')
+    assert.equal(await row.count(), 0)
+    await click('Everyone')
+    await row.getByText('You answered').waitFor()
+    await page.setViewportSize({ width: 1440, height: 960 })
+  })
+
+  await t.test('Turning an automation off can be undone', async () => {
+    await click('Automations')
+    const toggle = page.getByRole('switch', { name: 'Enable Hot springs' })
+    await toggle.click()
+    await page.locator('.ruleRow.off', { hasText: 'Hot springs' }).waitFor()
+    await click('Undo')
+    await page.locator('.ruleRow:not(.off)', { hasText: 'Hot springs' }).waitFor()
+    await click('Inbox')
   })
 
   await t.test('Back or Forward to a page that can’t load keeps page and address together', async () => {

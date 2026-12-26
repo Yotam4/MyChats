@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight } from 'lucide-react'
 import {
   choicesOf,
   publicOnly,
@@ -23,7 +22,6 @@ const href = (url: string) => {
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0)
 // Link buttons anywhere in the automation: only then is there a click to count.
 const hasLinks = (r: Rule) => choicesOf(r).some((c) => c.links.length > 0)
-const said = (r: Rule) => (r.trigger === 'dm' ? 'messaged' : 'commented')
 
 // The list's numbers, for every automation: last 30 days. Fetched again when the list changes.
 export function useOverview(rules: Saved[]) {
@@ -52,52 +50,10 @@ export function useOverview(rules: Saved[]) {
   return data
 }
 
-// Three numbers on an automation's row: who commented, who got the DM, who clicked.
-export function RuleStrip({ rule, o, open }: { rule: Rule; o?: Overview | null; open: () => void }) {
-  return (
-    <div className="ruleStats">
-      <span className="statsRange">Last 30 days</span>
-      {!o?.commented ? (
-        <p className="statsNone">
-          {o ? 'No ' + (rule.trigger === 'dm' ? 'messages' : 'comments') + ' in the last 30 days' : ' '}
-        </p>
-      ) : (
-        <dl className="statsStrip">
-          <div>
-            <dt>{said(rule)}</dt>
-            <dd>{o.commented}</dd>
-          </div>
-          <div>
-            <dt>{publicOnly(rule) ? 'got a reply' : 'got the DM'}</dt>
-            <dd>{publicOnly(rule) ? o.replied : o.dm}</dd>
-          </div>
-          <div>
-            {hasLinks(rule) ? (
-              <>
-                <dt>
-                  clicked · <em>{pct(o.clicked, o.dm)}%</em>
-                </dt>
-                <dd>{o.clicked}</dd>
-              </>
-            ) : (
-              <>
-                <dt>{publicOnly(rule) ? 'no DM' : 'no links'}</dt>
-                <dd>—</dd>
-              </>
-            )}
-          </div>
-        </dl>
-      )}
-      <button className="statsOpen" onClick={open} aria-label={'Stats for ' + rule.name}>
-        Stats <ChevronRight size={15} aria-hidden />
-      </button>
-    </div>
-  )
-}
-
 // Reasons as the owner reads them.
 const REASONS: Record<string, string> = {
   'Already replied on this media': 'Already got a reply on this post',
+  'You were chatting': 'You were chatting with them',
   'Human takeover': 'With a person (paused)',
   'Contact paused': 'With a person (paused)',
   'Delayed event': 'Reply window passed',

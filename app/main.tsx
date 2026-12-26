@@ -353,8 +353,10 @@ function App() {
   const [channel, select] = useState<Channel>(returning ?? 'instagram')
   const [thread, focusThread] = useState('')
   const [notice, notify] = useState('')
+  const undo = useRef<(() => void) | undefined>(undefined)
   const timer = useRef<number>(0)
-  function say(text: string) {
+  function say(text: string, back?: () => void) {
+    undo.current = back
     notify(text)
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => notify(''), 7000)
@@ -387,14 +389,14 @@ function App() {
     set((prev) => (since && !value.full && prev ? merge(prev, value) : value))
   }
   const running = useRef(false)
-  const run: Task = async (task, message) => {
+  const run: Task = async (task, message, back) => {
     if (running.current) return
     running.current = true
     lock(true)
     try {
       await task()
       await refresh()
-      if (message) say(message)
+      if (message) say(message, back)
     } catch (e) {
       // Often because something changed meanwhile: show how it is now, for the next try.
       await refresh().catch(() => {})
@@ -478,6 +480,12 @@ function App() {
                   >
                     <Icon size={18} />
                     {p}
+                    {p === 'Inbox' && !!ws.waiting && (
+                      <em>
+                        {ws.waiting > 99 ? '99+' : ws.waiting}
+                        <span className="srOnly"> waiting</span>
+                      </em>
+                    )}
                   </button>
                 )
               })}
@@ -504,8 +512,8 @@ function App() {
                 }}
               />
             )}
-            {/* Recovery has its own title: its steps replace it. */}
-            {page !== 'Recovery' && (
+            {/* These have their own title: Recovery's steps replace it, and the others put a button next to it. */}
+            {page !== 'Recovery' && page !== 'Automations' && page !== 'Inbox' && (
               <div className="line spread heading">
                 <div>
                   <h1>{page}</h1>
@@ -539,6 +547,7 @@ function App() {
                 run={run}
                 starter={starter}
                 editing={editing}
+                refresh={() => void run(async () => {}, 'Workspace refreshed.')}
                 setup={(c) => {
                   select(c)
                   editRule('')
@@ -546,7 +555,12 @@ function App() {
                 }}
               />
             ) : page === 'Inbox' ? (
-              <Inbox ws={ws} run={run} initial={thread} />
+              <Inbox
+                ws={ws}
+                run={run}
+                initial={thread}
+                refresh={() => void run(async () => {}, 'Workspace refreshed.')}
+              />
             ) : page === 'Recovery' ? (
               <Recovery
                 key={wanted.current ?? ''}
@@ -591,6 +605,17 @@ function App() {
       {notice && (
         <div className="toast" role="status">
           {notice}
+          {undo.current && (
+            <button
+              className="undo"
+              onClick={() => {
+                notify('')
+                undo.current?.()
+              }}
+            >
+              Undo
+            </button>
+          )}
           <button aria-label="Dismiss" onClick={() => notify('')}>
             <X size={17} />
           </button>

@@ -17,8 +17,10 @@ export function SavedReplies(props: {
   versions?: number
   fits?: (text: string) => boolean
   word?: boolean
+  // Next to a chat's field: a picture of a button, and no undo.
+  icon?: boolean
 }) {
-  const { texts, set, versions } = props
+  const { texts, set, versions, icon } = props
   const [open, show] = useState(false)
   // A message that was written over, and what replaced it: undo until either changes.
   const [undo, setUndo] = useState<{ from: string; to: string } | null>(null)
@@ -26,10 +28,16 @@ export function SavedReplies(props: {
   const opener = useRef<HTMLButtonElement>(null)
   return (
     <div className="savedActions">
-      <button ref={opener} type="button" className="text" onClick={() => show(true)}>
-        <Bookmark size={16} /> Saved replies
+      <button
+        ref={opener}
+        type="button"
+        className={icon ? 'icon' : 'text'}
+        aria-label="Saved replies"
+        onClick={() => show(true)}
+      >
+        <Bookmark size={icon ? 20 : 16} /> {!icon && 'Saved replies'}
       </button>
-      {undoable && (
+      {undoable && !icon && (
         <button
           type="button"
           className="text"

@@ -454,6 +454,25 @@ async function finishPassword(b: Record<string, unknown>) {
   }
 }
 
+// A person's columns for the Inbox. `asked`: the last thing they wrote that nobody answered (or
+// the owner's own reply that did not go out), while a reply is still allowed. `last`: the
+// line under their name.
+const contact = () => sql`t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated,t.handled,
+  t.quiet_until,${asked()} as asked,
+  (select json_build_object('kind',e.kind,'body',e.body,'reply',e.reply,'at',e.occurred)
+    from mychats.events e where e.thread=t.id and not (e.kind='followup' and e.reply is null)
+      and not (e.batch is not null and e.status in ('held','skipped'))
+    order by e.created desc,e.id desc limit 1) as last`
+const canAnswer = () => sql`(not t.stopped and t.last_dm > now() + interval '30 seconds'
+  - case t.channel when 'tiktok' then interval '48 hours' else interval '24 hours' end)`
+const asked = () => sql`(case when ${canAnswer()} then (select max(e.occurred) from mychats.events e
+  where e.thread=t.id and e.kind in ('dm','manual') and e.status in ('skipped','failed')
+    and coalesce(e.reason,'') not in ('Preferences updated','Opted out')
+    and e.occurred > coalesce(t.handled,'-infinity')) end)`
+// One event as the screens read it.
+const item = () => sql`e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
+  e.created,e.media,e.outcome,e.review_note,e.step,e.message,e.action,
+  exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked`
 async function workspace(email: string, summary: boolean, since?: Date) {
   // Only fetch message bodies on screens that display conversations.
   const [info] = await sql`
@@ -465,11 +484,14 @@ async function workspace(email: string, summary: boolean, since?: Date) {
       ) c) as connections,
       (select json_agg(r order by r.priority desc,r.updated desc,r.id) from (
         select r.* from mychats.rules r
-      ) r) as rules`
+      ) r) as rules,
+      (select count(*)::int from mychats.threads t join mychats.channels c using(channel,account)
+        where ${asked()} is not null) as waiting`
   const base = {
     email,
     connections: info.connections ?? [],
     rules: info.rules ?? [],
+    waiting: info.waiting,
     settings: { reply_window_hours: Math.round((await replyWindow(sql)) / 3600000) },
     batches: await batches(),
   }
@@ -480,9 +502,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   if (since) {
     const [delta] = await sql`
       with changed as materialized (
-        select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-          e.created,e.media,e.outcome,e.review_note,e.step,e.message,e.action,
-          exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
+        select ${item()}
         from mychats.events e join mychats.threads t on t.id=e.thread
         join mychats.channels c using(channel,account)
         where e.changed > ${since} and not (e.batch is not null and e.status in ('held','skipped'))
@@ -491,7 +511,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
       select
         (select json_agg(e) from changed e) as events,
         (select json_agg(t) from (
-          select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
+          select ${contact()}
           from mychats.threads t join mychats.channels c using(channel,account)
           where t.updated > ${since} or t.id in (select thread from changed)
           limit ${DELTA_LIMIT}
@@ -511,9 +531,7 @@ async function workspace(email: string, summary: boolean, since?: Date) {
   // with an older thread timestamp. Never join across disconnected accounts.
   const [activity] = await sql`
     with recent as materialized (
-      select e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
-        e.created,e.media,e.outcome,e.review_note,e.step,e.message,e.action,
-          exists(select 1 from mychats.links l where l.event=e.id and l.first_click is not null) as clicked
+      select ${item()}
       from mychats.events e join mychats.threads t on t.id=e.thread
       join mychats.channels c using(channel,account)
       -- Catch-up rows waiting for confirm, or skipped by it, live on the catch-up screen.
@@ -523,11 +541,14 @@ async function workspace(email: string, summary: boolean, since?: Date) {
       (select t.id from mychats.threads t join mychats.channels c using(channel,account)
         order by t.updated desc, t.id desc limit 200)
       union select thread from recent
+      -- Whoever waits is listed, however many wrote since.
+      union (select t.id from mychats.threads t join mychats.channels c using(channel,account)
+        where ${asked()} is not null order by t.last_dm desc limit 200)
     )
     select
       (select json_agg(e order by created desc,id desc) from recent e) as events,
       (select json_agg(detail order by detail.updated desc,detail.id desc) from (
-        select t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated
+        select ${contact()}
         from contacts join mychats.threads t using(id)
       ) detail) as threads`
   return { ...base, cursor, threads: activity.threads ?? [], events: activity.events ?? [] }
@@ -704,6 +725,14 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       b.summary === true,
       b.since == null ? undefined : z.coerce.date().parse(b.since),
     )
+  if (action === 'thread') {
+    // One person's own history: the workspace holds only the newest 500 of everyone.
+    const events = await sql`select ${item()} from mychats.events e
+      join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account)
+      where e.thread=${uuid.parse(b.id)} and not (e.batch is not null and e.status in ('held','skipped'))
+      order by e.created desc,e.id desc limit 200`
+    return { events }
+  }
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)
     return { ok: result.ok }
@@ -809,10 +838,17 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     if (!gone.count) throw new Problem(nothingChanged)
   } else if (action === 'pause') {
     const changed =
-      await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)},updated=now() where id=${uuid.parse(b.id)}`
+      await sql`update mychats.threads set paused=${z.boolean().parse(b.paused)},quiet_until=null,updated=now() where id=${uuid.parse(b.id)}`
+    if (!changed.count) throw new Problem(nothingChanged)
+  } else if (action === 'handled') {
+    // "No answer needed", and its undo (the value from before).
+    const at = z.iso.datetime({ offset: true }).nullable().parse(b.at)
+    const changed = await sql`update mychats.threads set handled=${at}::text::timestamptz,updated=now()
+      where id=${uuid.parse(b.id)}`
     if (!changed.count) throw new Problem(nothingChanged)
   } else if (action === 'manual') {
-    await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request))
+    const seen = z.iso.datetime({ offset: true }).optional().parse(b.seen)
+    await manual(uuid.parse(b.id), text.parse(b.reply), uuid.parse(b.request), seen)
     EdgeRuntime.waitUntil(drain())
   } else if (action === 'erase') {
     const gone = await sql`delete from mychats.threads where id=${uuid.parse(b.id)}`
