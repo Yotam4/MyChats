@@ -7,7 +7,7 @@ import {
   type Rule,
   type Stats,
 } from '../supabase/functions/mychats/engine'
-import { api, Dialog } from './shared'
+import { api, Dialog, why } from './shared'
 
 export type Overview = { id: string; commented: number; dm: number; replied: number; clicked: number }
 type Saved = Rule & { id?: string }
@@ -270,7 +270,8 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
                   </li>
                 ))}
               </ol>
-              {worst > 0 && (
+              {/* A handful of people says nothing yet. */}
+              {worst > 0 && data.commented >= 20 && (
                 <p className="statsDrop">
                   <b>Most people stop at “{steps[worst].name}”:</b> {steps[worst - 1].n - steps[worst].n}{' '}
                   of {steps[worst - 1].n}. {TIPS[steps[worst].key]}
@@ -374,7 +375,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
                 <ul className="statsReasons">
                   {Object.entries(
                     data.skipped.reduce<Record<string, number>>((all, s) => {
-                      const k = REASONS[s.reason] ?? s.reason
+                      const k = REASONS[s.reason] ?? why(s.reason, rule.trigger)
                       all[k] = (all[k] ?? 0) + s.people
                       return all
                     }, {}),

@@ -1,0 +1,240 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { browserApp, origin } from './browser.mjs'
+
+test('Moving around: Back, reload, unsent replies and clashing automations', async (t) => {
+  const { email, page, settle, sql } = await browserApp(t)
+  // The helper says yes to every question: here some get a no, and what they asked is read.
+  let answer = true
+  let asked = []
+  page.removeAllListeners('dialog')
+  page.on('dialog', (d) => {
+    asked.push([d.type(), d.message()])
+    return answer ? d.accept() : d.dismiss()
+  })
+  const btn = (name) => page.getByRole('button', { name, exact: true })
+  const click = async (name) => {
+    await btn(name).click()
+    await settle()
+  }
+  const heading = (name) => page.getByRole('heading', { name, exact: true }).waitFor()
+  const field = (name) => page.getByLabel(name, { exact: true })
+  const back = async () => {
+    await page.goBack()
+    await settle()
+  }
+  const { saveSecret } = await import('../../supabase/functions/mychats/store.ts')
+  const ref = await saveSecret(sql, { access: 'token', unified: { account: '11' } })
+  await sql`update mychats.channels set token_secret=${ref},account='11',label='@ela.maayan',
+    fields='messages,comments,messaging_postbacks',verified_at=now(),received_at=now(),
+    expires=now()+interval '50 days' where channel='instagram'`
+  const person = async (label, ago) => {
+    const [row] =
+      await sql`insert into mychats.threads(channel,account,person,destination,label,last_dm,updated)
+      values('instagram','11',${label},${label},${label},now(),now()-make_interval(mins => ${ago})) returning id`
+    await sql`insert into mychats.events(thread,kind,external,body,occurred,created,status)
+      values(${row.id},'dm',${'m-' + label},${'Hi from ' + label},now()-make_interval(mins => ${ago}),now()-make_interval(mins => ${ago}),'skipped')`
+  }
+  await person('noa', 5)
+  await person('omer', 9)
+  await sql`insert into mychats.rules(channel,account,name,trigger,media,keywords,exclusions,mode,reply,priority,enabled)
+    values('instagram','11','Hot springs','comment','25',${['spring']},'{}','phrase','Here you go',50,true)`
+
+  await page.goto(origin)
+  await page.locator('[name=email]').fill(email)
+  await page.locator('[name=password]').fill('fixture-password')
+  await click('Sign in')
+  await heading('Automations')
+
+  await t.test('Back returns to the page before, and a reload stays on the page', async () => {
+    await click('Inbox')
+    await heading('Inbox')
+    await click('Activity')
+    await heading('Activity')
+    await back()
+    await heading('Inbox')
+    await page.reload()
+    await heading('Inbox')
+    await back()
+    await heading('Automations')
+  })
+
+  await t.test('Back closes what is open first, and asks before losing an edit', async () => {
+    const dialog = page.getByRole('dialog')
+    await click('Stats for Hot springs')
+    await dialog.waitFor()
+    await back()
+    await dialog.waitFor({ state: 'detached' })
+    await heading('Automations')
+    // Closed by hand: its entry is gone too, so the next Back is not a dead press.
+    await click('Stats for Hot springs')
+    await click('Close')
+    await dialog.waitFor({ state: 'detached' })
+    await click('Inbox')
+    await back()
+    await heading('Automations')
+    await click('Edit')
+    await field('Automation name').fill('Renamed')
+    answer = false
+    await back()
+    assert.equal(await field('Automation name').inputValue(), 'Renamed', 'they kept editing')
+    // Reloading asks as well.
+    asked = []
+    await page.evaluate(() => location.reload())
+    await page.waitForTimeout(300)
+    assert.equal(asked[0]?.[0], 'beforeunload')
+    assert.equal(await field('Automation name').inputValue(), 'Renamed')
+    answer = true
+    await back()
+    await dialog.waitFor({ state: 'detached' })
+    await heading('Automations')
+  })
+
+  await t.test('A new message never swaps the open conversation; replies keep', async () => {
+    await click('Inbox')
+    const open = page.locator('.thread header strong')
+    await page.locator('.thread header strong', { hasText: 'noa' }).waitFor()
+    await person('gal', 0)
+    await click('Refresh')
+    await page.locator('.contacts button').first().filter({ hasText: 'gal' }).waitFor()
+    assert.equal(await open.textContent(), 'noa')
+    await field('Your reply').fill('Open on Saturday')
+    await page.locator('.contacts button', { hasText: 'omer' }).click()
+    assert.equal(await field('Your reply').inputValue(), '')
+    await click('Automations')
+    await click('Inbox')
+    await page.locator('.contacts button', { hasText: 'noa' }).click()
+    assert.equal(await field('Your reply').inputValue(), 'Open on Saturday')
+  })
+
+  await t.test('Going live says who gets it, and which automation already answers', async () => {
+    await sql`insert into mychats.rules(channel,account,name,trigger,media,keywords,exclusions,mode,reply,priority,enabled)
+      values('instagram','11','Second list','comment','25',${['spring pool', 'pool']},'{}','phrase','Hello',50,false),
+            ('instagram','11','Everything else','comment','',${['pool']},'{}','phrase','Hello',50,false)`
+    await click('Automations')
+    await click('Refresh')
+    answer = false
+    const said = async (name) => {
+      asked = []
+      await page.getByRole('switch', { name: 'Enable ' + name }).click()
+      return asked[0][1]
+    }
+    const twice = await said('Second list')
+    assert.match(twice, /with “spring pool”, “pool” on the post you picked will get a real DM/)
+    assert.match(twice, /“Hot springs” is live and already answers “spring pool” on this post/)
+    const alone = await said('Everything else')
+    assert.match(alone, /on every post, new posts too, will get a real DM/)
+    assert.doesNotMatch(alone, /already answers/)
+  })
+
+  await t.test('Switching the trigger there and back asks for the post again', async () => {
+    answer = true
+    await page
+      .locator('.ruleRow', { hasText: 'Hot springs' })
+      .getByRole('button', { name: 'Edit' })
+      .click()
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').first().click()
+    await field('When someone').selectOption('dm')
+    await field('When someone').selectOption('comment')
+    await page.getByText('Choose a post, or all posts.').waitFor()
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').last().click()
+    assert.ok(await btn('Publish changes').isDisabled())
+    await click('Show the problem')
+    await field('Post or Reel').selectOption('')
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').last().click()
+    // Wider than what is live: it says so before publishing.
+    answer = false
+    asked = []
+    await click('Publish changes')
+    assert.match(asked[0][1], /on every post, new posts too/)
+    const [row] = await sql`select media from mychats.rules where name='Hot springs'`
+    assert.equal(row.media, '25')
+    answer = true
+  })
+
+  await t.test('Back over saved replies asks before losing an edit', async () => {
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').nth(1).click()
+    await sql`insert into mychats.saved_replies(body) values('On our way')`
+    await click('Saved replies')
+    const sheet = page.getByRole('dialog', { name: 'Saved replies', exact: true })
+    await sheet.getByRole('button', { name: /^Edit/ }).first().click()
+    await sheet.locator('textarea').first().fill('On our way to you')
+    answer = false
+    asked = []
+    await back()
+    assert.equal(asked.length, 1)
+    assert.equal(await sheet.locator('textarea').first().inputValue(), 'On our way to you')
+    answer = true
+    await back()
+    await sheet.waitFor({ state: 'hidden' })
+    await back()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+  })
+
+  await t.test('Back while a request runs leaves the editor open until it is done', async () => {
+    await page
+      .locator('.ruleRow', { hasText: 'Second list' })
+      .getByRole('button', { name: 'Edit' })
+      .click()
+    let release
+    const held = new Promise((r) => (release = r))
+    await page.route('**/save', async (r) => (await held, r.fallback()))
+    asked = []
+    await btn('Save').click()
+    await page.goBack()
+    await page.waitForTimeout(100)
+    assert.ok(await field('Automation name').count(), 'still open')
+    assert.equal(asked.length, 0)
+    release()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await settle()
+    await page.unroute('**/save')
+    await heading('Automations')
+  })
+
+  await t.test('Erasing the open conversation opens the next one', async () => {
+    await click('Inbox')
+    const name = page.locator('.thread header strong')
+    const first = await name.textContent()
+    await click('Erase conversation')
+    await page.waitForFunction((was) => {
+      const now = document.querySelector('.thread header strong')?.textContent
+      return now && now !== was
+    }, first)
+    assert.equal(await page.locator('.contacts button', { hasText: first }).count(), 0)
+  })
+
+  await t.test('Enter sends once; a reply that is too long stays', async () => {
+    let sent = 0
+    await page.route('**/manual', (r) => (sent++, r.fallback()))
+    await field('Your reply').fill('א'.repeat(600))
+    await field('Your reply').press('Enter')
+    assert.equal(sent, 0)
+    await field('Your reply').fill('Yes, open')
+    await field('Your reply').press('Shift+Enter')
+    assert.equal(sent, 0)
+    await field('Your reply').press('Enter')
+    await settle()
+    await page.waitForFunction(() => !document.querySelector('.thread textarea')?.value)
+    assert.equal(sent, 1)
+  })
+
+  await t.test('Back or Forward to a page that can’t load keeps page and address together', async () => {
+    await click('Automations')
+    await page.route('**/workspace', (r) => r.abort())
+    const together = async () => {
+      await page.waitForTimeout(700)
+      assert.match(page.url(), /#automations$/)
+      await heading('Automations')
+    }
+    await page.goBack()
+    await together()
+    await page.unroute('**/workspace')
+    await back()
+    await heading('Inbox')
+    await click('Automations')
+    await click('Channels')
+    await back()
+    await heading('Automations')
+  })
+})

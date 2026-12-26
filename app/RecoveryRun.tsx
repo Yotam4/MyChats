@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, CircleCheck } from 'lucide-react'
-import { api, Dialog, type Batch, type Task, type Workspace } from './shared'
+import { api, Dialog, useBack, type Batch, type Task, type Workspace } from './shared'
 import { Back } from './Recovery'
 import { Chips } from './Chips'
 import { SavedReplies } from './SavedReplies'
@@ -115,7 +115,7 @@ type Props = {
   posts: Post[]
   back: () => void
   tools: ReactNode
-  edit: () => void
+  edit: (rule?: string) => void
   unsent: () => void
 }
 export default function RecoveryRun(props: Props) {
@@ -205,6 +205,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const ready = run.posts.filter((b) => b.status === 'ready')
   const broken = run.posts.filter((b) => b.status === 'failed')
   const [at, show] = useState<string | undefined>(run.posts.length === 1 ? ready[0]?.id : undefined)
+  useBack(!!at && run.posts.length > 1, () => (show(undefined), window.scrollTo(0, 0)))
   const [, redraw] = useState(0)
   const skipped = left.get(run.id) ?? []
   const skip = (ids: string[]) => {
@@ -292,6 +293,10 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const count = (b: Batch, g: 'send' | 'public') => previews?.[b.id]?.groups[g]?.count ?? 0
   const missed = (b: Batch) => previews?.[b.id]?.people.missed ?? 0
   const old = (b: Batch) => previews?.[b.id]?.groups.late?.count ?? 0
+  // Paused or opted out: nobody checked what they wrote, so don't say what they want.
+  const aside = (b: Batch) => (previews?.[b.id]?.groups.out?.count ?? 0) > 0
+  // Nobody missed, but some wrote something else: "everyone got an answer" would not be true.
+  const others = (b: Batch) => (previews?.[b.id]?.people.other ?? 0) > 0
   const gets = (b: Batch) => count(b, 'send') + (plans.get(b.id)!.publicOn ? count(b, 'public') : 0)
   const kept = ready.filter((b) => !skipped.includes(b.id))
   // A post whose message isn't written yet cannot be sent: it is left out, and says so.
@@ -456,9 +461,11 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
             ? 'Couldn’t check these posts'
             : waiting
               ? people(waiting) + ' never got an answer'
-              : kept.some((b) => old(b) > 0)
+              : kept.some((b) => old(b) > 0 || aside(b))
                 ? 'Nothing more to send'
-                : 'Everyone got an answer'}
+                : kept.some(others)
+                  ? 'No one is waiting for a link'
+                  : 'Everyone got an answer'}
         </h2>
         <p>
           {waiting
@@ -486,9 +493,11 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                       : out
                         ? 'Left out'
                         : !m
-                          ? old(b)
+                          ? old(b) || aside(b)
                             ? 'Nothing more to send'
-                            : 'Everyone got an answer'
+                            : others(b)
+                              ? 'No one is waiting for a link'
+                              : 'Everyone got an answer'
                           : unwritten.includes(b)
                             ? `${people(m)} missed. Write its DM first`
                             : `${people(m)} missed`}
@@ -565,7 +574,7 @@ function PostResult({
   preview?: Preview
   blank: boolean
   change: (part: Partial<Setup>) => void
-  edit: () => void
+  edit: (rule?: string) => void
   rules: Workspace['rules']
   us: string
   turnOn: () => void
@@ -579,7 +588,7 @@ function PostResult({
   const first = firstText(rule)
   // Buttons that open steps, or several links: that is the full editor's job.
   const simple = !live && !rule.steps?.open && (rule.steps?.final.links.length ?? 0) < 2
-  const who = (title: string, g: 'send' | 'public' | 'nomatch' | 'late') =>
+  const who = (title: string, g: 'send' | 'public' | 'late') =>
     open({ title, list: groups[g]?.sample ?? [], all: groups[g]?.count ?? 0 })
   const example = groups.public?.sample[0]
   const dm = first.text ? (
@@ -593,7 +602,7 @@ function PostResult({
     return other && other.id !== rule.id ? [{ rule: other, send: r.send }] : []
   })
   const message = live ? (
-    <button className="text" onClick={edit}>
+    <button className="text" onClick={() => edit(live?.id)}>
       Edit in Automations
     </button>
   ) : simple ? (
@@ -601,7 +610,7 @@ function PostResult({
       {first.text ? 'Edit message' : 'Write the DM'}
     </button>
   ) : (
-    <button className="text" onClick={edit}>
+    <button className="text" onClick={() => edit(rule.id)}>
       Edit in Automations
     </button>
   )
@@ -641,6 +650,7 @@ function PostResult({
                     <b>@{s.label}</b>
                     <small>
                       <bdi>{s.body || 'No text'}</bdi> · {day(s.occurred)}
+                      {'why' in s && ' · ' + s.why}
                     </small>
                   </span>
                 </div>
@@ -665,11 +675,32 @@ function PostResult({
       </button>
     </div>
   )
+  const out = groups.out?.count ?? 0
   const others = count.other > 0 && (
     <div className="line spread recOthers">
-      <small>{people(count.other)} wrote something else, so nothing is sent to them.</small>
-      {!!groups.nomatch?.count && (
-        <button className="text" onClick={() => who('Wrote something else', 'nomatch')}>
+      <small>
+        {out
+          ? `${people(count.other)} get${count.other === 1 ? 's' : ''} nothing: they wrote something else, opted out, or are paused because you’re talking to them.`
+          : `${people(count.other)} wrote something else, so nothing is sent to them.`}
+      </small>
+      {!!(groups.nomatch?.count || out) && (
+        <button
+          className="text"
+          onClick={() =>
+            open({
+              title: out ? 'Get nothing' : 'Wrote something else',
+              // The few who are paused or opted out first: that is why someone looks here.
+              list: [
+                ...(groups.out?.sample ?? []).map((s) => ({
+                  ...s,
+                  why: s.note === 'With a person' ? 'Paused in the Inbox' : s.note,
+                })),
+                ...(groups.nomatch?.sample ?? []),
+              ],
+              all: count.other,
+            })
+          }
+        >
           See who
         </button>
       )}
@@ -680,11 +711,17 @@ function PostResult({
       <>
         <div className="recDone">
           <CircleCheck size={44} aria-hidden />
-          <h2>{late ? 'Nothing more to send' : 'Everyone got an answer'}</h2>
+          <h2>
+            {late || out
+              ? 'Nothing more to send'
+              : count.other
+                ? 'No one is waiting for a link'
+                : 'Everyone got an answer'}
+          </h2>
           <p>
             {count.answered
               ? `${people(count.answered)} already ${count.answered === 1 ? 'has' : 'have'} a reply or a DM from you.`
-              : !late && 'Nobody here is waiting for one.'}
+              : !late && !out && 'Nobody here is waiting for one.'}
           </p>
         </div>
         {others}

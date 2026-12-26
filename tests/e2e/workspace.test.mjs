@@ -140,7 +140,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByRole('link', { name: what }).click()
     await btn('Channels').waitFor()
     await settle()
-    assert.equal(page.url(), origin)
+    assert.equal(page.url(), origin + '#channels')
   }
   await t.test(
     'Instagram consent, denial, tampered state, token exchange, subscription and replay',
@@ -258,7 +258,7 @@ test('Private workspace in Chromium', async (t) => {
     await field('Test input').fill('🔥')
     await visible('No match')
     await toLast()
-    await click('Save rule')
+    await click('Save')
     const toggle = page.getByRole('switch', { name: 'Enable ' + name })
     assert.equal(await toggle.getAttribute('aria-checked'), 'false')
     await toggle.click()
@@ -357,7 +357,7 @@ test('Private workspace in Chromium', async (t) => {
       ])
       await click('Refresh')
       await click('Inbox')
-      assert.ok(await page.getByPlaceholder('Waiting for an eligible DM').isDisabled())
+      assert.ok(await page.getByPlaceholder('They need to message you first').isDisabled())
       await event('instagram', {
         object: 'instagram',
         entry: [
@@ -531,7 +531,11 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByLabel(/^Private reply/).fill('Here is the guide')
     // A message of only spaces would be refused: it cannot be saved.
     await field('Follow message').fill('   ')
+    // Something missing is no mistake until they move on.
+    assert.equal(await steps().filter({ hasText: 'Messages' }).getAttribute('aria-label'), 'Messages')
+    await toStep('Trigger')
     await needsFix('Messages')
+    await toStep('Messages')
     await visible('Write every message before saving.')
     await field('Follow message').fill('Follow @ela.maayan, then tap')
     // Follow-ups: off until switched on, with the Hebrew defaults ready.
@@ -637,14 +641,14 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByRole('textbox', { name: 'Public reply 3' }).fill('Sent it to your DMs')
     // Every version blank: nothing to post, so it can't be saved until one is written or it's off.
     for (const n of [1, 2, 3]) await page.getByRole('textbox', { name: 'Public reply ' + n }).fill(' ')
-    assert.ok(await btn('Save rule').isDisabled(), 'no public reply written')
+    assert.ok(await btn('Save').isDisabled(), 'no public reply written')
     await page.getByRole('textbox', { name: 'Public reply 2' }).fill('בדקו את ההודעות 🙂')
     await page.getByRole('textbox', { name: 'Public reply 3' }).fill('Sent it to your DMs')
     await page.getByRole('button', { name: 'Remove public reply 1' }).click()
     await click('Start over')
     await card('Send me the guide').waitFor()
     await visible('Public reply under the comment')
-    await click('Save rule')
+    await click('Save')
     const toggle = page.getByRole('switch', { name: 'Enable Spring guide' })
     await toggle.click()
     await settle()
@@ -729,7 +733,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Follow message · Spring guide')
     await click('Inbox')
     await page.locator('.contacts button').filter({ hasText: 'noa.hikes' }).first().click()
-    await visible('Opening message · accepted')
+    await visible('Opening message · Sent')
     await visible('Tapped “Send me the guide”')
     // The public reply went under the comment, from the saved versions, and only once.
     assert.equal(seen.publicReplies.length, 2)
@@ -817,7 +821,7 @@ test('Private workspace in Chromium', async (t) => {
       await needsFix('Messages')
       // On the last step Save stays off, and "Show me" goes back to the button.
       await click('Next: Go live →')
-      assert.ok(await btn('Save rule').isDisabled())
+      assert.ok(await btn('Save').isDisabled())
       await click('Show the problem')
       assert.equal(await steps().filter({ hasText: 'Messages' }).getAttribute('aria-current'), 'step')
       assert.equal(
@@ -867,7 +871,7 @@ test('Private workspace in Chromium', async (t) => {
       await field('Keywords').fill(' , ,')
       await click('Next: Messages →')
       await click('Next: Go live →')
-      await click('Save rule')
+      await click('Save')
       assert.equal(await steps().filter({ hasText: 'Trigger' }).getAttribute('aria-current'), 'step')
       assert.equal(
         await page.evaluate(() => document.activeElement.labels?.[0]?.textContent),
@@ -876,7 +880,7 @@ test('Private workspace in Chromium', async (t) => {
       await field('Keywords').fill('מסלול')
       await toLast()
       await visible('3 replies')
-      await click('Save rule')
+      await click('Save')
       await settle()
       const toggle = page.getByRole('switch', { name: 'Enable Trail kit' })
       await toggle.click()
@@ -971,13 +975,23 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(await field('Automation name').inputValue(), 'Followers get the link')
     await visible('Started from the “Followers get the link” template.')
     // Only the owner's own things are left: the words to catch and the link.
+    // Nothing is called a mistake before they had a chance to fill it in.
+    assert.equal(await page.locator('.stepDot').count(), 0)
+    assert.equal(await page.locator('.stepFoot .error').count(), 0)
+    await toLast()
     await needsFix('Trigger')
     await needsFix('Messages')
+    // No post was chosen for them: "Show me" leads to the choice.
+    await visible('Choose a post, or all posts.')
+    assert.ok(await btn('Go live').isDisabled())
+    await click('Show the problem')
+    await field('Post or Reel').selectOption('')
     await field('Keywords').fill('קישור')
     await click('Next: Messages →')
-    await field('Button 1 link').fill('https://example.com/k')
+    // The https:// is added for them.
+    await field('Button 1 link').fill('example.com/k')
     await toLast()
-    await click('Save rule')
+    await click('Save')
     await settle()
     const rules = async () => (await (await request('workspace')).json()).rules
     const made = (await rules()).find((r) => r.name === 'Followers get the link')
@@ -992,10 +1006,10 @@ test('Private workspace in Chromium', async (t) => {
     await page.locator('.tplMine', { hasText: 'Followers get the link' }).click()
     await click('Copy this automation')
     assert.equal(await field('Automation name').inputValue(), 'Copy of Followers get the link')
-    await needsFix('Trigger')
+    await field('Post or Reel').selectOption('')
     await field('Keywords').fill('עותק')
     await toLast()
-    await click('Save rule')
+    await click('Save')
     await settle()
     const copy = (await rules()).find((r) => r.name === 'Copy of Followers get the link')
     assert.deepEqual(copy.keywords, ['עותק'])
@@ -1300,7 +1314,7 @@ test('Private workspace in Chromium', async (t) => {
     // Every version blank blocks saving, and "Show me" leads to it.
     for (const n of [1, 2, 3]) await field('Public reply ' + n).fill(' ')
     await toLast()
-    assert.ok(await btn('Save rule').isDisabled())
+    assert.ok(await btn('Save').isDisabled())
     await btn('Show the problem').click()
     assert.ok(await field('Public reply 1').isVisible())
     await field('Public reply 1').fill('תודה רבה 💙')
@@ -1308,7 +1322,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('1 version')
     assert.equal(await page.getByRole('switch', { name: 'Reply publicly too' }).count(), 0)
     await shot('comment-only-live')
-    await click('Save rule')
+    await click('Save')
     const saved = async () =>
       (await (await request('workspace')).json()).rules.find((r) => r.name === 'Thanks everyone')
     const rule = await saved()

@@ -167,10 +167,18 @@ export function tooLong(steps: Steps | null, reply: string) {
     choices,
   }
 }
+// "maayan.app/map" as people type it: the https:// is added for them.
+const fullLink = (typed: string) => {
+  const url = typed.trim()
+  return url && !/^[a-z][a-z\d+.-]*:/i.test(url) && /^[^\s/]+\.[^\s]+$/.test(url)
+    ? 'https://' + url
+    : url
+}
 // The server's rule for a link button.
 const HTTPS = /^https:\/\/[^\s]+$/
 // Why the server would refuse these steps, in words for the footer; '' when they're fine.
-export function problem(steps: Steps | null, reply: string) {
+// `typed`: only what was typed wrong, not what is still empty.
+export function problem(steps: Steps | null, reply: string, typed = false) {
   if (!steps) return ''
   const more = steps.open?.more ?? []
   const texts = [
@@ -185,13 +193,14 @@ export function problem(steps: Steps | null, reply: string) {
   const opening = steps.open ? [steps.open.button, ...more.map((c) => c.button)] : []
   const titles = [...opening, ...(steps.gate ? [steps.gate.button] : []), ...links.map((l) => l.label)]
   const long = tooLong(steps, reply)
-  if (texts.some((t) => !t.trim())) return 'Write every message before saving.'
-  if (titles.some((t) => !t.trim())) return 'Give every button a label.'
-  if (links.some((l) => !HTTPS.test(l.url))) return 'Each link button needs a full https:// link.'
+  if (!typed && texts.some((t) => !t.trim())) return 'Write every message before saving.'
+  if (!typed && titles.some((t) => !t.trim())) return 'Give every button a label.'
+  if (!typed && links.some((l) => !HTTPS.test(l.url)))
+    return 'Each link button needs a full https:// link.'
   // Someone may type a button instead of tapping it: each must name one choice.
   // With choices, "I followed" too: while they're asked to follow, any of these may be typed.
-  const typed = [...opening, ...(more.length && steps.gate ? [steps.gate.button] : [])]
-  const named = typed.map(buttonWords).filter(Boolean)
+  const answers = [...opening, ...(more.length && steps.gate ? [steps.gate.button] : [])]
+  const named = answers.map(buttonWords).filter(Boolean)
   if (new Set(named).size < named.length) return 'Give each button different words.'
   if (titles.some((t) => length(t) > BUTTON_MAX))
     return 'Button labels: up to ' + BUTTON_MAX + ' characters.'
@@ -397,6 +406,10 @@ function LinkList({
                 placeholder="https://"
                 value={l.url}
                 onChange={(e) => edit(i, { url: e.target.value })}
+                onBlur={(e) => {
+                  const url = fullLink(e.target.value)
+                  if (url !== l.url) edit(i, { url })
+                }}
               />
             </div>
           </div>

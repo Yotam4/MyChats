@@ -154,6 +154,23 @@ export function merge(prev: Workspace, next: Workspace): Workspace {
     ),
   }
 }
+// The words a person reads for how a message went, and why.
+export const outcomes: Record<string, string> = {
+  accepted: 'Sent',
+  failed: 'Not sent',
+  skipped: 'No reply',
+  queued: 'Waiting to send',
+  sending: 'Sending',
+  unknown: 'Not confirmed',
+}
+export const why = (reason: string | null, kind = '') => {
+  const code = /^Provider rejected request \((.+?)\)/.exec(reason ?? '')?.[1]
+  // 1 is what a second private reply to the same comment gets.
+  if (code === '1' && kind === 'comment')
+    return 'Refused. Another app may have answered this comment first'
+  if (code) return 'Refused (code ' + code + '). If this repeats, check the connection in Channels'
+  return reason === 'No matching rule' ? 'No automation for this' : (reason ?? '')
+}
 export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
 export const date = (s: string) =>
   new Date(s).toLocaleString('en-GB', {
@@ -193,7 +210,7 @@ export const session = {
   },
 }
 async function post(action: string, body: string, token: string | null) {
-  return fetch(endpoint + '/' + action, {
+  const answer = fetch(endpoint + '/' + action, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -201,6 +218,14 @@ async function post(action: string, body: string, token: string | null) {
     },
     body,
     signal: AbortSignal.timeout(action === 'callback' ? 40000 : 25000),
+  })
+  // The browser's own words for this ("Failed to fetch") tell nobody what to do.
+  return answer.catch((e) => {
+    throw Error(
+      e?.name === 'TimeoutError'
+        ? 'This is taking too long. Refresh to see if it went through.'
+        : 'No connection. Check your internet and try again.',
+    )
   })
 }
 // Renew once for every request and tab that saw the same expired token. Refresh tokens
@@ -291,6 +316,66 @@ export function Empty({
     </div>
   )
 }
+// The phone's Back button closes what is open on top of a page before it leaves the page. One
+// history entry stands for everything open: Back uses it up, closing by hand takes it away.
+const layers: { current: () => void }[] = []
+// Our own history.back(), not the person's: nothing is to close.
+let own = false
+const onLayer = () => !!history.state?.layer
+export function useBack(open: boolean, close: () => void) {
+  const latest = useRef(close)
+  latest.current = close
+  useEffect(() => {
+    if (!open) return
+    const layer = { current: () => latest.current() }
+    layers.push(layer)
+    if (!onLayer()) history.pushState({ ...history.state, layer: true }, '')
+    return () => {
+      layers.splice(layers.indexOf(layer), 1)
+      // Not when another one opens in its place.
+      setTimeout(() => {
+        if (own || layers.length || !onLayer()) return
+        own = true
+        history.back()
+      })
+    }
+  }, [open])
+}
+// Back was pressed but the page can't follow now: return to where they were.
+export function undoBack(address: string) {
+  own = true
+  history.forward()
+  // Nothing was ahead (they had pressed Forward): put the address right instead.
+  setTimeout(() => {
+    if (!own) return
+    own = false
+    history.replaceState({}, '', address)
+  }, 400)
+}
+// Back was pressed: true when something open took it. While a request runs, nothing closes:
+// "Go live" must not finish behind an editor they think they left.
+export function backClosed(busy: boolean) {
+  const top = layers.at(-1)
+  if (own) {
+    own = false
+    // Something opened while that was on its way: it needs its entry back.
+    if (top && !onLayer()) history.pushState({ ...history.state, layer: true }, '')
+    return true
+  }
+  if (!top || onLayer()) return false
+  const modal = document.querySelector<HTMLDialogElement>('dialog[open]')
+  if (busy) {
+    // Only the entry below comes back.
+  } else if (modal) {
+    // Like Escape: a sheet with an unsaved edit asks first.
+    if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close()
+  } else top.current()
+  // Still something open (an edit they chose to keep, a page under a sheet): Back works again.
+  setTimeout(() => {
+    if (layers.length && !onLayer()) history.pushState({ ...history.state, layer: true }, '')
+  })
+  return true
+}
 // A native modal (Saved replies) is open above: the keys are its own.
 const covered = () => !!document.querySelector('dialog[open]')
 export function Dialog({
@@ -305,6 +390,7 @@ export function Dialog({
   wide?: boolean
 }) {
   const panel = useRef<HTMLDivElement>(null)
+  useBack(true, onClose)
   useEffect(() => {
     const dialog = panel.current!
     const before = document.activeElement
@@ -360,9 +446,17 @@ export function Dialog({
     </div>
   )
 }
-export function Status({ active, children }: { active?: boolean; children: ReactNode }) {
+export function Status({
+  active,
+  bad,
+  children,
+}: {
+  active?: boolean
+  bad?: boolean
+  children: ReactNode
+}) {
   return (
-    <span className={'status ' + (active ? 'active' : '')}>
+    <span className={'status ' + (active ? 'active' : bad ? 'bad' : '')}>
       {active ? <CheckCircle2 size={13} /> : <i />}
       {children}
     </span>

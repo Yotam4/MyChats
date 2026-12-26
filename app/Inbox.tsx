@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Inbox as Tray, Pause, Play, Send, Trash2, Activity as Chart } from 'lucide-react'
 import {
   api,
@@ -7,29 +7,33 @@ import {
   Icon,
   inbound,
   names,
+  outcomes,
   Status,
   stepLine,
+  why,
   type Workspace,
   type Task,
 } from './shared'
 import { windowOpen } from '../supabase/functions/mychats/engine'
-export function Activity({ ws }: { ws: Workspace }) {
+export function Activity({ ws, open }: { ws: Workspace; open: (thread: string) => void }) {
   const [state, filter] = useState('')
   return (
     <div className="stack">
       <div className="line spread">
-        <p>Latest 500 interactions · 30-day retention</p>
+        <p>The latest 500, up to 30 days back</p>
         <select aria-label="Filter outcomes" value={state} onChange={(e) => filter(e.target.value)}>
-          <option value="">All outcomes</option>
-          {['accepted', 'failed', 'skipped', 'queued', 'sending', 'unknown'].map((v) => (
-            <option key={v}>{v}</option>
+          <option value="">All</option>
+          {Object.entries(outcomes).map(([v, name]) => (
+            <option key={v} value={v}>
+              {name}
+            </option>
           ))}
         </select>
       </div>
       <section className="panel">
         {!ws.events.filter((e) => !state || e.status === state).length ? (
           <Empty title="No activity here" icon={<Chart />}>
-            <p>Inbound events and their outcomes will appear here.</p>
+            <p>Comments, messages and the replies to them show up here.</p>
           </Empty>
         ) : (
           ws.events
@@ -37,31 +41,43 @@ export function Activity({ ws }: { ws: Workspace }) {
             .map((e) => {
               const thread = ws.threads.find((t) => t.id === e.thread)
               return (
-                <div className="ruleRow" key={e.id}>
+                <button
+                  className="ruleRow activityRow"
+                  key={e.id}
+                  disabled={!thread}
+                  onClick={() => open(e.thread)}
+                >
                   {thread && <Icon channel={thread.channel} />}
-                  <div className="grow">
+                  <span className="grow">
                     <b>
-                      {thread?.label || 'Contact'} · {inbound(e)}
+                      <bdi>{thread?.label || 'Removed contact'}</bdi> · {kind(e)}
                     </b>
+                    {e.kind !== 'tap' && e.kind !== 'public' && e.body && (
+                      <small className="snippet" dir="auto">
+                        {e.body}
+                      </small>
+                    )}
                     <small>
                       {(e.kind === 'followup'
                         ? [
                             stepLine(e),
-                            e.status !== 'skipped' && e.reason,
+                            e.status !== 'skipped' && why(e.reason, e.kind),
                             ws.rules.find((r) => r.id === e.rule_id)?.name,
                           ]
                             .filter(Boolean)
                             .join(' · ')
-                        : e.reason) ||
+                        : why(e.reason, e.kind)) ||
                         [stepLine(e), ws.rules.find((r) => r.id === e.rule_id)?.name]
                           .filter(Boolean)
                           .join(' · ') ||
-                        'Manual response'}
+                        (e.kind === 'manual' ? 'You replied' : 'Automation deleted')}
                     </small>
-                  </div>
-                  <small>{date(e.occurred)}</small>
-                  <Status active={e.status === 'accepted'}>{e.status}</Status>
-                </div>
+                    <small>{date(e.occurred)}</small>
+                  </span>
+                  <Status active={e.status === 'accepted'} bad={e.status === 'failed'}>
+                    {outcomes[e.status] ?? e.status}
+                  </Status>
+                </button>
               )
             })
         )}
@@ -69,9 +85,17 @@ export function Activity({ ws }: { ws: Workspace }) {
     </div>
   )
 }
+// One unsent reply per conversation: another conversation or page keeps it.
+let kept: Record<string, string> = {}
+// On sign-out: nothing of one owner is left for the next.
+export function forget() {
+  kept = {}
+}
+const kinds: Record<string, string> = { comment: 'Comment', dm: 'Message', manual: 'Your reply' }
+const kind = (e: Workspace['events'][number]) => kinds[inbound(e)] ?? inbound(e)
 export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial: string }) {
   const [picked, pick] = useState(initial)
-  const [draft, compose] = useState({ thread: '', text: '' })
+  const [drafts, compose] = useState(kept)
   const [channel, change] = useState('')
   const latest = new Map<string, string>()
   for (const item of ws.events)
@@ -83,10 +107,23 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
     (t) => (!channel || t.channel === channel) && t.label.toLowerCase().includes(filter.toLowerCase()),
   )
   const t = picked ? list.find((t) => t.id === picked) : list[0]
-  const body = draft.thread === t?.id ? draft.text : ''
+  // The first one opens by itself, and stays open when a newer message moves another above it.
+  useEffect(() => {
+    if (!picked && t) pick(t.id)
+  }, [picked, t?.id])
+  const body = drafts[t?.id ?? ''] ?? ''
   function set(text: string) {
-    compose({ text, thread: t?.id ?? '' })
+    if (t) compose((kept = { ...kept, [t.id]: text }))
   }
+  // The field grows with the reply.
+  const field = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const f = field.current
+    if (!f) return
+    f.style.height = 'auto'
+    f.style.height = f.scrollHeight + 2 + 'px'
+  }, [body, t?.id])
+  const tooLong = new TextEncoder().encode(body).length > 1000
   const open = t?.last_dm && !t.stopped && windowOpen(t.channel, Date.parse(t.last_dm))
   if (!ws.threads.length)
     return (
@@ -108,7 +145,6 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
             onChange={(e) => {
               pick('')
               find(e.target.value)
-              set('')
             }}
           />
           <select
@@ -117,7 +153,6 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
             onChange={(e) => {
               change(e.target.value)
               pick('')
-              set('')
             }}
           >
             <option value="">All channels</option>
@@ -137,7 +172,6 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               key={v.id}
               onClick={() => {
                 pick(v.id)
-                set('')
               }}
             >
               <Icon channel={v.channel} />
@@ -146,7 +180,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                 <small className="snippet" dir="auto">
                   {latest.get(v.id)}
                 </small>
-                <small>{v.stopped ? 'Opted out' : v.paused ? 'Manual' : date(v.updated)}</small>
+                <small>{v.stopped ? 'Opted out' : v.paused ? 'Paused' : date(v.updated)}</small>
               </span>
             </button>
           ))}
@@ -191,7 +225,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   void run(async () => {
                     await api('erase', { id: t.id })
                     set('')
-                    pick('')
+                    pick(list.find((x) => x.id !== t.id)?.id ?? '')
                   })
               }}
             >
@@ -204,7 +238,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               .map((e) => (
                 <div key={e.id} className="entry">
                   <small>
-                    {date(e.occurred)} · {inbound(e)}
+                    {date(e.occurred)} · {kind(e)}
                   </small>
                   {!['manual', 'tap', 'followup', 'public'].includes(e.kind) && (
                     <div className="bubble" dir="auto">
@@ -219,7 +253,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   <small>
                     {(e.kind === 'followup' && e.status === 'skipped'
                       ? [stepLine(e)]
-                      : [stepLine(e), e.status, e.reason]
+                      : [stepLine(e), outcomes[e.status] ?? e.status, why(e.reason, e.kind)]
                     )
                       .filter(Boolean)
                       .join(' · ')}
@@ -230,7 +264,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              if (open && body.trim())
+              if (open && body.trim() && !tooLong)
                 void run(async () => {
                   await api('manual', { id: t.id, reply: body, request: crypto.randomUUID() })
                   set('')
@@ -239,11 +273,21 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
             }}
           >
             <div className="line">
-              <input
+              <textarea
+                ref={field}
+                rows={1}
+                aria-label="Your reply"
                 dir="auto"
-                placeholder={open ? 'Write a private message' : 'Waiting for an eligible DM'}
+                placeholder={open ? 'Write a private message' : 'They need to message you first'}
                 disabled={!open}
                 value={body}
+                // Enter sends where there is a real keyboard; on a phone it is a new line.
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+                  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
+                  e.preventDefault()
+                  if (body.trim()) e.currentTarget.form?.requestSubmit()
+                }}
                 onChange={(e) => {
                   pick(t.id)
                   set(e.target.value)
@@ -252,7 +296,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
               <button
                 className="primary"
                 aria-label="Send reply"
-                disabled={!open || !body.trim() || new TextEncoder().encode(body).length > 1000}
+                disabled={!open || !body.trim() || tooLong}
               >
                 <Send size={17} />
               </button>

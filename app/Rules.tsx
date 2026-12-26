@@ -50,6 +50,59 @@ const fresh: Rule = {
   // New automations catch other forms of a word (יפה, יפים, יפות) unless switched off.
   endings: true,
 }
+// What going live does, in one sentence, before it happens.
+function ask(r: Rule, caption = '') {
+  const comment = r.trigger === 'comment'
+  const what = (comment ? 'comment' : 'message') + (r.mode === 'exact' ? ' that is exactly' : '')
+  const words = r.keywords
+    .slice(0, 3)
+    .map((k) => '“' + k + '”')
+    .join(', ')
+  return (
+    (r.mode === 'any'
+      ? 'Every ' + what
+      : 'Every ' +
+        what +
+        (r.mode === 'exact' ? ' ' : ' with ') +
+        words +
+        (r.keywords.length > 3 ? ' and more' : '')) +
+    (!comment
+      ? ''
+      : !r.media
+        ? ' on every post, new posts too,'
+        : caption
+          ? ' on “' + caption.slice(0, 40) + (caption.length > 40 ? '…' : '') + '”'
+          : ' on the post you picked') +
+    ' will get a real ' +
+    (publicOnly(r) ? 'public reply' : 'DM') +
+    ' on ' +
+    names[r.channel] +
+    '.'
+  )
+}
+// Another live automation that answers the same words in the same place: only one of the two
+// would reply. One for a single post, or for a word, wins over a wider one on purpose.
+export function clash(r: Rule, rules: Rule[]) {
+  for (const o of rules) {
+    if (!o.enabled || o.id === r.id || o.channel !== r.channel || o.trigger !== r.trigger) continue
+    if ((o.media || '') !== (r.media || '') || (o.mode === 'any') !== (r.mode === 'any')) continue
+    const word =
+      r.mode === 'any'
+        ? ''
+        : (r.keywords.find((k) => explain(o, k).matched) ??
+          o.keywords.find((k) => explain(r, k).matched))
+    if (word === undefined) continue
+    return (
+      '“' +
+      o.name +
+      '” is live and already answers ' +
+      (word ? '“' + word + '”' : 'everything') +
+      (r.trigger === 'dm' ? '' : r.media ? ' on this post' : ' on all posts') +
+      '. Each person gets a reply from only one of them. Turn the other one off if this one replaces it.'
+    )
+  }
+  return ''
+}
 function describe(v: Verdict) {
   if (v.excludedBy) return 'Blocked by exclusion “' + v.excludedBy + '”'
   if (!v.matched) return 'No match'
@@ -75,6 +128,7 @@ const words = (t: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
+const PICK_POST = 'Choose a post, or all posts.'
 function showProblem(form: HTMLFormElement | null, message: string) {
   if (!form) return
   form.querySelectorAll('[data-bad]').forEach((e) => e.removeAttribute('data-bad'))
@@ -85,7 +139,9 @@ function showProblem(form: HTMLFormElement | null, message: string) {
   ].filter((f) => f.getClientRects().length > 0)
   const empty = (f: HTMLInputElement | HTMLTextAreaElement) => !f.value.trim()
   let bad: HTMLElement[] = []
-  if (message.startsWith('Give each button different words')) {
+  if (message === PICK_POST) {
+    bad = [...form.querySelectorAll<HTMLElement>('select[aria-label="Post or Reel"]')]
+  } else if (message.startsWith('Give each button different words')) {
     const typed = fields.filter(
       (f) => f.closest('.btnRow') || f.getAttribute('aria-label') === 'Follow button',
     )
@@ -164,6 +220,10 @@ function Editor({
   const [problem, warn] = useState('')
   // Three steps, one screen each. A saved rule opens on the last one: its summary, one tap from publishing.
   const [step, setStep] = useState(initial.id ? 2 : 0)
+  // Steps they have been through: what is missing on one is no mistake before that.
+  const [been, setBeen] = useState<number[]>([])
+  // A new automation starts with no post, so that answering all of them is always a choice.
+  const [placed, place] = useState(!!initial.id || !!initial.media)
   const scroller = useRef<HTMLDivElement>(null)
   const account = ws.connections.find((c) => c.channel === r.channel)
   const ready = usable(account)
@@ -210,22 +270,38 @@ function Editor({
           ? 'The message is too long to send. Shorten it.'
           : ''
   const publicBad = only ? '' : publicProblem(pub, comment)
-  const invalid = messagesBad || publicBad
+  const triggerBad = comment && ready && !placed ? PICK_POST : ''
+  const invalid = triggerBad || messagesBad || publicBad
   const STEPS = [
     { name: 'Trigger', short: 'Trigger' },
     only ? { name: 'Reply', short: 'Reply' } : { name: 'Messages', short: 'Messages' },
-    { name: comment && !only ? 'Public reply & go live' : 'Go live', short: 'Go live' },
+    {
+      name: (comment && !only ? 'Public reply & ' : '') + (initial.enabled ? 'publish' : 'go live'),
+      short: initial.enabled ? 'Publish' : 'Go live',
+    },
   ]
   const last = step === STEPS.length - 1
-  // A new automation's empty reply is not yet a mistake: its dot says so, the footer waits for the last step.
-  const said = invalid && !(!only && !rule.steps && !r.reply.trim() && !last) ? invalid : ''
+  const judged = (i: number) => last || !!initial.id || been.includes(i)
+  // Something typed wrong shows at once; something not filled in yet waits until they move on.
+  const wrote = judged(1)
+    ? messagesBad
+    : rule.steps
+      ? stepsProblem(rule.steps, r.reply, true)
+      : r.reply.trim()
+        ? messagesBad
+        : ''
+  const said = (judged(0) && triggerBad) || wrote || (judged(2) && publicBad) || ''
   // What each step still needs: a red dot on its tab.
-  const needs = [!any && !rule.keywords.length, !!messagesBad, !!publicBad]
+  const needs = [(!any && !rule.keywords.length) || !!triggerBad, !!messagesBad, !!publicBad]
+  const marked = [judged(0) && needs[0], !!wrote, judged(2) && needs[2]]
   // Move to a step: open it at its top, or hand over to `then` (which goes to a field).
   function go(i: number, then?: () => void) {
     const back = i < step
     const moved = i !== step
-    flushSync(() => setStep(i))
+    flushSync(() => {
+      setBeen([...been, step])
+      setStep(i)
+    })
     const pane = scroller.current?.querySelector<HTMLElement>(`[data-step="${i}"]`)
     if (pane && moved) {
       pane.classList.remove('enter', 'back')
@@ -266,8 +342,10 @@ function Editor({
       label: 'Trigger',
       // Each part on its own, so Hebrew keywords and an English post name keep their order.
       parts: [
-        any ? (comment ? 'Any comment' : 'Any message') : rule.keywords.join(', ') || '—',
-        ...(comment ? [r.media ? selected?.caption || 'One post' : 'All posts'] : []),
+        any ? (comment ? 'Any comment' : 'Any message') : rule.keywords.join(', ') || 'No words yet',
+        ...(comment
+          ? [r.media ? selected?.caption || 'One post' : triggerBad ? 'No post yet' : 'All posts']
+          : []),
       ],
     },
     ...(only
@@ -312,24 +390,38 @@ function Editor({
     editable(rule) !==
     editable({ ...initial, keywords: dedupe(initial.keywords), exclusions: dedupe(initial.exclusions) })
   const live = !!r.enabled
+  // Closing the tab or reloading asks first too.
+  useEffect(() => {
+    if (!dirty) return
+    const stay = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', stay)
+    return () => window.removeEventListener('beforeunload', stay)
+  }, [dirty])
   function leave() {
     if (!dirty || confirm('Discard unsaved changes?')) close()
   }
   type Next = 'stay' | 'publish' | 'live'
   function save(next: Next = 'stay') {
-    if (
-      next === 'live' &&
-      !confirm(
-        'Go live with ' +
-          (r.name || 'this automation') +
-          '? Matching events will ' +
-          (only ? 'post real public replies' : 'send real private replies') +
-          ' on ' +
-          names[r.channel] +
-          '.',
-      )
-    )
-      return
+    const twice = next === 'stay' ? '' : clash(rule, ws.rules)
+    if (next === 'live') {
+      const parts = [
+        'Go live with ' + (r.name || 'this automation') + '?',
+        ask(rule, selected?.caption),
+        twice,
+      ]
+      if (!confirm(parts.filter(Boolean).join('\n\n'))) return
+    } else if (next === 'publish') {
+      // A live one that would now answer other people, or in another way, says so, like going live does.
+      const now = ws.rules.find((x) => x.id === rule.id)
+      const others =
+        now &&
+        (now.trigger !== rule.trigger ||
+          (now.media || '') !== (rule.media || '') ||
+          (now.mode !== rule.mode && rule.mode !== 'exact') ||
+          publicOnly(now) !== publicOnly(rule))
+      const parts = [others && ask(rule, selected?.caption), twice].filter(Boolean)
+      if (parts.length && !confirm(['Publish these changes?', ...parts].join('\n\n'))) return
+    }
     void run(
       async () => {
         if (!any && !rule.keywords.length)
@@ -392,12 +484,13 @@ function Editor({
                     type="button"
                     className={'stepTab' + (done ? ' done' : '')}
                     aria-current={i === step ? 'step' : undefined}
-                    aria-label={s.name + (needs[i] ? ', needs a fix' : done ? ', done' : '')}
+                    aria-label={s.name + (marked[i] ? ', needs a fix' : done ? ', done' : '')}
                     onClick={() => go(i)}
                   >
                     <b>{done ? <Check size={14} /> : i + 1}</b>
-                    <span>{s.name}</span>
-                    {needs[i] && <i className="stepDot" />}
+                    <span className="full">{s.name}</span>
+                    <span className="brief">{s.short}</span>
+                    {marked[i] && <i className="stepDot" />}
                   </button>
                 </Fragment>
               )
@@ -430,13 +523,15 @@ function Editor({
                       disabled={live}
                       title={live ? 'Turn the automation off to change its channel' : undefined}
                       value={r.channel}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        // The post goes with the old choice: ask for it again.
+                        place(false)
                         patch({
                           channel: e.target.value as Channel,
                           trigger: e.target.value === 'instagram' ? 'comment' : 'dm',
                           media: '',
                         })
-                      }
+                      }}
                     >
                       {channels.map((k) => (
                         <option key={k} value={k}>
@@ -450,9 +545,12 @@ function Editor({
                     <select
                       aria-label="When someone"
                       value={r.trigger}
-                      onChange={(e) => patch({ trigger: e.target.value as Rule['trigger'], media: '' })}
+                      onChange={(e) => {
+                        place(false)
+                        patch({ trigger: e.target.value as Rule['trigger'], media: '' })
+                      }}
                     >
-                      {r.channel === 'instagram' && <option value="comment">Comments on media</option>}
+                      {r.channel === 'instagram' && <option value="comment">Comments on a post</option>}
                       <option value="dm">Sends a DM</option>
                     </select>
                   </label>
@@ -462,10 +560,18 @@ function Editor({
                     Post or Reel
                     <select
                       aria-label="Post or Reel"
-                      value={r.media}
-                      onChange={(e) => patch({ media: e.target.value })}
+                      value={triggerBad ? 'none' : r.media}
+                      onChange={(e) => {
+                        place(true)
+                        patch({ media: e.target.value })
+                      }}
                     >
-                      <option value="">All eligible posts and Reels</option>
+                      {triggerBad && (
+                        <option value="none" disabled>
+                          Choose a post
+                        </option>
+                      )}
+                      <option value="">All posts and Reels</option>
                       {r.media && !items.some((i) => i.id === r.media) && (
                         <option value={r.media}>{r.media}</option>
                       )}
@@ -481,7 +587,9 @@ function Editor({
                           ? 'Connect Instagram to pick a specific post.'
                           : r.media
                             ? 'Only comments on the selected post will match.'
-                            : 'This includes future posts. Select a post to limit the audience.')}
+                            : triggerBad
+                              ? 'Pick the post people will comment on. All posts is in the list too.'
+                              : 'Comments on every post match, also posts you add later.')}
                     </small>
                   </label>
                 )}
@@ -496,7 +604,10 @@ function Editor({
                           key={i.id}
                           aria-pressed={r.media === i.id}
                           aria-label={'Choose ' + (i.caption || i.id)}
-                          onClick={() => patch({ media: i.id })}
+                          onClick={() => {
+                            place(true)
+                            patch({ media: i.id })
+                          }}
                         >
                           <img
                             loading="lazy"
@@ -564,7 +675,10 @@ function Editor({
                       checked={!!r.endings}
                       onChange={(e) => patch({ endings: e.target.checked })}
                     />
-                    Also match other forms of the word (יפה ↔ יפים, יפות · מלך → מלכה · link ↔ links)
+                    <span>
+                      Also match other forms of the word: <bdi>יפה</bdi> also catches <bdi>יפים</bdi> and{' '}
+                      <bdi>יפות</bdi>
+                    </span>
                   </label>
                 )}
                 <details open={!!r.exclusions.length || r.priority !== 50}>
@@ -631,7 +745,7 @@ function Editor({
             >
               {comment && !only && <PublicReplyCard value={pub} set={setPub} />}
               <section className="step">
-                <h3>Ready to go</h3>
+                <h3>{invalid || needs[0] ? 'Not ready yet' : 'Ready to go'}</h3>
                 <dl className="summary">
                   {summary.map((x, i) => (
                     <div key={x.label}>
@@ -655,7 +769,7 @@ function Editor({
                     </div>
                   ))}
                 </dl>
-                {(hasDraft || (r.id && !r.enabled)) && (
+                {(hasDraft || r.id) && (
                   <div className="line manage">
                     {hasDraft && (
                       <button type="button" onClick={discard}>
@@ -667,16 +781,17 @@ function Editor({
                         type="button"
                         className="danger"
                         onClick={() => {
-                          if (confirm('Delete this rule?'))
+                          if (confirm('Delete this automation?'))
                             void run(async () => {
                               await api('delete', r)
                               close()
-                            }, 'Rule deleted.')
+                            }, 'Automation deleted.')
                         }}
                       >
                         <Trash2 size={16} /> Delete
                       </button>
                     )}
+                    {live && <small>To delete it, turn it off first.</small>}
                   </div>
                 )}
               </section>
@@ -697,7 +812,9 @@ function Editor({
                       {comment
                         ? r.media
                           ? selected?.caption || 'Post ' + r.media
-                          : 'All posts and Reels'
+                          : triggerBad
+                            ? 'No post chosen yet'
+                            : 'All posts and Reels'
                         : 'Direct messages'}
                     </small>
                   </div>
@@ -714,7 +831,7 @@ function Editor({
                 />
               </div>
               <label>
-                Test this rule
+                {comment ? 'Try a comment' : 'Try a message'}
                 <input
                   aria-label="Test input"
                   placeholder={comment ? 'Type a comment' : 'Type a DM'}
@@ -751,7 +868,7 @@ function Editor({
                   aria-label="Show the problem"
                   onClick={(e) => {
                     const form = e.currentTarget.form
-                    go(messagesBad ? 1 : 2, () => showProblem(form, said))
+                    go(said === triggerBad ? 0 : said === wrote ? 1 : 2, () => showProblem(form, said))
                   }}
                 >
                   Show me
@@ -781,7 +898,7 @@ function Editor({
                     if (!check(e.currentTarget.form)) e.preventDefault()
                   }}
                 >
-                  {live ? 'Save draft' : 'Save rule'}
+                  {live ? 'Save draft' : 'Save'}
                 </button>
                 <button
                   type="button"
@@ -814,11 +931,14 @@ export default function Rules({
   run,
   setup,
   starter,
+  editing,
 }: {
   ws: Workspace
   run: Task
   setup: (c: Channel) => void
   starter?: Channel
+  // The automation to open, by id.
+  editing?: string
 }) {
   const [edit, set] = useState<Rule | null>(starter ? draft(starter) : null)
   // The template picker, open on this template ('' for the first); and where the editor's rule came from.
@@ -829,6 +949,10 @@ export default function Rules({
     set(r)
   }
   const [stats, showStats] = useState<Rule | null>(null)
+  useEffect(() => {
+    const r = editing && ws.rules.find((x) => x.id === editing)
+    if (r) open(r.draft ? { ...r, ...r.draft } : r)
+  }, [editing])
   const overview = useOverview(ws.rules)
   const [search, find] = useState('')
   const [filter, select] = useState('')
@@ -878,7 +1002,7 @@ export default function Rules({
           <input
             type="search"
             aria-label="Search automations"
-            placeholder="Search automations"
+            placeholder="Search"
             value={search}
             onChange={(e) => find(e.target.value)}
           />
@@ -900,7 +1024,7 @@ export default function Rules({
         {!list.length ? (
           <Empty
             icon={<Workflow />}
-            title={ws.rules.length ? 'No matching rules' : 'No saved automations'}
+            title={ws.rules.length ? 'No matching automations' : 'No saved automations'}
           >
             <p>
               {ws.rules.length
@@ -925,12 +1049,20 @@ export default function Rules({
                   )}
                 </span>
                 <small>
-                  {r.trigger === 'dm'
-                    ? 'Direct message'
-                    : r.media
-                      ? 'One post or Reel'
-                      : 'All posts and Reels'}{' '}
-                  · {publicOnly(r) && 'Public reply only · '}Priority {r.priority}
+                  {r.trigger === 'dm' ? 'Direct message' : r.media ? 'One post' : 'All posts'}
+                  {publicOnly(r) && ' · Public reply only'}
+                  {r.priority !== 50 && ' · Priority ' + r.priority}
+                  {/* A phone has no room for the word tags. */}
+                  <span className="rowWords">
+                    {' · '}
+                    <bdi>
+                      {r.mode === 'any'
+                        ? r.trigger === 'dm'
+                          ? 'Any message'
+                          : 'Any comment'
+                        : r.keywords.slice(0, 3).join(', ')}
+                    </bdi>
+                  </span>
                 </small>
               </button>
               <div className="tags">
@@ -961,13 +1093,9 @@ export default function Rules({
                   if (
                     !r.enabled &&
                     !confirm(
-                      'Enable ' +
-                        r.name +
-                        '? Matching events will ' +
-                        (publicOnly(r) ? 'post real public replies' : 'send real private replies') +
-                        ' on ' +
-                        names[r.channel] +
-                        '.',
+                      ['Turn on ' + r.name + '?', ask(r), clash(r, ws.rules)]
+                        .filter(Boolean)
+                        .join('\n\n'),
                     )
                   )
                     return
@@ -975,7 +1103,9 @@ export default function Rules({
                     async () => {
                       await api('toggle', { id: r.id, revision: r.revision, enabled: !r.enabled })
                     },
-                    r.enabled ? 'Automation paused.' : 'Automation enabled.',
+                    r.enabled
+                      ? 'Turned off. It answers nobody until you turn it on.'
+                      : 'Automation is on.',
                   )
                 }}
               >

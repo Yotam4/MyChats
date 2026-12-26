@@ -792,9 +792,16 @@ footer {
   max-width: 92vw;
   width: max-content;
   padding: 15px 21px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-.toast:hover {
-  background: #322f50;
+.toast button {
+  border: none;
+  background: none;
+  color: inherit;
+  padding: 0;
 }
 @media (max-width: 950px) {
   .node.incoming {
@@ -1459,14 +1466,12 @@ button.skip:disabled {
 }
 .linkUrl {
   grid-column: 1 / -1;
-  justify-self: center;
   display: flex;
   align-items: center;
-  gap: 4px;
-  max-width: calc(100% - 28px);
-  margin-bottom: 7px;
-  padding-inline: 8px 10px;
-  border-radius: 999px;
+  gap: 6px;
+  margin: 0 12px 10px;
+  padding-inline: 12px;
+  border-radius: 9px;
   background: #f4f4fa;
   color: var(--sub);
 }
@@ -1483,15 +1488,11 @@ button.skip:disabled {
 .linkUrl input {
   border: none;
   background: none;
-  min-height: 22px;
+  min-height: 44px;
   padding: 0 2px;
-  font-size: 12px;
   color: inherit;
   direction: ltr;
-  /* The pill fits its link; browsers without field-sizing keep a fixed width. */
-  field-sizing: content;
-  width: auto;
-  min-width: 14ch;
+  flex: 1;
 }
 .linkUrl input:focus {
   box-shadow: none;
@@ -1689,8 +1690,11 @@ button.skip:disabled {
   .thread form {
     padding: 12px;
   }
+  /* The bottom is where every screen's own buttons are. */
+  /* It goes by itself, and taps reach what is under it. */
   .toast {
-    bottom: 12px;
+    pointer-events: none;
+    inset-block: 12px auto;
     font-size: 13px;
   }
 }
@@ -2108,7 +2112,7 @@ nav.stepBar {
   .stepTab span {
     display: none;
   }
-  .stepTab[aria-current='step'] span {
+  .stepTab[aria-current='step'] .full {
     display: inline;
   }
   .wide footer.stepFoot > span {
@@ -3308,10 +3312,6 @@ body:has(> .savedSheet[open]) {
     margin-inline: -16px;
     padding-inline: 16px;
   }
-  /* The bottom is where this page's button is. */
-  body:has(.rec) .toast {
-    inset-block: 12px auto;
-  }
   .scrim:has(.recSheet) {
     place-items: end stretch;
     padding: 0;
@@ -3330,5 +3330,78 @@ body:has(> .savedSheet[open]) {
     50% {
       opacity: 0.5;
     }
+  }
+}
+
+/* Not sent: the one outcome that needs a look. */
+.status.bad {
+  background: #fdecec;
+  color: #b42318;
+}
+.status.bad i {
+  background: #c53030;
+}
+/* A Hebrew name stays next to its icon. */
+.ruleName {
+  text-align: left;
+}
+.rowWords,
+.stepTab .brief {
+  display: none;
+}
+/* Small controls with a finger-sized area around them. */
+.ruleRow > .switch,
+.ruleRow > .icon {
+  position: relative;
+}
+.ruleRow > .switch::after,
+.ruleRow > .icon::after {
+  content: '';
+  position: absolute;
+  inset: -11px -4px;
+}
+.activityRow {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  font-weight: 400;
+  color: inherit;
+}
+.activityRow .grow {
+  display: grid;
+  gap: 3px;
+}
+.activityRow .snippet {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: inherit;
+  text-align: left;
+}
+.thread form .line {
+  align-items: flex-end;
+}
+.thread form textarea {
+  flex: 1;
+  min-height: 44px;
+  max-height: 132px;
+  resize: none;
+}
+@media (max-width: 735px) {
+  .toast button {
+    display: none;
+  }
+  .rowWords {
+    display: inline;
+  }
+}
+@media (max-width: 380px) {
+  .stepTab[aria-current='step'] .full {
+    display: none;
+  }
+  .stepTab[aria-current='step'] .brief {
+    display: inline;
   }
 }

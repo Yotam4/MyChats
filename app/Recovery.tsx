@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Check, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
-import { api, date, usable, type Item, type Task, type Workspace } from './shared'
+import { api, date, usable, useBack, why, type Item, type Task, type Workspace } from './shared'
 import RecoveryRun, { Bar, forget as forgetRuns, Thumb } from './RecoveryRun'
 import { day, isShown, n, OPEN, postsOf, readShare, runsOf, type Post, type Run } from './recoveryData'
 
@@ -88,7 +88,7 @@ export default function Recovery({
   // The check the line on another page was tapped for.
   start?: string
   open: (thread: string) => void
-  edit: () => void
+  edit: (rule?: string) => void
 }) {
   const [posts, setPosts] = useState<Post[]>(loaded)
   const [problem, setProblem] = useState('')
@@ -119,6 +119,7 @@ export default function Recovery({
     </button>
   )
   const back = () => go('choose')
+  useBack(view !== 'choose', back)
   if (current)
     return (
       <RecoveryRun
@@ -155,7 +156,7 @@ export default function Recovery({
                   <small>
                     {e.status === 'unknown'
                       ? 'Instagram didn’t confirm. It probably arrived.'
-                      : (e.reason ?? 'Not sent')}
+                      : why(e.reason, e.kind) || 'Not sent'}
                   </small>
                 </button>
                 <button
@@ -187,6 +188,19 @@ export default function Recovery({
       {runs.filter(isShown).map((r) => (
         <RunCard key={r.id} run={r} open={() => go({ run: r.id })} />
       ))}
+      {failed.length > 0 && (
+        <button className="recRow" onClick={() => go('unsent')}>
+          <span className="grow">
+            <b>Couldn’t be sent</b>
+            <small>
+              {failed.length === 1
+                ? '1 message needs a look'
+                : n(failed.length) + ' messages need a look'}
+            </small>
+          </span>
+          <ChevronRight size={20} aria-hidden />
+        </button>
+      )}
       {!connected ? (
         <p className="recNote">Connect Instagram in Channels to see your posts.</p>
       ) : (
@@ -204,19 +218,6 @@ export default function Recovery({
             })
           }
         />
-      )}
-      {failed.length > 0 && (
-        <button className="recRow" onClick={() => go('unsent')}>
-          <span className="grow">
-            <b>Couldn’t be sent</b>
-            <small>
-              {failed.length === 1
-                ? '1 message needs a look'
-                : n(failed.length) + ' messages need a look'}
-            </small>
-          </span>
-          <ChevronRight size={20} aria-hidden />
-        </button>
       )}
     </div>
   )
