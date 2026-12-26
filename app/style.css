@@ -568,9 +568,6 @@ strong {
 .search > svg {
   top: 12px;
 }
-.toolbar .primary {
-  margin-left: 10px;
-}
 .ruleRow {
   padding: 18px 24px;
   gap: 16px;
@@ -578,34 +575,10 @@ strong {
 .ruleRow + .ruleRow {
   border-top: 1px solid var(--line);
 }
-.grow,
-.textButton {
+.grow {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-.textButton {
-  display: grid;
-  justify-content: start;
-  gap: 4px;
-  text-align: start;
-  padding: 0;
-  background: none;
-  border: none;
-}
-.tags {
-  display: flex;
-  gap: 5px;
-  max-width: 25%;
-}
-.tags span {
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-size: 12px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .switch {
   border: none;
@@ -693,50 +666,6 @@ footer {
 .preview {
   background: #f5f5fb;
   border-left: 1px solid var(--line);
-}
-.inbox {
-  display: grid;
-  grid-template-columns: 30% 1fr;
-  height: 72dvh;
-}
-.threadList,
-.history {
-  overflow: auto;
-  padding: 15px;
-}
-.threadList {
-  border-right: 1px solid var(--line);
-}
-.threadList button {
-  border: none;
-  width: 100%;
-  text-align: left;
-  justify-content: start;
-  margin-top: 6px;
-}
-.threadList span,
-.thread strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.thread {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  min-height: 0;
-  min-width: 0;
-}
-.history {
-  display: flex;
-  flex-direction: column-reverse;
-  gap: 18px;
-  background: #fafafc;
-}
-.thread form {
-  padding: 17px;
-  border-top: 1px solid var(--line);
-}
-.thread form small {
-  margin-top: 8px;
 }
 .bubble {
   border: 1px solid var(--line);
@@ -880,43 +809,13 @@ footer {
     align-items: flex-start;
     padding: 18px;
   }
-  .toolbar .primary {
-    width: 100%;
-    margin: 0;
-  }
   .ruleRow {
     padding: 16px 12px;
     gap: 9px;
   }
-  .ruleRow > .tags,
-  .ruleRow > small {
-    display: none;
-  }
-  .ruleRow .icon {
-    padding: 5px;
-  }
   .builder,
-  .pair,
-  .inbox {
+  .pair {
     grid-template-columns: 1fr;
-  }
-  .inbox {
-    height: 78dvh;
-    grid-template-rows: auto 1fr;
-  }
-  .threadList {
-    display: flex;
-    max-height: 86px;
-    padding: 8px;
-    border-bottom: 1px solid var(--line);
-  }
-  .threadList input {
-    display: none;
-  }
-  .threadList button {
-    flex-shrink: 0;
-    width: 170px;
-    margin: 0;
   }
   header,
   footer,
@@ -932,14 +831,6 @@ footer {
   }
   .connect {
     padding: 19px;
-  }
-  .inbox header {
-    padding: 12px;
-    gap: 3px;
-  }
-  .inbox header button {
-    padding: 8px;
-    font-size: 12px;
   }
   input,
   textarea,
@@ -1058,25 +949,10 @@ footer {
 .templates + .toolbar {
   margin-top: 16px;
 }
-.toolbar h2 {
-  margin-right: auto;
-}
 .toolbar .search {
   max-width: 275px;
 }
 /* Name block: the name clamps to two lines, status chips sit under it. */
-.ruleName {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.ruleState {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 4px 0 2px;
-}
 .chip {
   font-size: 12px;
   font-weight: 560;
@@ -1537,40 +1413,6 @@ button.skip:disabled {
     }
   }
 }
-.contactSearch {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.contacts .snippet {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: inherit;
-  margin: 3px 0;
-}
-.contacts button > span:last-child {
-  min-width: 0;
-}
-.contacts .provider {
-  flex-shrink: 0;
-}
-.inbox .threadList {
-  min-height: 0;
-}
-.inbox .threadList,
-.inbox .history {
-  overscroll-behavior: contain;
-}
-.inbox .empty {
-  align-content: center;
-}
-.thread .grow {
-  overflow-wrap: anywhere;
-}
-.thread header button {
-  flex-shrink: 0;
-}
 @media (min-width: 951px) {
   nav {
     position: sticky;
@@ -1582,9 +1424,6 @@ button.skip:disabled {
 @media (max-width: 1100px) {
   .toolbar {
     gap: 10px;
-  }
-  .toolbar h2 {
-    width: 100%;
   }
   .toolbar .search {
     max-width: none;
@@ -1654,41 +1493,6 @@ button.skip:disabled {
     order: -1;
     width: 100%;
     text-align: right;
-  }
-  .inbox {
-    grid-template-columns: minmax(0, 1fr);
-    height: max(540px, 76dvh);
-  }
-  .inbox .threadList {
-    display: block;
-    max-height: none;
-    overflow: hidden;
-  }
-  .threadList .contactSearch {
-    grid-template-columns: 1fr 1fr;
-    margin: 0;
-  }
-  .threadList .contactSearch input {
-    display: block;
-  }
-  .contacts {
-    display: flex;
-    gap: 4px;
-    overflow: auto;
-    margin-top: 6px;
-  }
-  .contacts button {
-    width: 165px;
-    padding: 8px;
-  }
-  .contacts .snippet {
-    display: none;
-  }
-  .inbox .empty {
-    padding: 20px;
-  }
-  .thread form {
-    padding: 12px;
   }
   /* The bottom is where every screen's own buttons are. */
   /* It goes by itself, and taps reach what is under it. */
@@ -2325,73 +2129,6 @@ button.kwText:hover {
 .ruleRow {
   flex-wrap: wrap;
 }
-.ruleStats {
-  flex-basis: 100%;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 4px 12px;
-}
-.statsRange {
-  grid-column: 1 / -1;
-  color: var(--sub);
-  font-size: 12px;
-}
-.statsStrip {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 0;
-  border: 1px solid #eef0f5;
-  border-radius: 12px;
-  background: #fafbfd;
-}
-.statsStrip div {
-  display: flex;
-  flex-direction: column-reverse;
-  justify-content: flex-end;
-  gap: 2px;
-  padding: 10px 12px;
-  min-width: 0;
-}
-.statsStrip div + div {
-  border-inline-start: 1px solid #eef0f5;
-}
-.statsStrip dd {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 680;
-  line-height: 1.2;
-}
-.statsStrip dt {
-  color: var(--sub);
-  font-size: 12px;
-}
-.statsStrip em {
-  font-style: normal;
-  font-weight: 620;
-  color: #0b775b;
-}
-.statsNone {
-  color: var(--sub);
-  font-size: 13px;
-  padding: 10px 12px;
-  border: 1px solid #eef0f5;
-  border-radius: 12px;
-  background: #fafbfd;
-  min-height: 40px;
-}
-.statsOpen {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 44px;
-  padding: 0 12px 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: white;
-  font-weight: 560;
-  white-space: nowrap;
-}
 .statsPanel {
   display: grid;
   gap: 22px;
@@ -2561,9 +2298,6 @@ h3 + .statsNote {
 @media (max-width: 735px) {
   .statsPanel {
     padding: 14px 16px 20px;
-  }
-  .statsStrip div {
-    padding: 8px 10px;
   }
 }
 
@@ -3342,24 +3076,10 @@ body:has(> .savedSheet[open]) {
   background: #c53030;
 }
 /* A Hebrew name stays next to its icon. */
-.ruleName {
-  text-align: left;
-}
-.rowWords,
 .stepTab .brief {
   display: none;
 }
 /* Small controls with a finger-sized area around them. */
-.ruleRow > .switch,
-.ruleRow > .icon {
-  position: relative;
-}
-.ruleRow > .switch::after,
-.ruleRow > .icon::after {
-  content: '';
-  position: absolute;
-  inset: -11px -4px;
-}
 .activityRow {
   width: 100%;
   border: 0;
@@ -3380,21 +3100,9 @@ body:has(> .savedSheet[open]) {
   color: inherit;
   text-align: left;
 }
-.thread form .line {
-  align-items: flex-end;
-}
-.thread form textarea {
-  flex: 1;
-  min-height: 44px;
-  max-height: 132px;
-  resize: none;
-}
 @media (max-width: 735px) {
   .toast button {
     display: none;
-  }
-  .rowWords {
-    display: inline;
   }
 }
 @media (max-width: 380px) {
@@ -3404,4 +3112,426 @@ body:has(> .savedSheet[open]) {
   .stepTab[aria-current='step'] .brief {
     display: inline;
   }
+}
+
+/* Page title with its button. */
+.pageTop {
+  min-height: 44px;
+}
+.pageTop .line {
+  gap: 6px;
+}
+.pageTop .primary {
+  min-height: 44px;
+  padding: 0 16px 0 12px;
+  gap: 6px;
+}
+.menu button {
+  position: relative;
+}
+.menu em {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: white;
+  font:
+    600 11px/18px 'Inter Variable',
+    sans-serif;
+  text-align: center;
+  margin-inline-start: auto;
+}
+.soon {
+  color: #b42318;
+  font-weight: 600;
+}
+/* Automations: a photo, three lines, the switch. */
+.autoList h2 {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--sub);
+  margin-bottom: 2px;
+}
+.autoRow {
+  gap: 4px;
+  padding: 0;
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.ruleRow.autoRow + .autoRow {
+  border-top: 0;
+}
+.autoOpen {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+.autoOpen:hover {
+  background: none;
+}
+.autoOpen > span:last-child {
+  display: grid;
+  gap: 1px;
+}
+.autoOpen > span:last-child > span,
+.autoOpen b bdi {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sub);
+}
+.autoOpen b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.autoOpen b bdi,
+.autoOpen > span:last-child > span bdi {
+  color: #202139;
+}
+.autoOpen .chip {
+  flex: none;
+}
+.autoOpen .provider,
+.autoWho .provider {
+  justify-self: center;
+}
+.autoRow.off .recPhoto,
+.autoRow.off .provider {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.autoRow .icon {
+  width: 44px;
+  height: 44px;
+}
+.autoRow .switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  margin-inline: 8px 0;
+}
+.autoRow .switch i {
+  width: 20px;
+  height: 20px;
+}
+.autoRow .switch::after {
+  content: '';
+  position: absolute;
+  inset: -17px -8px;
+}
+.autoWho {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+.autoWho h2 {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.autoWho p {
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.autoBars {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0;
+}
+.autoBars div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+}
+.autoBars dd {
+  margin: 0;
+  font-weight: 600;
+}
+.autoBars i {
+  grid-column: 1 / -1;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.savedBody > .primary {
+  min-height: 48px;
+}
+.sheetRows {
+  display: grid;
+}
+.sheetRows > * {
+  min-height: 50px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  justify-content: space-between;
+  text-align: start;
+}
+.sheetRows > * + * {
+  border-top: 1px solid var(--line);
+}
+.sheetRows > p {
+  display: flex;
+  align-items: center;
+  color: var(--sub);
+}
+.sheetRows .bad {
+  color: #b42318;
+}
+/* Inbox: who waits, then one chat. */
+.inbox {
+  display: grid;
+  grid-template-columns: minmax(260px, 34%) minmax(0, 1fr);
+  height: calc(100dvh - 180px);
+  min-height: 460px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.people {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 4px 16px 0;
+  border-inline-end: 1px solid var(--line);
+}
+.contacts {
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-inline: -16px;
+}
+.contacts button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 13px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+.contacts button.selected {
+  background: #efedff;
+  color: inherit;
+}
+.contacts b {
+  font-size: 15.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contacts time {
+  align-self: center;
+  font-size: 13px;
+  color: var(--sub);
+}
+.contacts .snippet,
+.contacts small {
+  grid-column: 1 / -1;
+}
+.contacts .snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  min-height: 1.4em;
+  color: var(--sub);
+}
+.contacts .waits .snippet {
+  color: inherit;
+}
+.thread {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+}
+.thread header {
+  gap: 4px;
+  padding: 8px 8px 8px 16px;
+  min-height: 60px;
+}
+.thread header .icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.thread header strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.history {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  background: #f8f9fc;
+}
+/* A short chat sits at the bottom, next to the field. */
+.history > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-top: auto;
+}
+.history .bubble {
+  margin: 0;
+  font-size: 15px;
+  border-radius: 18px;
+}
+.history .bubble.sent,
+.history .bubble.auto,
+.history .ours {
+  align-self: flex-end;
+}
+.history .bubble.auto {
+  background: #e7e3ff;
+  border-color: transparent;
+}
+.bubbleButton {
+  display: block;
+  text-align: center;
+  font-weight: 600;
+  color: var(--accent);
+  border-top: 1px solid #cfc7fb;
+  margin: 9px -14px -11px;
+  padding: 9px 14px;
+}
+.bubbleButton + .bubbleButton {
+  margin-top: 11px;
+}
+.history small {
+  margin: 3px 4px 12px;
+  max-width: 88%;
+}
+.history .ours {
+  text-align: end;
+}
+.chatNote {
+  align-self: center;
+  font-size: 12.5px;
+  color: var(--sub);
+  margin: 4px 0 12px;
+}
+.thread form {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: white;
+}
+.thread form > p {
+  color: var(--sub);
+  padding: 6px 4px 0;
+}
+.thread form .spread {
+  padding-inline: 4px;
+}
+.thread form .text {
+  flex: none;
+}
+.write {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: end;
+  gap: 6px;
+}
+.write button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+.write textarea {
+  min-height: 44px;
+  max-height: 132px;
+  resize: none;
+  font-size: 16px;
+  border-radius: 14px;
+}
+@media (max-width: 735px) {
+  .wideOnly,
+  .autoRow > .icon {
+    display: none;
+  }
+  .menu em {
+    position: absolute;
+    top: 2px;
+    left: calc(50% + 6px);
+    margin: 0;
+  }
+  .inbox {
+    display: block;
+    height: auto;
+    min-height: 0;
+    border: 0;
+    background: none;
+    border-radius: 0;
+  }
+  .people {
+    border: 0;
+    padding: 0;
+  }
+  .contacts {
+    margin-inline: 0;
+  }
+  .contacts button {
+    padding-inline: 0;
+  }
+  .thread.full {
+    position: fixed;
+    inset: 0;
+    height: 100dvh;
+    z-index: 2;
+    background: white;
+  }
+  .thread.full header {
+    padding-inline: 8px;
+  }
+  body:has(.thread.full) {
+    overflow: hidden;
+  }
+  /* Covered by the chat: not there for the keyboard or a screen reader either. */
+  #root:has(.thread.full) {
+    visibility: hidden;
+  }
+  #root .thread.full,
+  #root .busy,
+  #root .toast {
+    visibility: visible;
+  }
+  /* The one button a message has on a phone. */
+  .toast .undo {
+    display: block;
+    pointer-events: auto;
+    min-height: 44px;
+    margin-block: -15px;
+  }
+}
+
+.thread:focus,
+.pageTop h1:focus {
+  outline: none;
 }

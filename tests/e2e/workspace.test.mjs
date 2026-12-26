@@ -5,7 +5,9 @@ import { browserApp, origin, secret } from './browser.mjs'
 
 test('Private workspace in Chromium', async (t) => {
   const { email, page, seen, handler, request, settle, event, recovery, sql } = await browserApp(t)
-  const btn = (name) => page.getByRole('button', { name, exact: true })
+  // The Inbox button carries how many wait.
+  const btn = (name) =>
+    page.getByRole('button', name === 'Inbox' ? { name: /^Inbox/ } : { name, exact: true })
   const click = async (name) => {
     await btn(name).click()
     await settle()
@@ -357,7 +359,11 @@ test('Private workspace in Chromium', async (t) => {
       ])
       await click('Refresh')
       await click('Inbox')
-      assert.ok(await page.getByPlaceholder('They need to message you first').isDisabled())
+      await click('Everyone')
+      await visible('They only commented. You can write here once they send you a message.')
+      assert.ok(
+        (await page.getByText('They only commented.').isVisible()) && !(await btn('Send reply').count()),
+      )
       await event('instagram', {
         object: 'instagram',
         entry: [
@@ -375,11 +381,10 @@ test('Private workspace in Chromium', async (t) => {
         ],
       })
       await click('Refresh')
-      await page.getByPlaceholder('Write a private message').fill('Check the map')
+      await page.getByLabel('Your reply').fill('Check the map')
       await click('Send reply')
-      await btn('Resume').waitFor()
+      await visible('Automations won’t answer their messages for 5 minutes.')
       assert.equal(seen.sends.at(-1).recipient.id, '22')
-      await click('Resume')
     },
   )
   await t.test('TikTok DM sends to the conversation, comment scan only imports history', async () => {
@@ -459,8 +464,9 @@ test('Private workspace in Chromium', async (t) => {
   })
   await t.test('An erased contact cannot pass a draft to another conversation', async () => {
     await click('Inbox')
+    await click('Everyone')
     await page.locator('.contacts button').filter({ hasText: 'guest' }).click()
-    await page.getByPlaceholder('Write a private message').fill('Draft just for this person')
+    await page.getByLabel('Your reply').fill('Draft just for this person')
     const thread = (await (await request('workspace')).json()).threads.find(
       (x) => x.channel === 'tiktok',
     )
@@ -469,7 +475,7 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Select a conversation')
     assert.equal(await btn('Send reply').count(), 0)
     await page.locator('.contacts button').filter({ hasText: 'reader' }).first().click()
-    assert.equal(await page.getByPlaceholder('Write a private message').inputValue(), '')
+    assert.equal(await page.getByLabel('Your reply').inputValue(), '')
     assert.equal(seen.sends.length, 4)
   })
   await t.test('Facebook Page consent and user-initiated Messenger reply', async () => {
@@ -732,29 +738,31 @@ test('Private workspace in Chromium', async (t) => {
     await visible('Link sent · Clicked · Spring guide')
     await visible('Follow message · Spring guide')
     await click('Inbox')
+    await click('Everyone')
     await page.locator('.contacts button').filter({ hasText: 'noa.hikes' }).first().click()
-    await visible('Opening message · Sent')
+    await page.locator('.bubbleButton', { hasText: 'Send me the guide' }).first().waitFor()
     await visible('Tapped “Send me the guide”')
     // The public reply went under the comment, from the saved versions, and only once.
     assert.equal(seen.publicReplies.length, 2)
     assert.ok(rule.public_replies.includes(seen.publicReplies.at(-1)))
     // Stats: the row's three numbers, then the step-by-step panel.
     await click('Automations')
-    const strip = page.locator('.ruleRow').filter({ hasText: 'Spring guide' }).locator('.statsStrip')
-    await strip.getByText('clicked · 100%').waitFor()
-    assert.deepEqual(await strip.locator('dd').allTextContents(), ['1', '1', '1'])
+    const row = page.locator('.ruleRow').filter({ hasText: 'Spring guide' })
+    await row.getByText('1 comment, 1 DM, 1 click').waitFor()
     // An automation that never ran says so, rather than an empty box.
     await page
       .locator('.ruleRow')
       .filter({ hasText: 'TikTok map' })
-      .getByText('No messages in the last 30 days')
+      .getByText('No messages in 30 days')
       .waitFor()
     if (process.env.SCREENSHOTS)
       for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 900 })
         await page.screenshot({ path: process.env.SCREENSHOTS + '/stats-list-' + width + '.png' })
       }
-    await click('Stats for Spring guide')
+    await row.locator('.autoOpen').click()
+    assert.deepEqual(await page.locator('.autoBars dd').allTextContents(), ['1', '1', '1'])
+    await click('All stats')
     await visible('Step by step')
     if (process.env.SCREENSHOTS)
       for (const width of [390, 1280]) {
@@ -1360,10 +1368,11 @@ test('Private workspace in Chromium', async (t) => {
     await page.reload()
     await click('Automations')
     const row = page.locator('.ruleRow').filter({ hasText: 'Thanks everyone' })
-    await row.getByText('got a reply').waitFor()
-    assert.deepEqual(await row.locator('.statsStrip dd').allTextContents(), ['1', '1', '—'])
+    await row.getByText('1 comment, 1 reply').waitFor()
     await shot('comment-only-list')
-    await click('Stats for Thanks everyone')
+    await row.locator('.autoOpen').click()
+    assert.deepEqual(await page.locator('.autoBars dt').allTextContents(), ['Commented', 'Got a reply'])
+    await click('All stats')
     await visible('to their comment')
     await shot('comment-only-stats')
     await click('Close')

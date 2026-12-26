@@ -1,4 +1,5 @@
-import { useRef, useEffect, type ReactNode } from 'react'
+import { useRef, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { CheckCircle2, X } from 'lucide-react'
 import type { Rule, Channel } from '../supabase/functions/mychats/engine.ts'
 
@@ -31,6 +32,14 @@ export type Thread = {
   paused: boolean
   stopped: boolean
   updated: string
+  // Missing while the server is older than this app.
+  // What the owner has dealt with, up to here.
+  handled?: string | null
+  // The owner is chatting with them until then: automations leave their messages alone.
+  quiet_until?: string | null
+  // The last thing they wrote that nobody answered, while a reply is still allowed.
+  asked?: string | null
+  last?: { kind: string; body: string | null; reply: string | null; status: string; at: string } | null
 }
 export type Item = {
   // 'public': the reply went under the comment, not in a DM.
@@ -51,6 +60,7 @@ export type Item = {
   step: 'open' | 'follow' | 'again' | 'final' | 'gate' | 'remind' | 'nudge' | null
   // Someone opened one of this message's tracked links.
   clicked?: boolean
+  message?: { buttons?: { title: string }[] } | null
 }
 // The step a reply belongs to, in the person's path through an automation.
 export const stepNames: Record<NonNullable<Item['step']>, string> = {
@@ -129,6 +139,8 @@ export type Workspace = {
   connections: Link[]
   threads: Thread[]
   events: Item[]
+  // How many people wait for an answer, on every page.
+  waiting?: number
   // Missing while the server is older than this app.
   settings?: { reply_window_hours: number }
   batches?: Batch[]
@@ -171,7 +183,8 @@ export const why = (reason: string | null, kind = '') => {
   if (code) return 'Refused (code ' + code + '). If this repeats, check the connection in Channels'
   return reason === 'No matching rule' ? 'No automation for this' : (reason ?? '')
 }
-export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
+// `undo` puts an Undo button on the message.
+export type Task = (action: () => Promise<void>, success?: string, undo?: () => void) => Promise<void>
 export const date = (s: string) =>
   new Date(s).toLocaleString('en-GB', {
     day: 'numeric',
@@ -444,6 +457,46 @@ export function Dialog({
         {children}
       </div>
     </div>
+  )
+}
+// A panel from the bottom on a phone, in the middle on a computer. `plain`: the content has
+// its own heading.
+export function Sheet({
+  title,
+  close,
+  plain,
+  children,
+}: {
+  title: string
+  close: () => void
+  plain?: boolean
+  children: ReactNode
+}) {
+  const box = useRef<HTMLDialogElement>(null)
+  useBack(true, close)
+  useLayoutEffect(() => {
+    const d = box.current
+    d?.showModal()
+    // Closed before it goes, so focus returns to what opened it.
+    return () => d?.close()
+  }, [])
+  return createPortal(
+    <dialog
+      ref={box}
+      className="savedSheet"
+      aria-label={title}
+      onClose={close}
+      onClick={(e) => e.target === box.current && box.current.close()}
+    >
+      <div className="savedHead">
+        {plain ? <span /> : <h2>{title}</h2>}
+        <button className="icon" aria-label="Close" onClick={() => box.current?.close()}>
+          <X size={20} />
+        </button>
+      </div>
+      <div className="savedBody">{children}</div>
+    </dialog>,
+    document.body,
   )
 }
 export function Status({

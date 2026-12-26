@@ -10,6 +10,7 @@ import {
   ArrowRight,
   SlidersHorizontal,
   Pencil,
+  RefreshCw,
   Check,
 } from 'lucide-react'
 import {
@@ -25,8 +26,9 @@ import {
 import { api, Dialog, Empty, Icon, names, usable, type Task, type Workspace } from './shared'
 import { flowOf, problem as stepsProblem, stepsOf, StepsEditor, StepsPreview, type Flow } from './Steps'
 import { alsoCatches, Chips, dedupe } from './Chips'
-import { RuleStrip, StatsDialog, useOverview } from './Stats'
-import { TEMPLATES, TemplatePicker } from './Templates'
+import { RuleRow, RuleSheet, usePhotos } from './RuleList'
+import { StatsDialog, useOverview } from './Stats'
+import { copyOf, TEMPLATES, TemplatePicker } from './Templates'
 import {
   ONLY_DEFAULTS,
   OnlyPublicCard,
@@ -932,6 +934,7 @@ export default function Rules({
   setup,
   starter,
   editing,
+  refresh,
 }: {
   ws: Workspace
   run: Task
@@ -939,6 +942,7 @@ export default function Rules({
   starter?: Channel
   // The automation to open, by id.
   editing?: string
+  refresh: () => void
 }) {
   const [edit, set] = useState<Rule | null>(starter ? draft(starter) : null)
   // The template picker, open on this template ('' for the first); and where the editor's rule came from.
@@ -948,12 +952,43 @@ export default function Rules({
     setOrigin(from)
     set(r)
   }
+  // Opened for a change, with what was not published yet.
+  const change = (r: Workspace['rules'][number]) => open(r.draft ? { ...r, ...r.draft } : r)
   const [stats, showStats] = useState<Rule | null>(null)
+  // The automation whose panel is open.
+  const [looking, look] = useState('')
+  const looked = ws.rules.find((r) => r.id === looking)
+  const photos = usePhotos(ws)
+  const many = new Set(ws.rules.map((r) => r.channel)).size > 1
+  const latest = useRef(ws.rules)
+  latest.current = ws.rules
+  function toggle(r: Workspace['rules'][number]) {
+    if (!r.enabled && !connected.some((c) => c.channel === r.channel)) return setup(r.channel)
+    if (
+      !r.enabled &&
+      !confirm(['Turn on ' + r.name + '?', ask(r), clash(r, ws.rules)].filter(Boolean).join('\n\n'))
+    )
+      return
+    const set = (enabled: boolean) => async () => {
+      // Every change gives it a new revision.
+      const revision = latest.current.find((x) => x.id === r.id)?.revision ?? r.revision
+      await api('toggle', { id: r.id, revision, enabled })
+    }
+    if (r.enabled)
+      void run(
+        set(false),
+        'Turned off. It answers nobody until you turn it on.',
+        () => void run(set(true), 'Automation is on.'),
+      )
+    else void run(set(true), 'Automation is on.')
+  }
   useEffect(() => {
     const r = editing && ws.rules.find((x) => x.id === editing)
-    if (r) open(r.draft ? { ...r, ...r.draft } : r)
+    if (r) change(r)
   }, [editing])
   const overview = useOverview(ws.rules)
+  const numbers = (id: string) =>
+    overview && (overview[id] ?? { id, commented: 0, dm: 0, replied: 0, clicked: 0 })
   const [search, find] = useState('')
   const [filter, select] = useState('')
   const list = ws.rules.filter(
@@ -968,6 +1003,22 @@ export default function Rules({
   const defaultChannel = (filter as Channel) || preferred
   return (
     <div className="stack">
+      <div className="line spread pageTop">
+        <h1>Automations</h1>
+        <div className="line">
+          <button className="icon wideOnly" aria-label="Refresh" onClick={refresh}>
+            <RefreshCw size={18} />
+          </button>
+          <button
+            className={connected.length ? 'primary' : ''}
+            aria-label="New automation"
+            onClick={() => pickFrom('')}
+          >
+            <Plus size={18} />
+            New
+          </button>
+        </div>
+      </div>
       {!connected.length && (
         <div className="callout">
           <div>
@@ -995,134 +1046,92 @@ export default function Rules({
           </div>
         </>
       )}
-      <div className="line toolbar">
-        <h2>My automations</h2>
-        <div className="search">
-          <Search size={17} />
-          <input
-            type="search"
-            aria-label="Search automations"
-            placeholder="Search"
-            value={search}
-            onChange={(e) => find(e.target.value)}
-          />
+      {(ws.rules.length > 6 || many) && (
+        <div className="line toolbar">
+          <div className="search">
+            <Search size={17} />
+            <input
+              type="search"
+              dir="auto"
+              aria-label="Search automations"
+              placeholder="Name or word"
+              value={search}
+              onChange={(e) => find(e.target.value)}
+            />
+          </div>
+          {many && (
+            <select aria-label="Filter channel" value={filter} onChange={(e) => select(e.target.value)}>
+              <option value="">All channels</option>
+              {channels.map((c) => (
+                <option key={c} value={c}>
+                  {names[c]}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
-        <select aria-label="Filter channel" value={filter} onChange={(e) => select(e.target.value)}>
-          <option value="">All channels</option>
-          {channels.map((c) => (
-            <option key={c} value={c}>
-              {names[c]}
-            </option>
-          ))}
-        </select>
-        <button className={connected.length ? 'primary' : ''} onClick={() => pickFrom('')}>
-          <Plus size={18} />
-          New automation
-        </button>
-      </div>
-      <section className="panel">
-        {!list.length ? (
-          <Empty
-            icon={<Workflow />}
-            title={ws.rules.length ? 'No matching automations' : 'No saved automations'}
-          >
-            <p>
-              {ws.rules.length
-                ? 'Try another search or channel.'
-                : 'Save a draft to test and enable it here.'}
-            </p>
-          </Empty>
-        ) : (
-          list.map((r) => (
-            <div key={r.id} className="ruleRow">
-              <Icon channel={r.channel} />
-              <button className="textButton" onClick={() => open(r.draft ? { ...r, ...r.draft } : r)}>
-                <b dir="auto" className="ruleName">
-                  {r.name}
-                </b>
-                <span className="ruleState">
-                  <span className={'chip' + (r.enabled ? ' on' : '')}>{r.enabled ? 'Live' : 'Off'}</span>
-                  {r.draft && (
-                    <span className="chip draft" title="Unpublished changes">
-                      Draft
-                    </span>
-                  )}
-                </span>
-                <small>
-                  {r.trigger === 'dm' ? 'Direct message' : r.media ? 'One post' : 'All posts'}
-                  {publicOnly(r) && ' · Public reply only'}
-                  {r.priority !== 50 && ' · Priority ' + r.priority}
-                  {/* A phone has no room for the word tags. */}
-                  <span className="rowWords">
-                    {' · '}
-                    <bdi>
-                      {r.mode === 'any'
-                        ? r.trigger === 'dm'
-                          ? 'Any message'
-                          : 'Any comment'
-                        : r.keywords.slice(0, 3).join(', ')}
-                    </bdi>
-                  </span>
-                </small>
-              </button>
-              <div className="tags">
-                {r.mode === 'any' && <span>Any {r.trigger === 'dm' ? 'message' : 'comment'}</span>}
-                {r.keywords.slice(0, 3).map((k, i) => (
-                  <span key={i} dir="auto">
-                    {k}
-                  </span>
+      )}
+      {!list.length ? (
+        <Empty
+          icon={<Workflow />}
+          title={ws.rules.length ? 'No matching automations' : 'No saved automations'}
+        >
+          <p>
+            {ws.rules.length
+              ? 'Try another search or channel.'
+              : 'Save a draft to test and enable it here.'}
+          </p>
+        </Empty>
+      ) : (
+        [true, false].map((on) => {
+          const rows = list.filter((r) => !!r.enabled === on)
+          return (
+            !!rows.length && (
+              <section key={String(on)} className="autoList">
+                <h2>{on ? 'On, last 30 days' : 'Off'}</h2>
+                {rows.map((r) => (
+                  <RuleRow
+                    key={r.id}
+                    rule={r}
+                    o={numbers(r.id)}
+                    photo={photos[r.media]}
+                    open={() => look(r.id)}
+                    edit={() => change(r)}
+                    toggle={() => toggle(r)}
+                  />
                 ))}
-              </div>
-              <button
-                className="icon"
-                aria-label="Edit"
-                onClick={() => open(r.draft ? { ...r, ...r.draft } : r)}
-              >
-                <Pencil size={16} />
-              </button>
-              <button
-                role="switch"
-                aria-label={'Enable ' + r.name}
-                aria-checked={!!r.enabled}
-                className="switch"
-                onClick={() => {
-                  if (!r.enabled && !connected.some((c) => c.channel === r.channel)) {
-                    setup(r.channel)
-                    return
-                  }
-                  if (
-                    !r.enabled &&
-                    !confirm(
-                      ['Turn on ' + r.name + '?', ask(r), clash(r, ws.rules)]
-                        .filter(Boolean)
-                        .join('\n\n'),
-                    )
-                  )
-                    return
-                  void run(
-                    async () => {
-                      await api('toggle', { id: r.id, revision: r.revision, enabled: !r.enabled })
-                    },
-                    r.enabled
-                      ? 'Turned off. It answers nobody until you turn it on.'
-                      : 'Automation is on.',
-                  )
-                }}
-              >
-                <i />
-              </button>
-              <RuleStrip
-                rule={r}
-                o={
-                  overview &&
-                  (overview[r.id] ?? { id: r.id, commented: 0, dm: 0, replied: 0, clicked: 0 })
-                }
-                open={() => showStats(r)}
-              />
-            </div>
-          ))
-        )}
-      </section>
+              </section>
+            )
+          )
+        })
+      )}
+      {looked && (
+        <RuleSheet
+          rule={looked}
+          o={numbers(looked.id)}
+          photo={photos[looked.media]}
+          close={() => look('')}
+          edit={() => {
+            look('')
+            change(looked)
+          }}
+          stats={() => {
+            look('')
+            showStats(looked)
+          }}
+          copy={() => {
+            look('')
+            open(copyOf(looked), 'Copied from “' + looked.name + '”.')
+          }}
+          remove={() => {
+            if (!confirm('Delete this automation?')) return
+            look('')
+            void run(async () => {
+              await api('delete', { id: looked.id, revision: looked.revision })
+            }, 'Automation deleted.')
+          }}
+        />
+      )}
       {stats && <StatsDialog rule={stats} close={() => showStats(null)} />}
       {picking !== null && (
         <TemplatePicker
