@@ -258,6 +258,7 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     await click('No answer needed')
     await chat.waitFor({ state: 'detached' })
     assert.equal(await row.count(), 0)
+    assert.equal(await focused(), 'Inbox')
     await click('Undo')
     await row.waitFor()
     // An answer takes them off too, and opens nothing else.

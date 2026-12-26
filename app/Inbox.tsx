@@ -212,7 +212,11 @@ export function Inbox({
     to?.focus({ preventScroll: true })
   }, [phone, t?.id])
   // After the open one is gone from the list.
-  const next = (id: string) => pick(phone ? '' : (list.find((x) => x.id !== id)?.id ?? ''))
+  function next(id: string) {
+    // Their row is about to go, so focus goes to the title.
+    if (covered.current) covered.current = 'gone'
+    pick(phone ? '' : (list.find((x) => x.id !== id)?.id ?? ''))
+  }
   return (
     <div className="stack" ref={page}>
       <div className="line spread pageTop">

@@ -510,9 +510,19 @@ async function claim(lateAfter: number, catchUp: boolean) {
       reason = '24-hour window closed'
     if (event.kind === 'followup' && !reason && +(thread.quiet_until ?? 0) > Date.now())
       reason = 'You were chatting'
-    // It waited (a limit, a retry), and meanwhile the owner answered this message.
-    if (event.kind === 'dm' && !event.batch && !reason && +event.occurred <= +(thread.handled ?? 0))
-      reason = 'You were chatting'
+    // It waited (a limit, a retry), and meanwhile the owner answered this message by hand. Not
+    // a typed button title: like a tap it always goes on (only those have steps under way).
+    let replaced = false
+    if (event.kind === 'dm' && !event.batch && !reason) {
+      const [by] = await tx`select 1 from mychats.events e join mychats.threads t on t.id=e.thread
+        where e.id=${event.id} and e.occurred <= t.handled
+          and exists(select 1 from mychats.events m where m.thread=e.thread and m.kind='manual'
+            and m.created > e.created and m.status not in ('failed','skipped'))
+          and not (e.step in ('gate','final') and exists(select 1 from mychats.flows f
+            where f.thread=e.thread and f.rule_id=e.rule_id))`
+      replaced = !!by
+      if (replaced) reason = 'You were chatting'
+    }
     if (automatic && !event.batch && !reason) {
       const [live] =
         await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`
@@ -553,9 +563,9 @@ async function claim(lateAfter: number, catchUp: boolean) {
     }
     if (reason) {
       // A follow-up or public reply that is not sent needs no review: it was only ever a maybe.
-      if (event.kind === 'followup' || quietPublic(event))
+      if (event.kind === 'followup' || quietPublic(event) || replaced)
         await tx`update mychats.events set status='skipped',reason=${reason},outcome='resolved',
-          review_note=${(event.kind !== 'followup' ? 'Public reply: ' : 'Follow-up: ') + reason},finished=now() where id=${event.id}`
+          review_note=${(replaced ? 'Message: ' : event.kind !== 'followup' ? 'Public reply: ' : 'Follow-up: ') + reason},finished=now() where id=${event.id}`
       else await tx`update mychats.events set status='skipped',reason=${reason} where id=${event.id}`
       return false
     }

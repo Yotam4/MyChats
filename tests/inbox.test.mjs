@@ -162,6 +162,31 @@ test('inbox: who waits, and automations after a reply by hand', async (t) => {
     ['It costs 5'],
   )
   assert.equal((await one('7')).asked, null)
+  assert.equal(
+    (await sql`select outcome from mychats.events where thread=${seven.id} and body='prices'`)[0]
+      .outcome,
+    'resolved',
+  )
+  // "No answer needed" is no answer: what an automation has in the queue still goes out.
+  await ingest([ev('9', 'dm', 'hello there'), ev('9', 'dm', 'prices')])
+  const nine = await one('9')
+  await api('handled', { id: nine.id, at: nine.last_dm })
+  await settle()
+  assert.equal(
+    (await sql`select status from mychats.events where thread=${nine.id} and body='prices'`)[0].status,
+    'accepted',
+  )
+  // A typed button title goes on, like the tap it stands for.
+  await ingest([ev('10', 'dm', 'I followed')])
+  const ten = await one('10')
+  await sql`insert into mychats.flows(thread,rule_id,stage) values(${ten.id},${moon.id},'done')`
+  await sql`update mychats.events set status='queued',reason=null,step='final',reply='The link',rule_id=${moon.id} where thread=${ten.id}`
+  await api('manual', { id: ten.id, reply: 'Thanks', request: randomUUID(), seen: ten.last_dm })
+  await settle()
+  assert.equal(
+    (await sql`select status from mychats.events where thread=${ten.id} and kind='dm'`)[0].status,
+    'accepted',
+  )
   // A DM Instagram refused: the list must not say it was answered.
   refuse = true
   await ingest([ev('8', 'comment', 'moon', '93')])

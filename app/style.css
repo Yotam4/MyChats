@@ -3518,6 +3518,7 @@ body:has(> .savedSheet[open]) {
     visibility: hidden;
   }
   #root .thread.full,
+  #root .busy,
   #root .toast {
     visibility: visible;
   }

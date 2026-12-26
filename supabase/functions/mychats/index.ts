@@ -461,7 +461,7 @@ const contact = () => sql`t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.
   t.quiet_until,${asked()} as asked,
   (select json_build_object('kind',e.kind,'body',e.body,'reply',e.reply,'status',e.status,'at',e.occurred)
     from mychats.events e where e.thread=t.id and not (e.kind='followup' and e.reply is null)
-      and not (e.kind in ('followup','public') and e.status='skipped')
+      and not (e.kind in ('followup','public') and e.status in ('skipped','failed'))
       and not (e.batch is not null and e.status in ('held','skipped'))
     order by e.created desc,e.id desc limit 1) as last`
 const canAnswer = () => sql`(not t.stopped and t.last_dm > now() + interval '30 seconds'
