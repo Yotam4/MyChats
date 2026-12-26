@@ -224,7 +224,7 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                   void run(async () => {
                     await api('erase', { id: t.id })
                     set('')
-                    pick('')
+                    pick(list.find((x) => x.id !== t.id)?.id ?? '')
                   })
               }}
             >
@@ -280,6 +280,13 @@ export function Inbox({ ws, run, initial }: { ws: Workspace; run: Task; initial:
                 placeholder={open ? 'Write a private message' : 'They need to message you first'}
                 disabled={!open}
                 value={body}
+                // Enter sends where there is a real keyboard; on a phone it is a new line.
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+                  if (!window.matchMedia('(hover: hover)').matches) return
+                  e.preventDefault()
+                  if (body.trim()) e.currentTarget.form?.requestSubmit()
+                }}
                 onChange={(e) => {
                   pick(t.id)
                   set(e.target.value)

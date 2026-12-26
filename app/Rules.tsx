@@ -53,7 +53,7 @@ const fresh: Rule = {
 // What going live does, in one sentence, before it happens.
 function ask(r: Rule, caption = '') {
   const comment = r.trigger === 'comment'
-  const what = comment ? 'comment' : 'message'
+  const what = (comment ? 'comment' : 'message') + (r.mode === 'exact' ? ' that is exactly' : '')
   const words = r.keywords
     .slice(0, 3)
     .map((k) => '“' + k + '”')
@@ -61,7 +61,11 @@ function ask(r: Rule, caption = '') {
   return (
     (r.mode === 'any'
       ? 'Every ' + what
-      : 'Every ' + what + ' with ' + words + (r.keywords.length > 3 ? ' and more' : '')) +
+      : 'Every ' +
+        what +
+        (r.mode === 'exact' ? ' ' : ' with ') +
+        words +
+        (r.keywords.length > 3 ? ' and more' : '')) +
     (!comment
       ? ''
       : !r.media
@@ -406,7 +410,17 @@ function Editor({
         twice,
       ]
       if (!confirm(parts.filter(Boolean).join('\n\n'))) return
-    } else if (twice && !confirm('Publish anyway?\n\n' + twice)) return
+    } else if (next === 'publish') {
+      // A live one that would now answer more people says who, like going live does.
+      const now = ws.rules.find((x) => x.id === rule.id)
+      const wider =
+        now &&
+        (now.trigger !== rule.trigger ||
+          (!!now.media && !rule.media) ||
+          (now.mode !== 'any' && rule.mode === 'any'))
+      const parts = [wider && ask(rule, selected?.caption), twice].filter(Boolean)
+      if (parts.length && !confirm(['Publish these changes?', ...parts].join('\n\n'))) return
+    }
     void run(
       async () => {
         if (!any && !rule.keywords.length)
@@ -508,13 +522,15 @@ function Editor({
                       disabled={live}
                       title={live ? 'Turn the automation off to change its channel' : undefined}
                       value={r.channel}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        // The post goes with the old choice: ask for it again.
+                        place(false)
                         patch({
                           channel: e.target.value as Channel,
                           trigger: e.target.value === 'instagram' ? 'comment' : 'dm',
                           media: '',
                         })
-                      }
+                      }}
                     >
                       {channels.map((k) => (
                         <option key={k} value={k}>
@@ -528,7 +544,10 @@ function Editor({
                     <select
                       aria-label="When someone"
                       value={r.trigger}
-                      onChange={(e) => patch({ trigger: e.target.value as Rule['trigger'], media: '' })}
+                      onChange={(e) => {
+                        place(false)
+                        patch({ trigger: e.target.value as Rule['trigger'], media: '' })
+                      }}
                     >
                       {r.channel === 'instagram' && <option value="comment">Comments on a post</option>}
                       <option value="dm">Sends a DM</option>

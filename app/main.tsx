@@ -28,6 +28,7 @@ import {
   Icon,
   api,
   backClosed,
+  undoBack,
   merge,
   names,
   session,
@@ -73,7 +74,8 @@ const resetReturn =
     ? params.get('code')
     : null
 const invalidReset = isReset && !!(location.hash || location.search) && !resetReturn
-if (location.search || (location.hash && !landed)) history.replaceState({}, '', location.pathname)
+if (location.search || (location.hash && !landed))
+  history.replaceState({}, '', location.pathname + (params.has('state') && !isReset ? '#channels' : ''))
 // A reload starts with nothing open.
 else if (history.state?.layer) history.replaceState({}, '')
 function LoginForm({ run }: { run: Task }) {
@@ -290,17 +292,26 @@ function App() {
   const requestID = useRef(0)
   const summary = (p: Page) => p === 'Channels' || p === 'Automations'
   function go(p: Page, push = true) {
-    if (push && p !== activePage.current) window.history.pushState({}, '', '#' + p.toLowerCase())
+    if (push && p !== activePage.current)
+      // Leaving from something open: its entry becomes the new page's.
+      window.history[window.history.state?.layer ? 'replaceState' : 'pushState'](
+        {},
+        '',
+        '#' + p.toLowerCase(),
+      )
     activePage.current = p
     setPage(p)
   }
+  const nav = useRef(0)
   async function navigate(p: Page, push = true) {
-    // Back already changed the address: put it right when the page can't follow.
+    const mine = nav.current + 1
+    // Back already changed the address: return to it when the page can't follow.
     const stay = () => {
-      if (!push) window.history.replaceState({}, '', '#' + activePage.current.toLowerCase())
+      if (!push) undoBack()
     }
     if (summary(activePage.current) && !summary(p)) {
       if (running.current) return stay()
+      nav.current = mine
       running.current = true
       lock(true)
       try {
@@ -313,6 +324,9 @@ function App() {
         lock(false)
       }
     }
+    // They went on to another page while this one was loading.
+    if (nav.current > mine) return
+    nav.current = mine
     focusThread('')
     start(undefined)
     editRule('')
@@ -325,7 +339,7 @@ function App() {
   const [editing, editRule] = useState('')
   const followBack = useRef<() => void>(() => {})
   followBack.current = () => {
-    if (backClosed()) return
+    if (backClosed(running.current)) return
     const p = pageAt(location.hash) ?? 'Automations'
     if (p !== activePage.current) void navigate(p, false)
   }
@@ -514,6 +528,7 @@ function App() {
                 select={select}
                 create={() => {
                   start(channel)
+                  editRule('')
                   go('Automations')
                 }}
               />
@@ -525,6 +540,7 @@ function App() {
                 editing={editing}
                 setup={(c) => {
                   select(c)
+                  editRule('')
                   go('Channels')
                 }}
               />

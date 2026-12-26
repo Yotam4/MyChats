@@ -140,7 +140,7 @@ test('Private workspace in Chromium', async (t) => {
     await page.getByRole('link', { name: what }).click()
     await btn('Channels').waitFor()
     await settle()
-    assert.equal(page.url(), origin)
+    assert.equal(page.url(), origin + '#channels')
   }
   await t.test(
     'Instagram consent, denial, tampered state, token exchange, subscription and replay',

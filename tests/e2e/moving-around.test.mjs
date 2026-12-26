@@ -126,4 +126,81 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
     assert.match(alone, /on every post, new posts too, will get a real DM/)
     assert.doesNotMatch(alone, /already answers/)
   })
+
+  await t.test('Switching the trigger there and back asks for the post again', async () => {
+    answer = true
+    await page
+      .locator('.ruleRow', { hasText: 'Hot springs' })
+      .getByRole('button', { name: 'Edit' })
+      .click()
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').first().click()
+    await field('When someone').selectOption('dm')
+    await field('When someone').selectOption('comment')
+    await page.getByText('Choose a post, or all posts.').waitFor()
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').last().click()
+    assert.ok(await btn('Publish changes').isDisabled())
+    await click('Show the problem')
+    await field('Post or Reel').selectOption('')
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').last().click()
+    // Wider than what is live: it says so before publishing.
+    answer = false
+    asked = []
+    await click('Publish changes')
+    assert.match(asked[0][1], /on every post, new posts too/)
+    const [row] = await sql`select media from mychats.rules where name='Hot springs'`
+    assert.equal(row.media, '25')
+    answer = true
+  })
+
+  await t.test('Back over saved replies asks before losing an edit', async () => {
+    await page.getByRole('navigation', { name: 'Steps' }).getByRole('button').nth(1).click()
+    await sql`insert into mychats.saved_replies(body) values('On our way')`
+    await click('Saved replies')
+    const sheet = page.getByRole('dialog', { name: 'Saved replies', exact: true })
+    await sheet.getByRole('button', { name: /^Edit/ }).first().click()
+    await sheet.locator('textarea').first().fill('On our way to you')
+    answer = false
+    asked = []
+    await back()
+    assert.equal(asked.length, 1)
+    assert.equal(await sheet.locator('textarea').first().inputValue(), 'On our way to you')
+    answer = true
+    await back()
+    await sheet.waitFor({ state: 'hidden' })
+    await back()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+  })
+
+  await t.test('Back while a request runs leaves the editor open until it is done', async () => {
+    await page
+      .locator('.ruleRow', { hasText: 'Second list' })
+      .getByRole('button', { name: 'Edit' })
+      .click()
+    let release
+    const held = new Promise((r) => (release = r))
+    await page.route('**/save', async (r) => (await held, r.fallback()))
+    asked = []
+    await btn('Save').click()
+    await page.goBack()
+    await page.waitForTimeout(100)
+    assert.ok(await field('Automation name').count(), 'still open')
+    assert.equal(asked.length, 0)
+    release()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await settle()
+    await page.unroute('**/save')
+    await heading('Automations')
+  })
+
+  await t.test('Erasing the open conversation opens the next one', async () => {
+    await click('Inbox')
+    const name = page.locator('.thread header strong')
+    const first = await name.textContent()
+    await click('Erase conversation')
+    await page.waitForFunction((was) => {
+      const now = document.querySelector('.thread header strong')?.textContent
+      return now && now !== was
+    }, first)
+    assert.equal(await page.locator('.contacts button', { hasText: first }).count(), 0)
+  })
 })

@@ -293,6 +293,8 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const count = (b: Batch, g: 'send' | 'public') => previews?.[b.id]?.groups[g]?.count ?? 0
   const missed = (b: Batch) => previews?.[b.id]?.people.missed ?? 0
   const old = (b: Batch) => previews?.[b.id]?.groups.late?.count ?? 0
+  // Paused or opted out: nobody checked what they wrote, so don't say what they want.
+  const aside = (b: Batch) => (previews?.[b.id]?.groups.out?.count ?? 0) > 0
   // Nobody missed, but some wrote something else: "everyone got an answer" would not be true.
   const others = (b: Batch) => (previews?.[b.id]?.people.other ?? 0) > 0
   const gets = (b: Batch) => count(b, 'send') + (plans.get(b.id)!.publicOn ? count(b, 'public') : 0)
@@ -459,7 +461,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
             ? 'Couldn’t check these posts'
             : waiting
               ? people(waiting) + ' never got an answer'
-              : kept.some((b) => old(b) > 0)
+              : kept.some((b) => old(b) > 0 || aside(b))
                 ? 'Nothing more to send'
                 : kept.some(others)
                   ? 'No one is waiting for a link'
@@ -491,7 +493,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                       : out
                         ? 'Left out'
                         : !m
-                          ? old(b)
+                          ? old(b) || aside(b)
                             ? 'Nothing more to send'
                             : others(b)
                               ? 'No one is waiting for a link'
@@ -695,7 +697,7 @@ function PostResult({
                 })),
                 ...(groups.nomatch?.sample ?? []),
               ],
-              all: out + (groups.nomatch?.count ?? 0),
+              all: count.other,
             })
           }
         >
@@ -710,7 +712,7 @@ function PostResult({
         <div className="recDone">
           <CircleCheck size={44} aria-hidden />
           <h2>
-            {late
+            {late || out
               ? 'Nothing more to send'
               : count.other
                 ? 'No one is waiting for a link'
@@ -719,7 +721,7 @@ function PostResult({
           <p>
             {count.answered
               ? `${people(count.answered)} already ${count.answered === 1 ? 'has' : 'have'} a reply or a DM from you.`
-              : !late && 'Nobody here is waiting for one.'}
+              : !late && !out && 'Nobody here is waiting for one.'}
           </p>
         </div>
         {others}

@@ -163,12 +163,13 @@ export const outcomes: Record<string, string> = {
   sending: 'Sending',
   unknown: 'Not confirmed',
 }
-export const why = (reason: string | null) =>
-  reason?.startsWith('Provider rejected request')
-    ? 'Instagram refused this message'
-    : reason === 'No matching rule'
-      ? 'No automation for this'
-      : (reason ?? '')
+export const why = (reason: string | null) => {
+  const code = /^Provider rejected request \((.+?)\)/.exec(reason ?? '')?.[1]
+  // 1 is what a second private reply to the same comment gets.
+  if (code === '1') return 'Refused. Another app may have answered this comment first'
+  if (code) return 'Refused (code ' + code + '). Check the connection in Channels'
+  return reason === 'No matching rule' ? 'No automation for this' : (reason ?? '')
+}
 export type Task = (action: () => Promise<void>, success?: string) => Promise<void>
 export const date = (s: string) =>
   new Date(s).toLocaleString('en-GB', {
@@ -332,15 +333,21 @@ export function useBack(open: boolean, close: () => void) {
       layers.splice(layers.indexOf(layer), 1)
       // Not when another one opens in its place.
       setTimeout(() => {
-        if (layers.length || !onLayer()) return
+        if (own || layers.length || !onLayer()) return
         own = true
         history.back()
       })
     }
   }, [open])
 }
-// Back was pressed: true when something open took it.
-export function backClosed() {
+// Back was pressed but the page can't follow now: return to where they were.
+export function undoBack() {
+  own = true
+  history.forward()
+}
+// Back was pressed: true when something open took it. While a request runs, nothing closes:
+// "Go live" must not finish behind an editor they think they left.
+export function backClosed(busy: boolean) {
   const top = layers.at(-1)
   if (own) {
     own = false
@@ -350,8 +357,12 @@ export function backClosed() {
   }
   if (!top || onLayer()) return false
   const modal = document.querySelector<HTMLDialogElement>('dialog[open]')
-  if (modal) modal.close()
-  else top.current()
+  if (busy) {
+    // Only the entry below comes back.
+  } else if (modal) {
+    // Like Escape: a sheet with an unsaved edit asks first.
+    if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close()
+  } else top.current()
   // Still something open (an edit they chose to keep, a page under a sheet): Back works again.
   setTimeout(() => {
     if (layers.length && !onLayer()) history.pushState({ ...history.state, layer: true }, '')
