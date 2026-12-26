@@ -393,6 +393,11 @@ function App() {
     if (running.current) return
     running.current = true
     lock(true)
+    // Undo is for the last thing done only.
+    if (undo.current) {
+      undo.current = undefined
+      notify('')
+    }
     try {
       await task()
       await refresh()
@@ -606,13 +611,7 @@ function App() {
         <div className="toast" role="status">
           {notice}
           {undo.current && (
-            <button
-              className="undo"
-              onClick={() => {
-                notify('')
-                undo.current?.()
-              }}
-            >
+            <button className="undo" onClick={() => undo.current?.()}>
               Undo
             </button>
           )}

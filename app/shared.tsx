@@ -1,4 +1,4 @@
-import { useRef, useEffect, type ReactNode } from 'react'
+import { useRef, useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CheckCircle2, X } from 'lucide-react'
 import type { Rule, Channel } from '../supabase/functions/mychats/engine.ts'
@@ -39,7 +39,7 @@ export type Thread = {
   quiet_until?: string | null
   // The last thing they wrote that nobody answered, while a reply is still allowed.
   asked?: string | null
-  last?: { kind: string; body: string | null; reply: string | null; at: string } | null
+  last?: { kind: string; body: string | null; reply: string | null; status: string; at: string } | null
 }
 export type Item = {
   // 'public': the reply went under the comment, not in a DM.
@@ -474,7 +474,12 @@ export function Sheet({
 }) {
   const box = useRef<HTMLDialogElement>(null)
   useBack(true, close)
-  useEffect(() => box.current?.showModal(), [])
+  useLayoutEffect(() => {
+    const d = box.current
+    d?.showModal()
+    // Closed before it goes, so focus returns to what opened it.
+    return () => d?.close()
+  }, [])
   return createPortal(
     <dialog
       ref={box}

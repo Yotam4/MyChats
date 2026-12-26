@@ -510,6 +510,9 @@ async function claim(lateAfter: number, catchUp: boolean) {
       reason = '24-hour window closed'
     if (event.kind === 'followup' && !reason && +(thread.quiet_until ?? 0) > Date.now())
       reason = 'You were chatting'
+    // It waited (a limit, a retry), and meanwhile the owner answered this message.
+    if (event.kind === 'dm' && !event.batch && !reason && +event.occurred <= +(thread.handled ?? 0))
+      reason = 'You were chatting'
     if (automatic && !event.batch && !reason) {
       const [live] =
         await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`

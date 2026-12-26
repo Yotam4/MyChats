@@ -459,8 +459,9 @@ async function finishPassword(b: Record<string, unknown>) {
 // line under their name.
 const contact = () => sql`t.id,t.channel,t.label,t.paused,t.stopped,t.last_dm,t.updated,t.handled,
   t.quiet_until,${asked()} as asked,
-  (select json_build_object('kind',e.kind,'body',e.body,'reply',e.reply,'at',e.occurred)
+  (select json_build_object('kind',e.kind,'body',e.body,'reply',e.reply,'status',e.status,'at',e.occurred)
     from mychats.events e where e.thread=t.id and not (e.kind='followup' and e.reply is null)
+      and not (e.kind in ('followup','public') and e.status='skipped')
       and not (e.batch is not null and e.status in ('held','skipped'))
     order by e.created desc,e.id desc limit 1) as last`
 const canAnswer = () => sql`(not t.stopped and t.last_dm > now() + interval '30 seconds'
@@ -468,6 +469,8 @@ const canAnswer = () => sql`(not t.stopped and t.last_dm > now() + interval '30 
 const asked = () => sql`(case when ${canAnswer()} then (select max(e.occurred) from mychats.events e
   where e.thread=t.id and e.kind in ('dm','manual') and e.status in ('skipped','failed')
     and coalesce(e.reason,'') not in ('Preferences updated','Opted out')
+    -- A typed button title that needed nothing more.
+    and not (e.outcome='resolved' and coalesce(e.review_note,'') like 'Tap:%')
     and e.occurred > coalesce(t.handled,'-infinity')) end)`
 // One event as the screens read it.
 const item = () => sql`e.id,e.thread,e.kind,e.body,e.reply,e.status,e.reason,e.occurred,e.rule_id,
@@ -727,11 +730,13 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     )
   if (action === 'thread') {
     // One person's own history: the workspace holds only the newest 500 of everyone.
-    const events = await sql`select ${item()} from mychats.events e
+    // As JSON: a Date would lose the microseconds, and these times come back as "seen".
+    const [{ events }] =
+      await sql`select json_agg(e) as events from (select ${item()} from mychats.events e
       join mychats.threads t on t.id=e.thread join mychats.channels c using(channel,account)
       where e.thread=${uuid.parse(b.id)} and not (e.batch is not null and e.status in ('held','skipped'))
-      order by e.created desc,e.id desc limit 200`
-    return { events }
+      order by e.created desc,e.id desc limit 200) e`
+    return { events: events ?? [] }
   }
   if (action === 'logout') {
     const result = await localLogout(req.headers.get('authorization')!)

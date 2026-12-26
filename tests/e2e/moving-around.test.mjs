@@ -225,6 +225,10 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
 
   await t.test('On a phone: the list, then one chat over the whole screen', async () => {
     await person('dana', 2)
+    // Older messages the page doesn't hold come above: the newest stays in view.
+    await sql`insert into mychats.events(thread,kind,external,body,occurred,created,status)
+      select t.id,'dm','old-'||i,'Old message '||i,now()-interval '1 day',now()-interval '1 day'-make_interval(mins=>i),'skipped'
+      from mychats.threads t, generate_series(1,60) i where t.label='dana'`
     await click('Automations')
     await page.setViewportSize({ width: 390, height: 844 })
     await click('Inbox')
@@ -237,9 +241,18 @@ test('Moving around: Back, reload, unsent replies and clashing automations', asy
       await chat.evaluate((e) => [e.getBoundingClientRect().top, e.getBoundingClientRect().height]),
       [0, 844],
     )
+    await chat.getByText('Old message 60', { exact: true }).waitFor()
+    const gap = () =>
+      page.locator('.history').evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)
+    assert.ok((await gap()) < 2, 'opens at the newest message')
+    // The page under the chat is out of reach, and focus moves with the chat.
+    assert.equal(await page.getByRole('button', { name: 'Automations' }).count(), 0)
+    const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '')
+    assert.match(await focused(), /Hi from dana/)
     await back()
     await chat.waitFor({ state: 'detached' })
     await heading('Inbox')
+    assert.match(await focused(), /^dana/)
     // "No answer needed" takes them off the list, and Undo brings them back.
     await row.click()
     await click('No answer needed')

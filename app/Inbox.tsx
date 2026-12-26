@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity as Chart,
   ChevronLeft,
@@ -133,18 +133,24 @@ function day(s: string) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 const when = (s: string) => (day(s) === 'Today' ? clock(s) : day(s))
+const wentOut = (status: string) => ['accepted', 'queued', 'sending', 'unknown'].includes(status)
 function preview(t: Thread) {
   const l = t.last
   if (!l) return ''
-  return l.reply || l.body || (l.kind === 'tap' ? 'Tapped a button' : 'Photo or sticker')
+  return (
+    (wentOut(l.status) || l.kind === 'manual' ? l.reply : '') ||
+    l.body ||
+    (l.kind === 'tap' ? 'Tapped a button' : 'Photo or sticker')
+  )
 }
 function state(t: Thread) {
   if (t.stopped) return 'Opted out'
   if (waits(t)) return timeLeft(t)
   if (t.paused) return 'Automations off'
   if (!t.last) return ''
-  if (t.last.kind === 'manual') return 'You answered'
-  if (t.last.reply) return 'Automation answered'
+  if (t.last.reply && t.last.status === 'failed') return 'Not sent'
+  if (t.last.kind === 'manual') return wentOut(t.last.status) ? 'You answered' : 'Not sent'
+  if (t.last.reply && wentOut(t.last.status)) return 'Automation answered'
   if (t.last.kind === 'comment') return 'Commented'
   if (t.last.kind === 'tap') return 'Tapped a button'
   return t.handled ? 'No answer needed' : 'Not answered'
@@ -194,12 +200,23 @@ export function Inbox({
     if (!phone && !picked && first) pick(first)
   }, [phone, picked, first])
   useBack(phone && !!t, () => pick(''))
+  // Back on the list: focus returns to the person, or to the title when they are gone.
+  const page = useRef<HTMLDivElement>(null)
+  const covered = useRef('')
+  useEffect(() => {
+    const was = covered.current
+    covered.current = phone && t ? t.id : ''
+    if (!was || covered.current || !phone) return
+    const row = page.current?.querySelector<HTMLElement>(`[data-person="${was}"]`)
+    const to = row ?? page.current?.querySelector<HTMLElement>('h1')
+    to?.focus({ preventScroll: true })
+  }, [phone, t?.id])
   // After the open one is gone from the list.
   const next = (id: string) => pick(phone ? '' : (list.find((x) => x.id !== id)?.id ?? ''))
   return (
-    <div className="stack">
+    <div className="stack" ref={page}>
       <div className="line spread pageTop">
-        <h1>Inbox</h1>
+        <h1 tabIndex={-1}>Inbox</h1>
         <button className="icon wideOnly" aria-label="Refresh" onClick={refresh}>
           <RefreshCw size={18} />
         </button>
@@ -242,6 +259,7 @@ export function Inbox({
               <button
                 className={(v.id === picked ? 'selected ' : '') + (waits(v) ? 'waits' : '')}
                 key={v.id}
+                data-person={v.id}
                 onClick={() => pick(v.id)}
               >
                 <b>
@@ -353,11 +371,15 @@ function Chat({
   // The newest message is at the bottom, in view.
   const log = useRef<HTMLDivElement>(null)
   const newest = events.at(-1)?.id
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [newest])
+  }, [newest, own.length])
   // An iPhone's keyboard covers the page instead of shrinking it: fit what is left in view.
   const frame = useRef<HTMLElement>(null)
+  // It covers the list: focus moves with it.
+  useEffect(() => {
+    if (phone) frame.current?.focus({ preventScroll: true })
+  }, [phone])
   useEffect(() => {
     const seen = window.visualViewport
     if (!phone || !seen) return
@@ -394,10 +416,20 @@ function Chat({
       await api('pause', { id: t.id, paused })
     })
   // What they wrote and was on screen: a message that comes in meanwhile still waits.
-  const seen = t.asked ?? t.last_dm ?? undefined
+  const seen = [
+    t.asked,
+    t.last_dm,
+    ...events
+      .filter((e) => e.kind === 'dm' || (e.kind === 'manual' && !wentOut(e.status)))
+      .map((e) => e.occurred),
+  ].reduce<string | undefined>(
+    (a, b) => (b && (!a || Date.parse(b) >= Date.parse(a)) ? b : a),
+    undefined,
+  )
   return (
     <section
       ref={frame}
+      tabIndex={-1}
       className={'thread' + (phone ? ' full' : '')}
       aria-label={'Chat with ' + t.label}
     >
@@ -443,7 +475,8 @@ function Chat({
           if (!open || !body.trim() || tooLong) return
           void run(async () => {
             await api('manual', { id: t.id, reply: body, request: crypto.randomUUID(), seen })
-            set('')
+            // What they typed while it was going out stays.
+            if (kept[t.id] === body) set('')
             void load()
           })
         }}
@@ -471,7 +504,7 @@ function Chat({
                     const before = t.handled ?? null
                     void run(
                       async () => {
-                        await api('handled', { id: t.id, at: t.asked })
+                        await api('handled', { id: t.id, at: seen })
                         next()
                       },
                       'Removed from Waiting for you.',
@@ -581,6 +614,8 @@ function Line({ e, rule }: { e: Item; rule?: string }) {
   const hand = e.kind === 'manual'
   // A reply that was never sent is no part of the chat, unless the owner wrote it.
   const shown = !!e.reply && (hand || e.status !== 'skipped')
+  // Why nothing went back, unless no automation was meant to answer it.
+  const silent = !ours && !shown && !['No matching rule', 'Non-text message'].includes(e.reason ?? '')
   const caption = [
     hand ? '' : (e.action === 'public' ? 'Public reply, ' : '') + (rule ?? 'Automation deleted'),
     e.clicked && 'link opened',
@@ -606,6 +641,7 @@ function Line({ e, rule }: { e: Item; rule?: string }) {
           </>
         )
       )}
+      {silent && e.reason && <small className="ours">{why(e.reason, e.kind)}</small>}
       {shown && (
         <>
           <div className={'bubble ' + (hand ? 'sent' : 'auto')} dir="auto">

@@ -151,7 +151,33 @@ test('inbox: who waits, and automations after a reply by hand', async (t) => {
   await sql`update mychats.threads set last_dm=now()-interval '24 hours' where person='5'`
   assert.equal((await one('5')).asked, null)
 
-  // 8. Someone waiting is listed behind 600 newer messages, and their chat opens in full.
+  // 8. A DM still in the queue when the owner answers it does not go out as well.
+  await ingest([ev('7', 'dm', 'prices')])
+  const seven = await one('7')
+  const had = sends.length
+  await api('manual', { id: seven.id, reply: 'It costs 5', request: randomUUID(), seen: seven.last_dm })
+  await settle()
+  assert.deepEqual(
+    sends.slice(had).map((s) => s.message.text),
+    ['It costs 5'],
+  )
+  assert.equal((await one('7')).asked, null)
+  // A DM Instagram refused: the list must not say it was answered.
+  refuse = true
+  await ingest([ev('8', 'comment', 'moon', '93')])
+  await settle()
+  refuse = false
+  assert.equal((await one('8')).last.status, 'failed')
+  // The times of a chat come back exact: "seen" covers the reply that failed.
+  const { events: chat } = await api('thread', { id: before.id })
+  const [exact] =
+    await sql`select occurred::text as at from mychats.events where id=${chat.find((e) => e.kind === 'manual').id}`
+  assert.equal(
+    chat.find((e) => e.kind === 'manual').occurred.split('.')[1],
+    exact.at.split('.')[1] + ':00',
+  )
+
+  // 9. Someone waiting is listed behind 600 newer messages, and their chat opens in full.
   await ingest([ev('6', 'dm', 'Anyone there?')])
   await sql`update mychats.threads set updated=now()-interval '3 hours' where person='6'`
   await sql`insert into mychats.threads(channel,account,person,destination,label)

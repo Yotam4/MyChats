@@ -3513,6 +3513,14 @@ body:has(> .savedSheet[open]) {
   body:has(.thread.full) {
     overflow: hidden;
   }
+  /* Covered by the chat: not there for the keyboard or a screen reader either. */
+  #root:has(.thread.full) {
+    visibility: hidden;
+  }
+  #root .thread.full,
+  #root .toast {
+    visibility: visible;
+  }
   /* The one button a message has on a phone. */
   .toast .undo {
     display: block;
@@ -3520,4 +3528,9 @@ body:has(> .savedSheet[open]) {
     min-height: 44px;
     margin-block: -15px;
   }
+}
+
+.thread:focus,
+.pageTop h1:focus {
+  outline: none;
 }

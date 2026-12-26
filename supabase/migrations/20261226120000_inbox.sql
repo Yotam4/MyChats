@@ -6,4 +6,8 @@ alter table mychats.threads
   add column handled timestamptz,
   -- The owner is chatting with them until then.
   add column quiet_until timestamptz;
-create index threads_last_dm on mychats.threads(last_dm desc) where last_dm is not null;
+-- Whoever was answered by hand before this doesn't wait again.
+update mychats.threads t set handled = m.at
+  from (select thread, max(occurred) as at from mychats.events
+    where kind = 'manual' and status = 'accepted' group by thread) m
+  where m.thread = t.id;
