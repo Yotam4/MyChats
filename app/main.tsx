@@ -23,13 +23,24 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
-import { Logo, Icon, api, merge, names, session, type Link, type Task, type Workspace } from './shared'
+import {
+  Logo,
+  Icon,
+  api,
+  backClosed,
+  merge,
+  names,
+  session,
+  type Link,
+  type Task,
+  type Workspace,
+} from './shared'
 import type { Channel } from '../supabase/functions/mychats/engine'
 import Connections, { connect } from './Connections'
 import Rules from './Rules'
 import PasswordReset from './PasswordReset'
 import Recovery, { forget, RunLine } from './Recovery'
-import { Inbox, Activity } from './Inbox'
+import { Inbox, Activity, forget as forgetDrafts } from './Inbox'
 
 const pages = {
   Automations: [Workflow, 'Manage how your accounts respond to comments and messages.'],
@@ -40,6 +51,10 @@ const pages = {
 } as const
 type Page = keyof typeof pages
 const params = new URLSearchParams(location.search)
+const pageAt = (hash: string) =>
+  (Object.keys(pages) as Page[]).find((p) => '#' + p.toLowerCase() === hash)
+// The page is in the address, so a reload stays on it.
+const landed = pageAt(location.hash)
 const isReset = location.pathname === '/reset-password'
 const returning =
   !isReset && params.has('state')
@@ -58,7 +73,9 @@ const resetReturn =
     ? params.get('code')
     : null
 const invalidReset = isReset && !!(location.hash || location.search) && !resetReturn
-if (location.search || location.hash) history.replaceState({}, '', location.pathname)
+if (location.search || (location.hash && !landed)) history.replaceState({}, '', location.pathname)
+// A reload starts with nothing open.
+else if (history.state?.layer) history.replaceState({}, '')
 function LoginForm({ run }: { run: Task }) {
   const [newUser, set] = useState(false),
     [show, reveal] = useState(false)
@@ -268,24 +285,29 @@ function Expiry({ connections, run }: { connections: Link[]; run: Task }) {
 function App() {
   const [ws, set] = useState<Workspace>()
   const [busy, lock] = useState(Boolean(session.get()))
-  const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : 'Automations')
+  const [page, setPage] = useState<Page>(params.has('state') ? 'Channels' : (landed ?? 'Automations'))
   const activePage = useRef(page)
   const requestID = useRef(0)
   const summary = (p: Page) => p === 'Channels' || p === 'Automations'
-  function go(p: Page) {
+  function go(p: Page, push = true) {
+    if (push && p !== activePage.current) window.history.pushState({}, '', '#' + p.toLowerCase())
     activePage.current = p
     setPage(p)
   }
-  async function navigate(p: Page) {
-    if (summary(page) && !summary(p)) {
-      if (running.current) return
+  async function navigate(p: Page, push = true) {
+    // Back already changed the address: put it right when the page can't follow.
+    const stay = () => {
+      if (!push) window.history.replaceState({}, '', '#' + activePage.current.toLowerCase())
+    }
+    if (summary(activePage.current) && !summary(p)) {
+      if (running.current) return stay()
       running.current = true
       lock(true)
       try {
         await refresh(p)
       } catch (e) {
         say(e instanceof Error ? e.message : 'Could not load conversations.')
-        return
+        return stay()
       } finally {
         running.current = false
         lock(false)
@@ -293,11 +315,25 @@ function App() {
     }
     focusThread('')
     start(undefined)
-    go(p)
+    editRule('')
+    go(p, push)
     if (p !== 'Recovery') wanted.current = undefined
   }
   // The check to open on the Recovery page, when its line on another page was tapped.
   const wanted = useRef<string | undefined>(undefined)
+  // The automation to open on the Automations page, when another page's Edit was tapped.
+  const [editing, editRule] = useState('')
+  const followBack = useRef<() => void>(() => {})
+  followBack.current = () => {
+    if (backClosed()) return
+    const p = pageAt(location.hash) ?? 'Automations'
+    if (p !== activePage.current) void navigate(p, false)
+  }
+  useEffect(() => {
+    const back = () => followBack.current()
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
+  }, [])
   const [starter, start] = useState<Channel>()
   const [channel, select] = useState<Channel>(returning ?? 'instagram')
   const [thread, focusThread] = useState('')
@@ -356,6 +392,7 @@ function App() {
   useEffect(() => {
     function reset() {
       forget()
+      forgetDrafts()
       set(undefined)
     }
     window.addEventListener('expired', reset)
@@ -392,6 +429,7 @@ function App() {
   }, [])
   const logout = async () => {
     forget()
+    forgetDrafts()
     try {
       await api('logout')
     } finally {
@@ -484,6 +522,7 @@ function App() {
                 ws={ws}
                 run={run}
                 starter={starter}
+                editing={editing}
                 setup={(c) => {
                   select(c)
                   go('Channels')
@@ -502,10 +541,16 @@ function App() {
                   focusThread(id)
                   go('Inbox')
                 }}
-                edit={() => void navigate('Automations')}
+                edit={(id) => void navigate('Automations').then(() => editRule(id ?? ''))}
               />
             ) : (
-              <Activity ws={ws} />
+              <Activity
+                ws={ws}
+                open={(id) => {
+                  focusThread(id)
+                  go('Inbox')
+                }}
+              />
             )}
           </main>
         </div>
@@ -527,10 +572,12 @@ function App() {
       )}
       {busy && <div className="busy" role="progressbar" />}
       {notice && (
-        <button className="toast" role="status" onClick={() => notify('')}>
+        <div className="toast" role="status">
           {notice}
-          <X size={17} />
-        </button>
+          <button aria-label="Dismiss" onClick={() => notify('')}>
+            <X size={17} />
+          </button>
+        </div>
       )}
     </>
   )
