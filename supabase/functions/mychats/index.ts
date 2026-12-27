@@ -623,7 +623,7 @@ const saveDraft: SaveDraft = async (tx, draft, on) => {
         : 'This post has an automation now. Look at the result again.',
       409,
     )
-  const record = { ...columns(tx, r), account, enabled: on }
+  const record = { ...columns(tx, r), account, enabled: on, finishing: false }
   const [row] = r.id
     ? await tx`update mychats.rules set ${tx(record)},draft=null,updated=now(),revision=gen_random_uuid()
         where id=${r.id} and revision=${uuid.parse(r.revision)} and not enabled
@@ -642,6 +642,10 @@ const runItems = z
       // The automation the owner is setting up on a post none answers yet.
       draft: z.unknown().optional(),
       answer: z.boolean().default(false),
+      // The post's live automation to turn off with this send.
+      stop: z.object({ id: uuid, revision: uuid }).optional(),
+      // Another app answers people who comment again.
+      elsewhere: z.boolean().default(false),
       // The live automations the screen showed, and how many people it said get a message.
       only: z
         .array(z.object({ id: uuid, revision: uuid }))
@@ -826,7 +830,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
       if (active && (!account || (rule.account && rule.account !== account)))
         throw new Problem('Check the connection and save this rule for the current account first.')
       if (active) await canTap(tx, rule.channel, rule.steps)
-      await tx`update mychats.rules set enabled=${active},account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
+      await tx`update mychats.rules set enabled=${active},finishing=false,account=coalesce(${account},account),updated=now(),revision=gen_random_uuid() where id=${id}`
       if (!active)
         // A live public reply that was still waiting needs no review: nobody missed a DM.
         await tx`update mychats.events e set status='skipped',reason='Automation turned off',
@@ -960,7 +964,7 @@ async function api(req: Request, action: string, b: Record<string, unknown>) {
     } else if (action === 'disconnect') {
       await sql.begin(async (tx) => {
         const [row] = await tx`select * from mychats.channels where channel=${channel} for update`
-        await tx`update mychats.rules set enabled=false,revision=gen_random_uuid() where channel=${channel}`
+        await tx`update mychats.rules set enabled=false,finishing=false,revision=gen_random_uuid() where channel=${channel}`
         await tx`update mychats.channels set token_secret=null,account=null,label=null,expires=null,issue=null,received_at=null,generation=gen_random_uuid() where channel=${channel}`
         await tx`delete from vault.secrets where id=${row.token_secret}`
       })

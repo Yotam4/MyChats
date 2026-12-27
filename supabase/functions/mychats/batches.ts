@@ -53,6 +53,10 @@ export type Options = {
   // saves it, and turns it on when `answer` is set.
   draft?: Rule | null
   answer?: boolean
+  // The post's live automation, turned off once these replies are queued.
+  stop?: { id: string; revision: string }
+  // The owner says another app answers people who comment again.
+  elsewhere?: boolean
   // The live automations whose messages the result showed for this post, with their versions:
   // sending through any other is refused. Left out (older open tabs): no such check.
   only?: { id: string; revision: string }[]
@@ -740,7 +744,7 @@ async function apply(
     on conflict(thread,rule_id) do update set stage='opened',taps=0,started=clock_timestamp(),updated=now()`
   await tx`update mychats.batches set status='sending',rule_id=${options.rule_id},
     custom_reply=${options.custom_reply},since=${options.since},public_enabled=${options.public_enabled},
-    public_texts=${options.public_texts} where id=${id}`
+    public_texts=${options.public_texts},elsewhere=${options.elsewhere ?? false} where id=${id}`
   const queued = plan.filter((p) => p.status === 'queued')
   if (!queued.length) await tx`update mychats.batches set status='done',finished=now() where id=${id}`
   return {
@@ -802,19 +806,23 @@ export async function previewRun(run: string, items: Item[], dropped: string[] =
   > = {}
   // A little early: a comment saved just now may not be visible yet.
   const [{ at }] = await sql`select now()-interval '2 seconds' as at`
+  let newest = +at
   const show = (plans: { batch: Record<string, any>; decisions: Decision[] }[]) => {
-    for (const { batch, decisions } of plans)
+    for (const { batch, decisions } of plans) {
+      // Everyone shown was there, however fast the check was. A Date drops the microseconds.
+      for (const { row } of decisions) newest = Math.max(newest, +new Date(row.created) + 1)
       previews[batch.id] = {
         status: batch.status,
         groups: summary(decisions),
         people: people(decisions),
         rules: used(decisions),
       }
+    }
   }
   if (kept.length) show((await planRun(sql, run, kept)).plans)
   for (const item of items.filter((i) => dropped.includes(i.id)))
     show((await planRun(sql, run, [item])).plans)
-  return { previews, at }
+  return { previews, at: new Date(newest) }
 }
 // Sends every chosen post in one go and cancels the posts the owner dropped. Each post's
 // groups are decided again now: a comment that turned 7 days old while the review waited
@@ -832,12 +840,13 @@ export async function confirmRun(
     sql.begin(async (tx) => {
       for (const item of items) checkTexts(item.options)
       // Claims lock events, then automations: take their turn before changing an automation.
-      if (items.some((i) => i.options.draft)) await claimTurn(tx)
+      if (items.some((i) => i.options.draft || i.options.stop)) await claimTurn(tx)
       // Locked in one order, the same as pause, resume and cancel.
       const mine = new Map((await runBatches(tx, run, true)).map((b) => [b.id, b.media]))
       const ready: Item[] = []
       for (const { id, options } of items) {
         const { draft, answer, ...rest } = options
+        if (options.stop) await stoppable(tx, options.stop, mine.get(id))
         if (draft && draft.media !== mine.get(id)) throw new Problem('Refresh the workspace.', 409)
         ready.push({
           id,
@@ -891,17 +900,33 @@ export async function confirmRun(
           )
         )
           throw new Problem(CHANGED, 409)
-        if (options.public_enabled) await answersAgain(tx, batch.media, options, decisions)
+        if (options.public_enabled && !options.elsewhere)
+          await answersAgain(tx, batch.media, options, decisions)
         const result = await apply(tx, batch, options, decisions, actor)
         totals.private += result.private
         totals.public += result.public
         totals.skipped += result.skipped
       }
+      // Last: the plans above still needed them. What is queued goes out all the same: Recovery
+      // told the owner those people are answered.
+      const stops = items.flatMap((i) => (i.options.stop ? [i.options.stop.id] : []))
+      if (stops.length)
+        await tx`update mychats.rules set enabled=false,finishing=true,updated=now(),revision=gen_random_uuid()
+          where id = any(${stops}::uuid[])`
       const gone = all.filter((b) => dropped.includes(b.id) && OPEN.includes(b.status)).map((b) => b.id)
       if (gone.length) await cancelIn(tx, gone)
       return totals
     }),
   )
+}
+// Only this post's own automation, as the owner saw it, and never one whose button people still tap.
+async function stoppable(tx: DB, stop: { id: string; revision: string }, media?: string) {
+  const [rule] = await tx`select media,steps from mychats.rules where id=${stop.id}
+    and revision=${stop.revision} and enabled and channel='instagram' and trigger='comment'
+    for no key update`
+  if (!rule || !media || rule.media !== media) throw new Problem(CHANGED, 409)
+  if (rule.steps?.open)
+    throw new Problem('People still need to tap this automation’s button, so it has to stay on.')
 }
 // A public reply asks people to comment again, because their comment is too old for a DM. That is
 // only true while a live automation would answer that new comment with a DM.
@@ -914,7 +939,7 @@ async function answersAgain(db: DB, media: string, options: Options, decisions: 
     custom_reply: null,
     live: true,
   })
-  if (old.some((d) => !live(d.row)))
+  if (options.stop || old.some((d) => !live(d.row)))
     throw new Problem(
       'Turn on “Answer new comments” first. Without it, people who comment again get no DM.',
     )

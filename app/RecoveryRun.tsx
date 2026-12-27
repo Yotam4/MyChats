@@ -4,9 +4,9 @@ import { api, Dialog, useBack, type Batch, type Task, type Workspace } from './s
 import { Back } from './Recovery'
 import { Chips } from './Chips'
 import { SavedReplies } from './SavedReplies'
+import { Switch } from './Steps'
 import { matches, type Rule } from '../supabase/functions/mychats/engine'
 import {
-  coverFor,
   day,
   dismiss,
   duration,
@@ -14,15 +14,14 @@ import {
   firstText,
   fits,
   itemFor,
+  keep,
   ownHere,
   minutesLeft,
   n,
-  offFor,
   people,
   planFor,
   postsOf,
   readShare,
-  setupFor,
   type Plan,
   type Post,
   type Preview,
@@ -83,31 +82,6 @@ function Which({ b, post }: { b: Batch; post?: Post }) {
     </div>
   )
 }
-function Switch({
-  on,
-  label,
-  set,
-  disabled,
-}: {
-  on: boolean
-  label: string
-  set: (v: boolean) => void
-  disabled?: boolean
-}) {
-  return (
-    <button
-      className="switch"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => set(!on)}
-    >
-      <i />
-    </button>
-  )
-}
-
 type Props = {
   ws: Workspace
   task: Task
@@ -221,11 +195,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
   const [tries, retry] = useState(0)
   const setups = new Map(
     ready.map((b) => {
-      const kept = drafts.get(b.id)
-      const off = coverFor(ws.rules, b) ? undefined : offFor(ws.rules, b.media)
-      // Its automation was changed on the Automations page meanwhile: start from that one.
-      const same = kept && kept.draft?.id === off?.id && kept.draft?.revision === off?.revision
-      const setup = same || (kept && coverFor(ws.rules, b)) ? kept! : setupFor(ws.rules, b)
+      const setup = keep(ws.rules, b, drafts.get(b.id))
       drafts.set(b.id, setup)
       return [b.id, setup]
     }),
@@ -394,6 +364,7 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
           setup={setups.get(post.id)!}
           preview={previews[post.id]}
           blank={blank.includes(post.id)}
+          idle={!gets(post)}
           change={(part) => change(post, part)}
           edit={edit}
           rules={ws.rules}
@@ -418,7 +389,11 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                   disabled={wait || !total || empty}
                   onClick={() => send([post], 'Sending. You can close the app.')}
                 >
-                  {unwritten.length ? 'Write the DM first' : 'Send to ' + people(total)}
+                  {unwritten.length
+                    ? 'Write the DM first'
+                    : total
+                      ? 'Send to ' + people(total)
+                      : 'Nothing to send'}
                 </button>
               ) : (
                 <button className="primary" disabled={wait} onClick={close}>
@@ -502,6 +477,13 @@ function Result({ ws, run, posts, task, back, tools, edit }: Props) {
                             ? `${people(m)} missed. Write its DM first`
                             : `${people(m)} missed`}
                 </small>
+                {b.status === 'ready' &&
+                  !out &&
+                  !unwritten.includes(b) &&
+                  plans.get(b.id)!.stops &&
+                  gets(b) > 0 && (
+                    <small className="recWarn">Its automation turns off when you send</small>
+                  )}
               </span>
             </>
           )
@@ -562,6 +544,7 @@ function PostResult({
   setup,
   preview,
   blank,
+  idle,
   change,
   edit,
   rules,
@@ -573,6 +556,8 @@ function PostResult({
   setup: Setup
   preview?: Preview
   blank: boolean
+  // Nobody on this post gets anything, so its automation stays as it is.
+  idle: boolean
   change: (part: Partial<Setup>) => void
   edit: (rule?: string) => void
   rules: Workspace['rules']
@@ -788,25 +773,95 @@ function PostResult({
           )}
         </div>
       </section>
+      {plan.lock ? (
+        <section className="recPart">
+          <div>
+            <h3>New comments are answered</h3>
+            <p>
+              “<bdi>{live!.name}</bdi>” sends the DM by itself. {plan.lock}
+            </p>
+          </div>
+        </section>
+      ) : !mine ? null : (
+        <section className="recPart">
+          <div className="line spread">
+            <div>
+              <h3>Answer new comments too</h3>
+              <p>
+                {idle && (plan.stops || (!live && plan.answer)) ? (
+                  live ? (
+                    'Nobody here gets a message, so your automation stays on.'
+                  ) : (
+                    'Nobody here gets a message, so this isn’t turned on.'
+                  )
+                ) : !plan.answer ? (
+                  plan.others ? (
+                    'This automation won’t answer new comments. Your automation for all posts still answers its own words.'
+                  ) : (
+                    'Only the people you missed get a message.'
+                  )
+                ) : word ? (
+                  <>
+                    Anyone who comments “<bdi>{word}</bdi>” from now on gets the DM by itself.
+                  </>
+                ) : rule.mode === 'any' ? (
+                  'Anyone who comments from now on gets the DM by itself.'
+                ) : (
+                  'Add the word people comment, above.'
+                )}
+              </p>
+            </div>
+            <Switch
+              on={plan.answer}
+              label="Answer new comments too"
+              disabled={!live && !!rule.steps?.open}
+              why="rec-taps"
+              // Asking people to comment again follows it, and can be turned back on by itself.
+              toggle={() => change({ answer: !plan.answer, publicOn: !plan.answer })}
+            />
+          </div>
+          <div role="status">
+            {plan.stops && !idle && (
+              <p className="recWarn">Your automation on this post turns off when you send.</p>
+            )}
+          </div>
+          {!live && !!rule.steps?.open && (
+            <p id="rec-taps">
+              People need to tap this automation’s button{idle ? '.' : ', so sending turns it on.'}
+            </p>
+          )}
+        </section>
+      )}
       {old > 0 && (
         <section className="recPart">
           <div className="line spread">
             <div>
-              <h3>{old === 1 ? '1 gets a public reply' : n(old) + ' get a public reply'}</h3>
-              <p>Over 7 days old, so no DM is allowed. We ask them to comment again.</p>
+              <h3>
+                {plan.publicOn
+                  ? old === 1
+                    ? '1 gets a public reply'
+                    : n(old) + ' get a public reply'
+                  : n(old) + (old === 1 ? ' is' : ' are') + ' over 7 days old'}
+              </h3>
+              <p>
+                {plan.publicOn
+                  ? 'Too old for a DM, so we ask them to comment again.'
+                  : 'Too old for a DM. You can ask them publicly to comment again.'}
+              </p>
             </div>
             <Switch
               on={plan.publicOn}
-              disabled={!plan.answer}
               label="Reply publicly to older comments"
-              set={(publicOn) => change({ publicOn })}
+              toggle={() => change({ publicOn: !plan.publicOn })}
             />
           </div>
-          {!plan.answer && (
-            <p className="recWarn">
-              Off, because new comments aren’t answered. People would comment again and get nothing.
-            </p>
-          )}
+          <div role="status">
+            {plan.publicOn && !plan.answer && (
+              <p className="recWarn">
+                MyChats won’t answer when they comment again, so another app needs to.
+              </p>
+            )}
+          </div>
           {plan.publicOn && (
             <>
               <div className="recThread">
@@ -835,39 +890,6 @@ function PostResult({
               </div>
             </>
           )}
-        </section>
-      )}
-      {live ? (
-        <section className="recPart">
-          <div>
-            <h3>New comments are answered</h3>
-            <p>
-              “<bdi>{live.name}</bdi>” sends the DM by itself, also when they reply under our comment.
-            </p>
-          </div>
-        </section>
-      ) : !mine ? null : (
-        <section className="recPart">
-          <div className="line spread">
-            <div>
-              <h3>Answer new comments too</h3>
-              <p>
-                {word ? (
-                  <>
-                    Anyone who comments “<bdi>{word}</bdi>” gets the DM by itself, also under our reply.
-                  </>
-                ) : (
-                  'Add the word people comment, above.'
-                )}
-              </p>
-            </div>
-            <Switch
-              on={setup.answer}
-              label="Answer new comments too"
-              disabled={!!rule.steps?.open}
-              set={(answer) => change({ answer })}
-            />
-          </div>
         </section>
       )}
       {sheets}
@@ -1107,7 +1129,7 @@ function Sending({ run, posts, task, back, tools, unsent }: Props) {
         <p>
           {paused
             ? 'Nothing goes out while paused. DMs still run out 7 days after the comment.'
-            : 'New comments still get answered first. You can close the app.'}
+            : 'Answers to new comments still go out first. You can close the app.'}
         </p>
       </div>
       <div className="recMeter">

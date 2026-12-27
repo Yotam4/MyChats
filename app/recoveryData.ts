@@ -82,6 +82,8 @@ export const publicTexts = (word: string) =>
 export type Setup = {
   // The post's own automation, new or switched off. Null when a live one answers it.
   draft: Rule | null
+  // The live automation this was made for: a different one starts from its own state.
+  live?: string
   answer: boolean
   publicOn: boolean
   // Null: the standard texts, which follow the word.
@@ -101,7 +103,11 @@ export function setupFor(rules: Ws[], b: Batch): Setup {
     draft: undefined,
   }
   const asked = b.asked
+  const live = coverFor(rules, b)
+  // An automation the owner turned off stays off, unless people must tap its button.
+  const answer = !!live || !off || !!off.steps?.open
   return {
+    live: live?.id,
     draft: off ?? {
       channel: 'instagram',
       trigger: 'comment',
@@ -116,10 +122,44 @@ export function setupFor(rules: Ws[], b: Batch): Setup {
       steps: null,
       public_replies: [],
     },
-    answer: true,
-    publicOn: true,
+    answer,
+    publicOn: answer,
     texts: null,
   }
+}
+// What was prepared before, unless the post's automation changed since. The texts written stay.
+export function keep(rules: Ws[], b: Batch, kept?: Setup): Setup {
+  if (!kept) return setupFor(rules, b)
+  const live = coverFor(rules, b)
+  const off = live ? undefined : offFor(rules, b.media)
+  // Its automation was changed on the Automations page meanwhile: start from that one.
+  if (!live && (kept.draft?.id !== off?.id || kept.draft?.revision !== off?.revision))
+    return setupFor(rules, b)
+  // An edit of the same automation changes no choice made here. One that can't be turned off from
+  // here any more drops the choice, so it doesn't come back later unseen.
+  if (kept.live === live?.id && (kept.answer || !live || !lockFor(rules, b, live))) return kept
+  const fresh = setupFor(rules, b)
+  // Public replies the owner turned off are never turned on by themselves.
+  return {
+    ...fresh,
+    draft: kept.draft,
+    texts: kept.texts,
+    publicOn: fresh.publicOn && kept.publicOn,
+  }
+}
+// Why a live automation can't be turned off while sending from here. Empty: it can.
+export function lockFor(rules: Ws[], b: Batch, live: Ws) {
+  if (live.media !== b.media)
+    return 'It answers all your posts, so it can only be turned off in Automations.'
+  if (live.steps?.open) return 'People still need to tap its button, so it has to stay on.'
+  if (
+    coverFor(
+      rules.filter((r) => r.id !== live.id),
+      b,
+    )
+  )
+    return 'More than one automation answers this post, so turn them off in Automations.'
+  return ''
 }
 // Every message fits Instagram's 1,000 bytes: about 500 Hebrew letters.
 export const fits = (text: string) => new TextEncoder().encode(text.trim()).length <= 1000
@@ -129,16 +169,31 @@ export function planFor(rules: Ws[], b: Batch, setup: Setup) {
   const live = coverFor(rules, b)
   const rule = live ?? setup.draft!
   const word = wordFor(rule, b.asked)
-  const answer = !!live || setup.answer
+  const lock = live ? lockFor(rules, b, live) : ''
+  // The owner wants this one off: sending turns it off.
+  const stops = !!live && !lock && !setup.answer
+  const answer = live ? !stops : setup.answer
   const texts = (setup.texts ?? publicTexts(word)).map((t) => t.replaceAll('{word}', word))
   return {
     live,
+    lock,
+    stops,
+    // Another automation, for all posts, still answers people who write its words.
+    others: rules.some(
+      (r) =>
+        r.enabled &&
+        r.channel === 'instagram' &&
+        r.trigger === 'comment' &&
+        !r.media &&
+        !publicOnly(r) &&
+        r.id !== live?.id,
+    ),
     rule,
     word,
     answer,
     texts,
-    // Asking people to comment again only works while something answers them.
-    publicOn: setup.publicOn && answer,
+    // The owner may ask people to comment again even when another app answers them.
+    publicOn: setup.publicOn,
     ready: !!live || complete(rule),
   }
 }
@@ -166,6 +221,8 @@ export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
   const unsaved = !live && (none || (!!shown && !plan.ready))
   // Only when the owner saw the public reply is it ever sent.
   const publicly = plan.publicOn && !none && (preview || shown.public > 0)
+  const stop = plan.stops && !!shown && !none
+  const answer = live ? !stop : plan.answer && !unsaved
   const draft =
     live || unsaved
       ? null
@@ -180,7 +237,10 @@ export function itemFor(b: Batch, plan: Plan, shown: Shown | null) {
     id: b.id,
     draft,
     // Comments that arrived since then wait for the next check when nothing here answers them.
-    answer: plan.answer && !unsaved,
+    answer,
+    ...(stop && { stop: { id: live!.id, revision: live!.revision } }),
+    // Nothing here answers the new comment: the owner chose to ask for one anyway.
+    ...(publicly && !plan.answer && { elsewhere: true }),
     ...((live || unsaved) && { main: live?.id ?? b.id }),
     ...(shown && {
       expect: { send: shown.send, public: shown.public, at: shown.at },
