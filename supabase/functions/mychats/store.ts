@@ -526,7 +526,8 @@ async function claim(lateAfter: number, catchUp: boolean) {
     }
     if (automatic && !event.batch && !reason) {
       const [live] =
-        await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id} and enabled for share`
+        await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id}
+          and (enabled or finishing) for share`
       // Changed to a public reply only while this DM waited: it sends no DMs any more.
       if (!live || (event.action === 'private' && publicOnly(live as unknown as Rule)))
         reason = 'Automation turned off'
@@ -544,7 +545,7 @@ async function claim(lateAfter: number, catchUp: boolean) {
           step=null,message=null,attempts=0,next_attempt=null,reason=null
         from mychats.batches b where e.id=${event.id} and b.id=e.batch and b.public_enabled
           and cardinality(b.public_texts) > 0
-          and exists(select 1 from mychats.rules r where r.id=e.rule_id and r.enabled)
+          and exists(select 1 from mychats.rules r where r.id=e.rule_id and (r.enabled or b.elsewhere))
           and not exists(select 1 from mychats.events o where o.thread=e.thread and o.media=e.media
             and o.id<>e.id and o.action='public' and o.status in ('queued','sending','accepted','unknown'))
         returning e.id`

@@ -434,11 +434,15 @@ test('Private workspace in Chromium', async (t) => {
     await field('Button (optional)').fill('Open')
     await click('Save')
     await visible('1 gets a public reply')
-    // Without an automation nobody is asked to comment again.
+    // Not answering here turns "comment again" off too, and the owner can still turn it back on.
     await page.getByRole('switch', { name: 'Answer new comments too' }).click()
-    await visible('Off, because new comments aren’t answered')
+    await visible('1 is over 7 days old')
     await btn('Send to 1 person').waitFor()
+    await page.getByRole('switch', { name: 'Reply publicly to older comments' }).click()
+    await visible('another app needs to')
+    await btn('Send to 2 people').waitFor()
     await page.getByRole('switch', { name: 'Answer new comments too' }).click()
+    assert.equal(await page.getByText('another app needs to').count(), 0)
     // Another page and back: nothing written is lost.
     await click('Automations')
     await page.locator('.runLine').click()
@@ -1207,6 +1211,10 @@ test('Private workspace in Chromium', async (t) => {
     await visible('1 person never got an answer')
     await visible('Here is the guide')
     await visible('1 person wrote something else')
+    await visible('Anyone who comments “')
+    await page.getByRole('switch', { name: 'Answer new comments too' }).click()
+    await visible('Only the people you missed get a message.')
+    await visible('Your automation on this post turns off when you send.')
     await shot('rec-post')
     await click('Looks good')
     // Post 27 has no DM: it is left out, and says so.
@@ -1218,6 +1226,8 @@ test('Private workspace in Chromium', async (t) => {
     assert.equal(seen.sends.length, sent + 1)
     assert.equal(seen.sends.at(-1).recipient.comment_id, '261')
     await visible('Sent')
+    const [guide] = await sql`select enabled from mychats.rules where media='26'`
+    assert.equal(guide.enabled, false, 'turned off with the send')
     await click('Done')
     await click('Automations')
     assert.equal(await page.locator('.runLine').count(), 0, 'a closed run is not shown again')
