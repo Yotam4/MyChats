@@ -954,7 +954,7 @@ async function deliverOne(task: Task) {
         // Meta refused the message with our tracked links: nothing went out. Try once more with
         // the owner's own links, untracked (it may have refused for another reason too).
         if (!(e instanceof Rejected) || sent === message) throw e
-        console.warn("Refused with tracked links; trying the owner's links", e.code)
+        console.warn("Refused with tracked links; trying the owner's links", e.code, e.subcode)
         await steady`delete from mychats.links where event=${event.id}`
         receipt = await attempt(message)
       }

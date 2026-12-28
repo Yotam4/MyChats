@@ -177,8 +177,8 @@ export const outcomes: Record<string, string> = {
 }
 export const why = (reason: string | null, kind = '') => {
   const code = /^Provider rejected request \((.+?)\)/.exec(reason ?? '')?.[1]
-  // 1 is what a second private reply to the same comment gets.
-  if (code === '1' && kind === 'comment')
+  // 1 is what a second private reply to the same comment gets (a finer code may follow it).
+  if (code?.split('/')[0] === '1' && kind === 'comment')
     return 'Refused. Another app may have answered this comment first'
   if (code) return 'Refused (code ' + code + '). If this repeats, check the connection in Channels'
   return reason === 'No matching rule' ? 'No automation for this' : (reason ?? '')
