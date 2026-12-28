@@ -61,9 +61,34 @@ export class Rejected extends Problem {
     public code: string,
     // The HTTP status, when the provider answered: a 5xx is its own failure, not a refusal.
     public http = 0,
+    // Meta's finer code and its own words: one code (10, 100) covers many different refusals.
+    public subcode = '',
+    said = '',
   ) {
-    super('Provider rejected request (' + code + '). Check permissions and account settings.', 422)
+    super(
+      'Provider rejected request (' +
+        code +
+        (subcode ? '/' + subcode : '') +
+        '). ' +
+        (said || 'Check permissions and account settings.'),
+      422,
+    )
   }
+}
+// Meta's words for a refusal, saved for the owner: short, and without links, long numbers or
+// anything that could be an ID or a token.
+export function refusalText(message: unknown) {
+  if (typeof message !== 'string') return ''
+  return (
+    message
+      .replace(/https?:\/\/\S+/gi, '…')
+      .replace(/\S*@\S+/g, '…')
+      // Not a permission's name (small letters and underscores): it is what the owner needs.
+      .replace(/(?![a-z_]+(?![\w|=-]))[\w|=-]{24,}|\d{5,}/g, '…')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160)
+  )
 }
 const THROTTLE_CODES = new Set([4, 17, 32, 613])
 // Minutes until access returns, from Meta's usage headers, in milliseconds.
@@ -262,7 +287,13 @@ async function call(
       throw new Transient()
     // Reads are safe to repeat, so they keep the usual message; a send stays unknown.
     if (res.status >= 500 && init.method === 'POST') throw Error('Provider answered ' + res.status)
-    throw new Rejected(code, res.status)
+    const subcode = data.error?.error_subcode
+    throw new Rejected(
+      code,
+      res.status,
+      Number.isSafeInteger(subcode) && subcode > 0 && subcode < 100000000 ? String(subcode) : '',
+      refusalText(data.error?.message),
+    )
   }
   if (stage === 'account_subscription' && data.success !== true) loginFailure(stage, status)
   return data

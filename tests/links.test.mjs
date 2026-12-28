@@ -257,6 +257,39 @@ test('links: tracked buttons, the redirect, bots, unknown codes and fallbacks', 
   assert.equal(flag.buttons_rejected, null, 'link buttons were not what Instagram refused')
   results.push({ case: 'tracked link refused', status: 'accepted', clicks: 'owner link' })
 
+  // Refused both times: the event keeps Meta's finer code and words, without IDs, links or tokens.
+  const graph = {
+    code: 10,
+    error_subcode: 2534022,
+    message:
+      '(#10) Sent outside of allowed window. See https://example.com/x?token=abc 17841419749590578 EAABsbCS1234567890abcdefghij',
+  }
+  t.mock.restoreAll()
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: graph }, { status: 400 }))
+  await comment('307')
+  await drain()
+  const [kept] =
+    await sql`select e.status,e.reason from mychats.events e join mychats.threads t on t.id=e.thread where t.person='307'`
+  assert.deepEqual(
+    { ...kept },
+    {
+      status: 'failed',
+      reason: 'Provider rejected request (10/2534022). (#10) Sent outside of allowed window. See … … …',
+    },
+  )
+  t.mock.restoreAll()
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    sends.push(JSON.parse(init.body))
+    return Response.json({ message_id: 'm' + sends.length })
+  })
+  const { refusalText } = await import('../supabase/functions/mychats/providers.ts')
+  assert.equal(
+    refusalText('Requires instagram_business_manage_messages permission, @dana.k'),
+    'Requires instagram_business_manage_messages permission, …',
+  )
+  assert.equal(refusalText({ a: 1 }), '')
+  results.push({ case: 'refused twice', status: 'failed', clicks: 'none' })
+
   // 11. Text fallback near Meta's 1000 bytes: tracked links would pass it, so the owner's go.
   const short = [1, 2, 3].map((i) => ({ label: 'L' + i, url: 'https://x.co/' + i }))
   await sql`update mychats.rules set reply=${'א'.repeat(440)},steps=${sql.json({ open: null, gate: null, final: { links: short } })}
