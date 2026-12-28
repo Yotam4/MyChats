@@ -166,7 +166,7 @@ export async function ingest(events: Inbound[]) {
       const rules = await live()
       const caught = choose(rules, ev)
       // None of the keywords: a public reply for the other comments, except under a question.
-      const other = caught ? undefined : chooseOther(rules, ev)
+      const other = caught || ev.nested ? undefined : chooseOther(rules, ev)
       const question = !!other && isQuestion(ev.body)
       const match = caught ?? (question ? undefined : other)
       // The owner is chatting with them: a word they type is part of that chat. A comment or a
@@ -481,8 +481,9 @@ async function claim(lateAfter: number, catchUp: boolean) {
           when e.kind <> 'comment' then coalesce(u.d, 0) < ${DM_BUDGET}::int
           else coalesce(u.n, 0) < case when e.lane = 0 then ${LIVE_BUDGET}::int else ${CATCH_UP_BUDGET}::int end end
       -- Live first, then follow-ups (lane 2: they have a deadline), then catch-up; private
-      -- before public ('private' < 'public'), oldest comment first.
-      order by e.lane = 1, e.lane, e.action, e.occurred, e.id
+      -- before public ('private' < 'public'), a reply to a comment that asked for
+      -- nothing after those that did, oldest comment first.
+      order by e.lane = 1, e.lane, e.action, e.step is not distinct from 'other', e.occurred, e.id
       -- A person someone else is writing to right now is left out: usually their own new webhook,
       -- whose worker sends next. Waiting here could deadlock with it.
       for update of e, t skip locked limit 1`

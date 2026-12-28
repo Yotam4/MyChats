@@ -397,25 +397,24 @@ export function choose(rules: Rule[], event: Inbound) {
   if (best?.mode === 'any' && publicOnly(best)) return ranked.find((r) => r.mode !== 'any') ?? best
   return best
 }
-// A comment no automation catches still gets a public reply, when one on that post answers the
-// others too. Words it must not answer count here as well.
+// A comment no automation catches still gets a public reply, when the one on that post answers
+// the others too. A post with an automation of its own goes by that one alone, not by one for
+// all posts. Words any of them must not answer get nothing.
 export function chooseOther(rules: Rule[], event: Inbound) {
-  return rules
-    .filter(
-      (r) =>
-        r.enabled &&
-        r.channel === event.channel &&
-        event.kind === 'comment' &&
-        r.trigger === 'comment' &&
-        (!r.media || r.media === event.media) &&
-        answersOthers(r, event.body),
-    )
-    .sort(
-      (a, b) =>
-        Number(!!b.media) - Number(!!a.media) ||
-        b.priority - a.priority ||
-        String(a.id).localeCompare(String(b.id)),
-    )[0]
+  if (event.kind !== 'comment') return
+  const here = rules.filter(
+    (r) =>
+      r.enabled &&
+      r.channel === event.channel &&
+      r.trigger === 'comment' &&
+      (!r.media || r.media === event.media),
+  )
+  const own = here.filter((r) => r.media)
+  const asked = own.length ? own : here
+  if (asked.some((r) => explain(r, event.body).excludedBy)) return
+  return asked
+    .filter((r) => answersOthers(r, event.body))
+    .sort((a, b) => b.priority - a.priority || String(a.id).localeCompare(String(b.id)))[0]
 }
 export const answersOthers = (rule: Rule, body: string) =>
   rule.mode !== 'any' &&

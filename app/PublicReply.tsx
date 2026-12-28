@@ -80,6 +80,7 @@ function Versions({
           <button
             type="button"
             className="text"
+            aria-label={name === 'Public reply' ? undefined : '+ Add a version: ' + name.toLowerCase()}
             onClick={() => set({ ...value, texts: [...value.texts, ''] })}
           >
             + Add a version
@@ -154,7 +155,9 @@ export function OtherCommentsCard({
           <Versions value={value} set={set} name="Reply to other comments" />
           <p className="note">
             One public reply per person on {all ? 'each' : 'this'} post. Comments with a question mark
-            are left for you to answer.
+            are left for you to answer: they show in Activity.
+            {all &&
+              ' Posts with an automation of their own go by that one. Recovery won’t list people who got this reply.'}
           </p>
         </div>
       )}

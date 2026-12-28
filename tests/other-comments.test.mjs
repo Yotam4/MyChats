@@ -144,6 +144,15 @@ test('other comments: a public reply without a DM, from the same automation', as
   const map = ev('g', 'מפה')
   assert.deepEqual(await send(map), [['dm', map.external]])
 
+  // A post with its own automation goes by that one: the switch on one for all posts stays out.
+  await sql`update mychats.rules set other_replies=${thanks},exclusions=${['מחיר']} where name='All'`
+  assert.equal((await send(ev('i', 'יפה', { media: '95' }))).length, 1)
+  assert.deepEqual(await send(ev('i', 'מחיר', { media: '96' })), [])
+  await sql`update mychats.rules set other_replies='{}' where id=${id}`
+  assert.deepEqual(await send(ev('i', 'יפה')), [])
+  assert.deepEqual(await send(ev('j', 'ספאם')), [])
+  await sql`update mychats.rules set other_replies=${thanks} where id=${id}`
+
   // 9. Switched off while one waits (Instagram slowed public replies down): it does not go out.
   await sql`update mychats.channels set public_throttled_until=now()+interval '1 hour' where channel='instagram'`
   const held = ev('h', 'יפה')
