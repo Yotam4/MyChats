@@ -7,10 +7,12 @@ export const SAVED_MAX = 200
 // Saved ones, latest used first, then what the automations already say and isn't saved yet.
 export async function savedList(db: DB) {
   const saved = await db`select id,body from mychats.saved_replies order by used desc,id`
-  const rules = await db`select reply,public_replies,steps from mychats.rules order by updated desc,id`
+  const rules =
+    await db`select reply,public_replies,other_replies,steps from mychats.rules order by updated desc,id`
   const have = new Set(saved.map((s) => s.body))
   const texts = (rules as unknown as Rule[]).flatMap((r) => [
     ...(r.public_replies ?? []),
+    ...(r.other_replies ?? []),
     r.reply,
     ...(r.steps?.open?.more ?? []).map((c) => c.reply),
   ])

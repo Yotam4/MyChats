@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { X } from 'lucide-react'
 import { Switch } from './Steps'
 import { SavedReplies } from './SavedReplies'
@@ -9,9 +10,11 @@ export const PUBLIC_VERSIONS = 20
 export const PUBLIC_DEFAULTS = ['אצלך בפרטי 🏞️', 'בדרך אלייך 🫡', 'אצלך בהודעות 🇮🇱', 'שלחנו לך בפרטי 💙']
 // For an automation without a DM: none of these may promise one.
 export const ONLY_DEFAULTS = ['תודה שכתבת לנו 💙', 'כיף שאתם איתנו 🙏', 'נתראה בשטח 🏞️']
+// For comments that asked for nothing: a thank you, never a DM.
+export const OTHER_DEFAULTS = ['תודה רבה 💙', 'איזה כיף שאתם פה 🏞️', 'תודה, נתראה בשביל 🥾']
 const length = (s: string) => [...s].length
-export function publicOf(saved: string[] | undefined): Public {
-  return saved?.length ? { on: true, texts: [...saved] } : { on: false, texts: [...PUBLIC_DEFAULTS] }
+export function publicOf(saved: string[] | undefined, defaults = PUBLIC_DEFAULTS): Public {
+  return saved?.length ? { on: true, texts: [...saved] } : { on: false, texts: [...defaults] }
 }
 // What is saved: the written versions, or none when it is off.
 export const publicReplies = (p: Public, comment: boolean) =>
@@ -24,8 +27,24 @@ export function publicProblem(p: Public, comment: boolean, only = false) {
     return 'Public replies: up to ' + PUBLIC_MAX + ' characters.'
   return ''
 }
+export function otherProblem(p: Public, asked: boolean) {
+  if (!asked || !p.on) return ''
+  if (!publicReplies(p, asked).length) return 'Write a reply for other comments, or turn it off.'
+  if (p.texts.some((t) => length(t.trim()) > PUBLIC_MAX))
+    return 'Replies to other comments: up to ' + PUBLIC_MAX + ' characters.'
+  return ''
+}
 // The versions themselves: write, remove, add, or pick a saved one.
-function Versions({ value, set }: { value: Public; set: (p: Public) => void }) {
+function Versions({
+  value,
+  set,
+  name = 'Public reply',
+}: {
+  value: Public
+  set: (p: Public) => void
+  name?: string
+}) {
+  const id = useId()
   const edit = (i: number, text: string) =>
     set({ ...value, texts: value.texts.map((t, j) => (j === i ? text : t)) })
   return (
@@ -35,20 +54,20 @@ function Versions({ value, set }: { value: Public; set: (p: Public) => void }) {
           <textarea
             rows={1}
             dir="auto"
-            aria-label={'Public reply ' + (i + 1)}
-            aria-describedby={'public-count-' + i}
+            aria-label={name + ' ' + (i + 1)}
+            aria-describedby={id + i}
             placeholder="Write a public reply"
             value={t}
             onChange={(e) => edit(i, e.target.value)}
           />
-          <small id={'public-count-' + i} className={length(t) > PUBLIC_MAX ? 'error' : ''}>
+          <small id={id + i} className={length(t) > PUBLIC_MAX ? 'error' : ''}>
             {length(t)} / {PUBLIC_MAX}
           </small>
           {value.texts.length > 1 && (
             <button
               type="button"
               className="icon"
-              aria-label={'Remove public reply ' + (i + 1)}
+              aria-label={'Remove ' + name.toLowerCase() + ' ' + (i + 1)}
               onClick={() => set({ ...value, texts: value.texts.filter((_, j) => j !== i) })}
             >
               <X size={16} />
@@ -61,6 +80,7 @@ function Versions({ value, set }: { value: Public; set: (p: Public) => void }) {
           <button
             type="button"
             className="text"
+            aria-label={name === 'Public reply' ? undefined : '+ Add a version: ' + name.toLowerCase()}
             onClick={() => set({ ...value, texts: [...value.texts, ''] })}
           >
             + Add a version
@@ -100,6 +120,44 @@ export function PublicReplyCard({ value, set }: { value: Public; set: (p: Public
             Only with the DM: not on a repeat comment or for someone who opted out. It goes out once the
             DM is accepted. Up to 750 an hour; if Instagram slows them down, they pause on their own and
             DMs keep going.
+          </p>
+        </div>
+      )}
+    </section>
+  )
+}
+// "Reply to other comments too": the ones without the keywords, in the same automation.
+export function OtherCommentsCard({
+  value,
+  set,
+  all,
+}: {
+  value: Public
+  set: (p: Public) => void
+  // The automation answers every post.
+  all: boolean
+}) {
+  return (
+    <section className="step">
+      <div className="partRow">
+        <div>
+          <h3>Reply to other comments too</h3>
+          <small>Comments without your keywords. A public reply only, no DM.</small>
+        </div>
+        <Switch
+          on={value.on}
+          label="Reply to other comments too"
+          toggle={() => set({ ...value, on: !value.on })}
+        />
+      </div>
+      {value.on && (
+        <div className="links">
+          <Versions value={value} set={set} name="Reply to other comments" />
+          <p className="note">
+            One public reply per person on {all ? 'each' : 'this'} post. Comments with a question mark
+            are left for you to answer: they show in Activity.
+            {all &&
+              ' Posts with an automation of their own go by that one. Recovery won’t list people who got this reply.'}
           </p>
         </div>
       )}

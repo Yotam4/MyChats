@@ -243,6 +243,7 @@ test('follow-ups: 300 commenters, one reminder and one nudge at most, each only 
       public: 0,
       reminders: 40,
       nudges: 145,
+      others: 0,
       nudge_clicked: 0,
       choices: [{ choice: 0, people: 205, clicked: 60 }],
       links: [{ url: 'https://example.com/map', people: 60, clicks: 60 }],
@@ -250,7 +251,7 @@ test('follow-ups: 300 commenters, one reminder and one nudge at most, each only 
     },
   )
   assert.deepEqual(await overview(sql), [
-    { id: rule.id, commented: 300, dm: 300, replied: 300, clicked: 60 },
+    { id: rule.id, commented: 300, dm: 300, replied: 300, clicked: 60, others: 0 },
   ])
   // A range before any of it: nothing.
   await sql`update mychats.events set created=created-interval '8 days',occurred=occurred-interval '8 days'`

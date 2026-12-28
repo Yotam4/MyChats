@@ -268,6 +268,7 @@ test('choice buttons: each choice once, the tapped one after the follow, old but
       public: 0,
       reminders: 0,
       nudges: 1,
+      others: 0,
       nudge_clicked: 0,
       choices: [
         [0, 3],

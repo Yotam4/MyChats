@@ -48,11 +48,14 @@ function Words({ rule: r }: { rule: Rule }) {
 function facts(r: Rule, o?: Overview | null) {
   if (!o) return '\u00a0'
   const what = r.trigger === 'dm' ? 'message' : 'comment'
-  if (!o.commented) return 'No ' + what + 's in 30 days'
+  const others = !!o.others && count(o.others, 'reply', 'replies') + ' to other comments'
+  if (!o.commented)
+    return others ? 'No keyword comments in 30 days, ' + others : 'No ' + what + 's in 30 days'
   return [
     count(o.commented, what),
     publicOnly(r) ? count(o.replied, 'reply', 'replies') : count(o.dm, 'DM'),
     hasLinks(r) && count(o.clicked, 'click'),
+    others,
   ]
     .filter(Boolean)
     .join(', ')

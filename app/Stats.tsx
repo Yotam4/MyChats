@@ -8,7 +8,15 @@ import {
 } from '../supabase/functions/mychats/engine'
 import { api, Dialog, why } from './shared'
 
-export type Overview = { id: string; commented: number; dm: number; replied: number; clicked: number }
+export type Overview = {
+  id: string
+  commented: number
+  dm: number
+  replied: number
+  clicked: number
+  // Missing while the server is older than this app.
+  others?: number
+}
 type Saved = Rule & { id?: string }
 
 // A link as stored for its clicks (links.ts asHref): Hebrew %-escaped, host in lower case.
@@ -144,6 +152,7 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
   const tiles = data
     ? [
         !only && data.public && [data.public, 'public replies under comments'],
+        data.others && [data.others, 'replies to other comments', 'without your keywords'],
         rule.steps?.gate && [
           data.asked,
           'asked to follow first',
@@ -201,6 +210,12 @@ export function StatsDialog({ rule, close }: { rule: Saved; close: () => void })
             No {dm ? 'messages' : 'comments'} matched in this time.
             <br />
             Try a longer range.
+            {!!data.others && (
+              <>
+                <br />
+                Other comments that got a public reply: {data.others}.
+              </>
+            )}
           </p>
         ) : (
           <>

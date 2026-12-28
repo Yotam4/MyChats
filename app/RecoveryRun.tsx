@@ -787,6 +787,9 @@ function PostResult({
           <div className="line spread">
             <div>
               <h3>Answer new comments too</h3>
+              {plan.answer && !!plan.rule.other_replies?.length && (
+                <p>Comments without its words get a public reply.</p>
+              )}
               <p>
                 {idle && (plan.stops || (!live && plan.answer)) ? (
                   live ? (

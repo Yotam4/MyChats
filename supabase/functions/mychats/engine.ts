@@ -17,6 +17,8 @@ export type Rule = {
   steps?: Steps | null
   // Replies under the comment, next to the DM: one picked at random. Empty: none.
   public_replies?: string[]
+  // Public replies for comments on the post without the keywords. Empty: none.
+  other_replies?: string[]
 }
 // An automation's messages. The final text is `Rule.reply`.
 // One later message for people who did not act: sent once, `after` minutes later.
@@ -108,8 +110,7 @@ export function nudgeOf(rule: Rule, choice = 0): Message | null {
 export const publicOnly = (rule: Pick<Rule, 'trigger' | 'reply' | 'public_replies'>) =>
   rule.trigger === 'comment' && !rule.reply.trim() && !!rule.public_replies?.length
 // The public reply for one comment: any of the automation's versions.
-export function publicReplyOf(rule: Rule, random = Math.random()) {
-  const list = rule.public_replies ?? []
+export function publicReplyOf(rule: Rule, random = Math.random(), list = rule.public_replies ?? []) {
   return list.length ? list[Math.min(Math.floor(random * list.length), list.length - 1)] : null
 }
 // A message without buttons: a tap button becomes "Reply …", links go into the text.
@@ -396,6 +397,32 @@ export function choose(rules: Rule[], event: Inbound) {
   if (best?.mode === 'any' && publicOnly(best)) return ranked.find((r) => r.mode !== 'any') ?? best
   return best
 }
+// A comment no automation catches still gets a public reply, when the one on that post answers
+// the others too. A post with an automation of its own goes by that one alone, not by one for
+// all posts. Words any of them must not answer get nothing.
+export function chooseOther(rules: Rule[], event: Inbound) {
+  if (event.kind !== 'comment') return
+  const here = rules.filter(
+    (r) =>
+      r.enabled &&
+      r.channel === event.channel &&
+      r.trigger === 'comment' &&
+      (!r.media || r.media === event.media),
+  )
+  const own = here.filter((r) => r.media)
+  const asked = own.length ? own : here
+  if (asked.some((r) => explain(r, event.body).excludedBy)) return
+  return asked
+    .filter((r) => answersOthers(r, event.body))
+    .sort((a, b) => b.priority - a.priority || String(a.id).localeCompare(String(b.id)))[0]
+}
+export const answersOthers = (rule: Rule, body: string) =>
+  rule.mode !== 'any' &&
+  !!rule.other_replies?.length &&
+  !matches(rule, body) &&
+  matches({ ...rule, mode: 'any' }, body)
+// "Thanks" is no answer to a question: those are left for the owner.
+export const isQuestion = (body: string) => /[?\u061f\uff1f]/.test(body)
 export function windowOpen(channel: Channel, lastDM: number, now = Date.now()) {
   return (
     lastDM > 0 && lastDM <= now + 60000 && now - lastDM < (channel === 'tiktok' ? 2 : 1) * day - 30000
@@ -616,6 +643,8 @@ export type Stats = {
   asked: number
   followed: number
   public: number
+  // Public replies to comments without the keywords.
+  others: number
   reminders: number
   nudges: number
   nudge_clicked: number
