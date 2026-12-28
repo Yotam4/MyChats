@@ -3,6 +3,7 @@ import { track } from './links.ts'
 import {
   choicesOf,
   choose,
+  chooseOther,
   command,
   day,
   finalOf,
@@ -11,6 +12,7 @@ import {
   openingOf,
   remindOf,
   plainText,
+  isQuestion,
   publicOnly,
   publicReplyOf,
   parseTap,
@@ -161,7 +163,12 @@ export async function ingest(events: Inbound[]) {
       }
       // A typed button title counts as the tap.
       if (!held && ev.kind === 'dm' && ev.body && (await typedTap(tx, ev, thread.id))) continue
-      const match = choose(await live(), ev)
+      const rules = await live()
+      const caught = choose(rules, ev)
+      // None of the keywords: a public reply for the other comments, except under a question.
+      const other = caught ? undefined : chooseOther(rules, ev)
+      const question = !!other && isQuestion(ev.body)
+      const match = caught ?? (question ? undefined : other)
       // The owner is chatting with them: a word they type is part of that chat. A comment or a
       // tapped button still gets its answer.
       const chatting = ev.kind === 'dm' && ev.time < +(thread.quiet_until ?? 0)
@@ -175,7 +182,7 @@ export async function ingest(events: Inbound[]) {
               ? 'You were chatting'
               : null)
       // Only a public reply, no DM. After one, a comment that asks for a DM still gets it.
-      const only = !!match && publicOnly(match)
+      const only = !!match && (!caught || publicOnly(match))
       if (!reason && !dm) {
         const [already] =
           await tx`select id from mychats.events where thread=${thread.id} and kind='comment' and media=${ev.media} and reply is not null and (action='private' or ${only}::boolean) and status in ('queued','sending','accepted','unknown') limit 1`
@@ -192,11 +199,12 @@ export async function ingest(events: Inbound[]) {
           continue
         }
       }
+      if (question && reason === 'No matching rule') reason = 'A question, left for you'
       if (only) {
         // One that gets no public reply needs nothing from the owner: it stays out of review.
-        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,action,status,reason,outcome,review_note)
+        await tx`insert into mychats.events(thread,external,kind,media,body,occurred,rule_id,revision,reply,step,action,status,reason,outcome,review_note)
           values(${thread.id},${ev.external},${ev.kind},${ev.media},${ev.body},${new Date(ev.time)},${match.id!},${match.revision ?? null},
-            ${reason ? null : publicReplyOf(match)},'public',${reason ? 'skipped' : 'queued'},${reason},
+            ${reason ? null : publicReplyOf(match, Math.random(), caught ? match.public_replies : match.other_replies)},${caught ? null : 'other'},'public',${reason ? 'skipped' : 'queued'},${reason},
             ${reason ? 'resolved' : 'open'},${reason ? 'Public reply: ' + reason : null})`
         continue
       }
@@ -526,10 +534,14 @@ async function claim(lateAfter: number, catchUp: boolean) {
     }
     if (automatic && !event.batch && !reason) {
       const [live] =
-        await tx`select trigger,reply,public_replies from mychats.rules where id=${event.rule_id}
+        await tx`select trigger,reply,public_replies,other_replies from mychats.rules where id=${event.rule_id}
           and (enabled or finishing) for share`
       // Changed to a public reply only while this DM waited: it sends no DMs any more.
-      if (!live || (event.action === 'private' && publicOnly(live as unknown as Rule)))
+      if (
+        !live ||
+        (event.action === 'private' && publicOnly(live as unknown as Rule)) ||
+        (event.step === 'other' && !live.other_replies.length)
+      )
         reason = 'Automation turned off'
     }
     if (!reason && thread.channel === 'tiktok') {

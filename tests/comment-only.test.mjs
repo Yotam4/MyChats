@@ -126,7 +126,7 @@ test('comment-only automations: one public reply per person and post, never a DM
 
   // 6. Stats: people who got a reply, and why the rest did not.
   const [mine] = (await call('stats-overview', {})).body.rules.filter((r) => r.id === id)
-  assert.deepEqual({ ...mine }, { id, commented: 5, dm: 0, replied: 2, clicked: 0 })
+  assert.deepEqual({ ...mine }, { id, commented: 5, dm: 0, replied: 2, clicked: 0, others: 0 })
   const { body: stats } = await call('stats', { id, range: '30' })
   assert.equal(stats.commented, 5)
   assert.equal(stats.replied, 2)

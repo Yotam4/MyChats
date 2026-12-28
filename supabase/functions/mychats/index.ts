@@ -195,6 +195,12 @@ const ruleSchema = z
       .array(text.refine((s) => [...s].length <= 300, 'Public replies: up to 300 characters.'))
       .max(20)
       .default([]),
+    other_replies: z
+      .array(
+        text.refine((s) => [...s].length <= 300, 'Replies to other comments: up to 300 characters.'),
+      )
+      .max(20)
+      .default([]),
   })
   .refine((r) => r.mode === 'any' || r.keywords.length > 0, {
     message: 'Add a keyword or choose any comment',
@@ -269,6 +275,8 @@ function fieldsOf(r: RuleInput) {
   const steps = s && (s.open || s.gate || s.final.links.length) ? { ...s, open: open || null } : null
   // Only a comment has something to reply under.
   const public_replies = r.trigger === 'comment' ? r.public_replies : []
+  // The others are the comments without its keywords, next to a DM for those with them.
+  const other_replies = r.trigger === 'comment' && r.mode !== 'any' && reply ? r.other_replies : []
   return {
     name,
     trigger,
@@ -282,6 +290,7 @@ function fieldsOf(r: RuleInput) {
     reply,
     steps,
     public_replies,
+    other_replies,
   }
 }
 // Buttons only work once Meta sends us the taps (the messaging_postbacks webhook).

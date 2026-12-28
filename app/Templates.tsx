@@ -138,6 +138,7 @@ export function copyOf(r: Rule & { draft?: Partial<Rule> | null }): Rule {
     reply: from.reply,
     steps: from.steps ? structuredClone(from.steps) : null,
     public_replies: [...(from.public_replies ?? [])],
+    other_replies: [...(from.other_replies ?? [])],
   }
 }
 type Pick = { kind: 'template'; t: Template } | { kind: 'mine'; r: Rule & { id: string } }

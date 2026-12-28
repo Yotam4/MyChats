@@ -15,7 +15,9 @@ import {
 } from 'lucide-react'
 import {
   channels,
+  answersOthers,
   explain,
+  isQuestion,
   command,
   normalize,
   publicOnly,
@@ -31,8 +33,12 @@ import { StatsDialog, useOverview } from './Stats'
 import { copyOf, TEMPLATES, TemplatePicker } from './Templates'
 import {
   ONLY_DEFAULTS,
+  OTHER_DEFAULTS,
+  OtherCommentsCard,
+  otherProblem,
   OnlyPublicCard,
   publicOf,
+  PUBLIC_MAX,
   publicProblem,
   publicReplies,
   PublicReplyCard,
@@ -79,7 +85,10 @@ function ask(r: Rule, caption = '') {
     (publicOnly(r) ? 'public reply' : 'DM') +
     ' on ' +
     names[r.channel] +
-    '.'
+    '.' +
+    (r.other_replies?.length
+      ? ' Other comments ' + (r.media ? 'there' : 'on every post') + ' will get a public reply.'
+      : '')
   )
 }
 // Another live automation that answers the same words in the same place: only one of the two
@@ -150,6 +159,12 @@ function showProblem(form: HTMLFormElement | null, message: string) {
     bad = typed.filter(
       (f) => words(f.value) && typed.some((g) => g !== f && words(g.value) === words(f.value)),
     )
+  } else if (message.includes('other comments')) {
+    bad = fields.filter(
+      (f) =>
+        f.getAttribute('aria-label')?.startsWith('Reply to other comments ') &&
+        (empty(f) || [...f.value.trim()].length > PUBLIC_MAX),
+    )
   } else if (message.includes('public reply')) {
     bad = fields.filter((f) => f.getAttribute('aria-label')?.startsWith('Public reply ') && empty(f))
   } else if (message.startsWith('Give every button')) {
@@ -209,6 +224,7 @@ function Editor({
   const [pub, setPub] = useState<Public>(() =>
     publicOf(publicOnly(initial) ? [] : initial.public_replies),
   )
+  const [others, setOthers] = useState<Public>(() => publicOf(initial.other_replies, OTHER_DEFAULTS))
   const [alone, setAlone] = useState<Public>(() => ({
     on: true,
     texts: publicOnly(initial) ? [...initial.public_replies!] : [...ONLY_DEFAULTS],
@@ -251,6 +267,9 @@ function Editor({
   function patch(d: Partial<Rule>) {
     set({ ...r, ...d })
   }
+  const any = r.mode === 'any'
+  // Comments without the keywords: only next to a DM for those that have them.
+  const rest = comment && !only && !any
   const rule = {
     ...r,
     keywords: r.mode === 'any' ? [] : keys,
@@ -259,8 +278,8 @@ function Editor({
     reply: only ? '' : r.reply,
     steps: only ? null : stepsOf(flow, r.channel),
     public_replies: publicReplies(only ? alone : pub, comment),
+    other_replies: publicReplies(others, rest),
   }
-  const any = r.mode === 'any'
   const bytes = new TextEncoder().encode(r.reply).length
   const messagesBad = only
     ? publicProblem(alone, comment, true)
@@ -271,7 +290,7 @@ function Editor({
         : bytes > 1000
           ? 'The message is too long to send. Shorten it.'
           : ''
-  const publicBad = only ? '' : publicProblem(pub, comment)
+  const publicBad = only ? '' : publicProblem(pub, comment) || otherProblem(others, rest)
   const triggerBad = comment && ready && !placed ? PICK_POST : ''
   const invalid = triggerBad || messagesBad || publicBad
   const STEPS = [
@@ -359,6 +378,7 @@ function Editor({
         ]
       : [messages]),
     ...(comment && !only ? [{ label: 'Public reply', parts: [pub.on ? 'On' : 'Off'] }] : []),
+    ...(rest ? [{ label: 'Other comments', parts: [others.on ? 'Public reply' : 'No reply'] }] : []),
   ]
   // An any-comment automation has no word to show: an ordinary comment instead.
   const sample = test || rule.keywords[0] || (any ? (comment ? 'איזה יופי של מקום' : 'היי') : '')
@@ -372,6 +392,13 @@ function Editor({
   }, [invalid])
   const verdict = explain(rule, sample)
   const hit = verdict.matched && (comment || !command(sample))
+  // What a comment without the keywords gets.
+  const elsewhere = (body: string) =>
+    !answersOthers(rule, body)
+      ? undefined
+      : isQuestion(body)
+        ? { note: 'A question: left for you' }
+        : { reply: rule.other_replies[0], note: 'Public reply only, no DM' }
   const editable = (x: Rule) =>
     JSON.stringify([
       x.name,
@@ -387,6 +414,7 @@ function Editor({
       // Saved steps come back with their keys reordered: compare them as the editor builds them.
       stepsOf(flowOf(x.steps), x.channel),
       x.trigger === 'comment' ? (x.public_replies ?? []) : [],
+      x.other_replies ?? [],
     ])
   const dirty =
     editable(rule) !==
@@ -420,7 +448,8 @@ function Editor({
         (now.trigger !== rule.trigger ||
           (now.media || '') !== (rule.media || '') ||
           (now.mode !== rule.mode && rule.mode !== 'exact') ||
-          publicOnly(now) !== publicOnly(rule))
+          publicOnly(now) !== publicOnly(rule) ||
+          (!now.other_replies?.length && rule.other_replies.length > 0))
       const parts = [others && ask(rule, selected?.caption), twice].filter(Boolean)
       if (parts.length && !confirm(['Publish these changes?', ...parts].join('\n\n'))) return
     }
@@ -746,6 +775,7 @@ function Editor({
               aria-label={STEPS[2].name}
             >
               {comment && !only && <PublicReplyCard value={pub} set={setPub} />}
+              {rest && <OtherCommentsCard value={others} set={setOthers} all={!r.media} />}
               <section className="step">
                 <h3>{invalid || needs[0] ? 'Not ready yet' : 'Ready to go'}</h3>
                 <dl className="summary">
@@ -764,7 +794,7 @@ function Editor({
                         type="button"
                         className="text"
                         aria-label={'Edit ' + x.label.toLowerCase()}
-                        onClick={() => go(i)}
+                        onClick={() => go(Math.min(i, 2))}
                       >
                         Edit
                       </button>
@@ -830,6 +860,16 @@ function Editor({
                   comment={comment}
                   publicReply={rule.public_replies[0]}
                   only={only}
+                  other={elsewhere(sample)}
+                  // On the last step, next to their switch: what two ordinary comments get.
+                  examples={
+                    last && !test
+                      ? ['מלכים', 'כמה ימים זה לוקח?'].flatMap((body) => {
+                          const got = elsewhere(body)
+                          return got ? [{ body, ...got }] : []
+                        })
+                      : []
+                  }
                 />
               </div>
               <label>
@@ -845,7 +885,7 @@ function Editor({
                   {sample
                     ? !comment && command(sample)
                       ? 'Inbox command takes priority'
-                      : describe(verdict)
+                      : (elsewhere(sample)?.note ?? describe(verdict))
                     : 'Nothing is sent during a test.'}
                 </small>
               </label>

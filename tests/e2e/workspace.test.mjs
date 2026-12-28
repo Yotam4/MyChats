@@ -1392,6 +1392,68 @@ test('Private workspace in Chromium', async (t) => {
     assert.ok(await kind('Only a public reply').isChecked())
     await click('Close')
   })
+  await t.test(
+    'Reply to other comments too: same automation, own versions, shown in the preview',
+    async () => {
+      const shot = async (name) => {
+        if (!process.env.SCREENSHOTS) return
+        for (const width of [360, 1280]) {
+          await page.setViewportSize({ width, height: 860 })
+          await page.waitForTimeout(250)
+          await page.screenshot({ path: `${process.env.SCREENSHOTS}/${name}-${width}.png` })
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+      }
+      await click('Automations')
+      await click('New automation')
+      await click('Start from scratch')
+      await field('Automation name').fill('Sea to sea')
+      await page.getByLabel('Post or Reel', { exact: true }).selectOption('25')
+      await page.getByLabel('Keywords').fill('אל המעיין')
+      await page.keyboard.press('Enter')
+      await click('Next: Messages →')
+      await page.locator('.msgField textarea').first().fill('הנה המסלול')
+      await click('Next: Go live →')
+      const other = page.getByRole('switch', { name: 'Reply to other comments too' })
+      assert.equal(await other.getAttribute('aria-checked'), 'false', 'off unless chosen')
+      await other.click()
+      assert.equal(await field('Reply to other comments 1').inputValue(), 'תודה רבה 💙')
+      await visible('A question: left for you')
+      await other.scrollIntoViewIfNeeded()
+      await shot('other-comments')
+      for (const n of [1, 2, 3]) await field('Reply to other comments ' + n).fill(' ')
+      assert.ok(await btn('Save').isDisabled())
+      await btn('Show the problem').click()
+      assert.equal(
+        await page.evaluate(() => document.activeElement.ariaLabel),
+        'Reply to other comments 1',
+      )
+      await field('Reply to other comments 1').fill('תודה 💙')
+      // Try one: with the word it is the DM, without it the public reply.
+      await field('Test input').fill('מלכים')
+      await visible('Public reply only, no DM')
+      await field('Test input').fill('')
+      // Every comment gets the DM: there are no others.
+      await btn('Edit trigger').click()
+      await page.getByLabel('Reply to').selectOption('any')
+      await steps().nth(2).click()
+      assert.equal(await other.count(), 0)
+      await steps().nth(0).click()
+      await page.getByLabel('Reply to').selectOption('phrase')
+      await steps().nth(2).click()
+      assert.equal(await field('Reply to other comments 1').inputValue(), 'תודה 💙', 'kept')
+      await btn('Edit other comments').click()
+      assert.ok(await other.isVisible())
+      await click('Save')
+      await settle()
+      const rule = (await (await request('workspace')).json()).rules.find((r) => r.name === 'Sea to sea')
+      assert.deepEqual(rule.other_replies, ['תודה 💙'])
+      const row = page.locator('.ruleRow').filter({ hasText: 'Sea to sea' })
+      await row.getByRole('button', { name: 'Edit' }).click()
+      assert.equal(await other.getAttribute('aria-checked'), 'true')
+      await click('Close')
+    },
+  )
   await t.test('Mobile layout, disconnect, reconnect without settings, local sign out', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     for (const name of ['Activity', 'Recovery', 'Inbox', 'Automations', 'Channels']) {

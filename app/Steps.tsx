@@ -984,6 +984,7 @@ export function replay(
   return { lines, pending, clicked }
 }
 // The live preview: a chat you can tap through. Nothing is sent.
+type Other = { reply?: string; note: string }
 export function StepsPreview({
   flow,
   channel,
@@ -993,6 +994,8 @@ export function StepsPreview({
   comment,
   publicReply,
   only = false,
+  other,
+  examples = [],
 }: {
   flow: Flow
   channel: Channel
@@ -1004,6 +1007,10 @@ export function StepsPreview({
   publicReply?: string
   // Only the public reply: there is no chat after it.
   only?: boolean
+  // What this comment gets when it has none of the keywords.
+  other?: Other
+  // Such comments, shown after the chat.
+  examples?: (Other & { body: string })[]
 }) {
   const steps = stepsFor(flow, channel)
   const gate = steps.gate && !only
@@ -1032,7 +1039,16 @@ export function StepsPreview({
     { kind: 'meta', text: comment ? 'Comment' : 'Incoming DM' },
     { kind: 'them', text: sample || 'Add a keyword to try a message' },
   ]
-  if (!hit)
+  const under = (o: Other) => {
+    if (o.reply)
+      lines.push(
+        { kind: 'meta', text: 'Public reply under the comment' },
+        { kind: 'bot', text: o.reply },
+      )
+    lines.push({ kind: 'quiet', text: o.note })
+  }
+  if (!hit && other) under(other)
+  else if (!hit)
     lines.push({ kind: 'quiet', text: sample ? 'No reply for this message' : 'Waiting for a match' })
   else {
     if (comment && publicReply)
@@ -1045,6 +1061,10 @@ export function StepsPreview({
       if (comment) lines.push({ kind: 'meta', text: 'Private reply' })
       lines.push(...played.lines)
     }
+  }
+  for (const e of examples) {
+    lines.push({ kind: 'meta', text: 'Another comment' }, { kind: 'them', text: e.body })
+    under(e)
   }
   const pending = hit && !only ? played.pending : null
   const taps = acts.filter((a) => a.t === 'tap').length

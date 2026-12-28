@@ -57,7 +57,7 @@ export type Item = {
   media: string
   outcome: string
   review_note: string | null
-  step: 'open' | 'follow' | 'again' | 'final' | 'gate' | 'remind' | 'nudge' | null
+  step: 'open' | 'follow' | 'again' | 'final' | 'gate' | 'remind' | 'nudge' | 'other' | null
   // Someone opened one of this message's tracked links.
   clicked?: boolean
   message?: { buttons?: { title: string }[] } | null
@@ -71,6 +71,7 @@ export const stepNames: Record<NonNullable<Item['step']>, string> = {
   gate: 'Checking follow',
   remind: 'Reminder',
   nudge: 'Nudge',
+  other: 'Other comment',
 }
 // What came in: a button tap reads as the tap, a follow-up as ours, anything else as its kind.
 export const inbound = (e: Item) =>

@@ -25,7 +25,7 @@ const TAP_REASONS = [
 // and the link or a tap's reason answers one only after this person got the opening.
 const events = (db: DB, rule: string | null, from: string | null) => db`
   select e.id, e.rule_id, e.thread, e.kind, e.step, e.status, e.reason, e.choice, e.created, e.action,
-    (e.kind in ('comment', 'dm') and not t.tap and coalesce(e.reason <> all(${CAUGHT_UP_ONLY}), true)) as trigger,
+    (e.kind in ('comment', 'dm') and not t.tap and e.step is distinct from 'other' and coalesce(e.reason <> all(${CAUGHT_UP_ONLY}), true)) as trigger,
     t.tap,
     -- A catch-up of an old comment may only reply in public: no DM.
     (e.status = 'accepted' and e.action is distinct from 'public') as sent
@@ -47,11 +47,14 @@ export async function overview(db: DB) {
     with per as (select ev.rule_id, bool_or(ev.trigger) as came,
       bool_or(ev.trigger and ev.sent) as dm, bool_or(ev.trigger and ev.status = 'accepted') as replied, bool_or(l.first_click is not null) as clicked
       from (${events(db, null, since('30'))}) ev left join mychats.links l on l.event = ev.id
-      group by ev.rule_id, ev.thread)
-    select rule_id as id, count(*)::int as commented, count(*) filter (where dm)::int as dm,
-      count(*) filter (where replied)::int as replied,
-      count(*) filter (where dm and clicked)::int as clicked
-    from per where came group by rule_id`
+      group by ev.rule_id, ev.thread),
+    other as (select rule_id, count(*)::int as n from mychats.events
+      where step = 'other' and status = 'accepted' and occurred >= ${since('30')}::timestamptz group by rule_id)
+    select coalesce(per.rule_id, other.rule_id) as id, count(*) filter (where came)::int as commented, count(*) filter (where came and dm)::int as dm,
+      count(*) filter (where came and replied)::int as replied,
+      count(*) filter (where came and dm and clicked)::int as clicked, coalesce(max(other.n), 0)::int as others
+    from per full join other on other.rule_id = per.rule_id
+    group by 1 having bool_or(came) or max(other.n) > 0`
   return rows.map((r) => ({ ...r })) as {
     id: string
     commented: number
@@ -59,6 +62,8 @@ export async function overview(db: DB) {
     // Any answer, the DM or a public reply: what an automation without a DM counts.
     replied: number
     clicked: number
+    // Public replies to comments without its keywords.
+    others: number
   }[]
 }
 
@@ -86,6 +91,7 @@ export async function detail(db: DB, rule: string, range: Range) {
       (select count(*) from asked)::int as asked,
       (select count(*) from asked where thread in (select thread from got_link))::int as followed,
       (select count(*) from mine where status = 'accepted' and (kind = 'public' or trigger and action = 'public'))::int as public,
+      (select count(*) from ev where step = 'other' and status = 'accepted')::int as others,
       (select count(*) from after where kind = 'followup' and step = 'remind' and status = 'accepted')::int as reminders,
       (select count(*) from after where kind = 'followup' and step = 'nudge' and status = 'accepted')::int as nudges,
       (select count(distinct thread) from clicks where step = 'nudge')::int as nudge_clicked,
