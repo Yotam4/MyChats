@@ -6,7 +6,7 @@ import { start } from './fixture.mjs'
 // "not yet", and the link on the third tap at the latest. And replies under a comment.
 test('recheck: a slow follow still gets the link, once, and replies get nothing', async (t) => {
   const { sql } = await start(t)
-  const { drain, ingest, saveSecret, sweepStalled } =
+  const { drain, drainSoon, ingest, saveSecret, sweepStalled } =
     await import('../supabase/functions/mychats/store.ts')
   const ref = await saveSecret(sql, { access: 'token' })
   await sql`update mychats.channels set token_secret=${ref},account='11',label='@ela.maayan',
@@ -37,6 +37,7 @@ test('recheck: a slow follow still gets the link, once, and replies get nothing'
     if (url.searchParams.get('fields') === 'is_user_follow_business') {
       reads.set(path, (reads.get(path) ?? 0) + 1)
       const a = answers.get(path) ?? false
+      if (typeof a === 'function') return await a()
       if (a === 'network') throw new TypeError('fetch failed')
       if (typeof a === 'boolean') return Response.json({ is_user_follow_business: a })
       return Response.json({ error: { code: a, error_subcode: 33 } }, { status: 400 })
@@ -103,12 +104,12 @@ test('recheck: a slow follow still gets the link, once, and replies get nothing'
   // 1. Instagram shows the follow after a while: the link goes out by itself, once.
   await told('1')
   assert.deepEqual(got.get('1'), ASKED)
-  assert.ok(Math.abs((await recheck('1')).mins - 1) < 0.2, 'first look a minute later')
+  assert.ok(Math.abs((await recheck('1')).mins - 1.15) < 0.3, 'first look a minute later')
   await pass('1', 1)
   assert.deepEqual(got.get('1'), ASKED, 'still no: nothing is said')
-  assert.ok(Math.abs((await recheck('1')).mins - 1) < 0.2)
+  assert.ok(Math.abs((await recheck('1')).mins - 1.15) < 0.3)
   await pass('1', 20)
-  assert.ok(Math.abs((await recheck('1')).mins - 20) < 0.2, 'looks get rarer')
+  assert.ok(Math.abs((await recheck('1')).mins - 22.5) < 2.7, 'looks get rarer')
   answers.set('1', true)
   await pass('1', 40)
   assert.deepEqual(got.get('1'), [...ASKED, 'link'])
@@ -120,7 +121,7 @@ test('recheck: a slow follow still gets the link, once, and replies get nothing'
   // 2. Never follows: it gives up quietly after 6 hours. Another tap starts it again.
   await told('2')
   await pass('2', 5 * 60)
-  assert.ok(Math.abs((await recheck('2')).mins - 60) < 0.2, 'an hour apart at most')
+  assert.ok(Math.abs((await recheck('2')).mins - 67.5) < 7.7, 'an hour apart at most')
   await pass('2', 6 * 60 + 1)
   let r = await recheck('2')
   assert.deepEqual([r.status, r.reason, r.outcome], ['skipped', 'Still not following', 'resolved'])
@@ -195,7 +196,52 @@ test('recheck: a slow follow still gets the link, once, and replies get nothing'
   await pass('8', 2)
   assert.equal(got.get('8').at(-1), 'link')
 
-  // 8. A reply under a comment, keyword or not, gets nothing and leaves no trace.
+  // 8. They comment again while Instagram is being asked: one link, from the new steps.
+  await told('a')
+  answers.set('a', async () => {
+    const e = ev('a', 'comment', { media: '93' })
+    byComment.set(e.external, 'a')
+    await ingest([e])
+    return Response.json({ is_user_follow_business: true })
+  })
+  await pass('a', 2)
+  answers.set('a', true)
+  await run()
+  await tap('a', 'open')
+  assert.deepEqual(got.get('a'), [...ASKED, ASKED[0], 'link'])
+
+  // 9. Meta asks to slow down on a recheck: only rechecks wait, live replies go on.
+  await told('b')
+  await told('c')
+  answers.set('b', () => Response.json({ error: { code: 4 } }, { status: 400 }))
+  await pass('b', 2)
+  assert.ok((await recheck('b')).mins > 14)
+  assert.ok((await recheck('c')).mins > 14)
+  assert.deepEqual((await recheck('b')).status, 'queued')
+  await comment('d')
+  assert.deepEqual(got.get('d'), [ASKED[0]])
+  // A tap that has to wait behind a recheck in flight does not keep the database busy.
+  await sql`update mychats.events e set status='sending',claimed=now() from mychats.threads t
+    where t.id=e.thread and t.person='c' and e.kind='followup'`
+  await ingest([ev('c', 'tap', { payload: 'mc:followed:' + rule.id })])
+  const before = Date.now()
+  setTimeout(
+    () => sql`update mychats.events set status='queued' where status='sending'`.then(() => {}),
+    1500,
+  )
+  answers.set('c', true)
+  await drainSoon()
+  assert.equal(got.get('c').at(-1), 'link')
+  assert.ok(Date.now() - before < 5000)
+
+  // 10. The access was revoked: the owner is told, though nothing was being sent.
+  answers.set('b', () => Response.json({ error: { code: 190 } }, { status: 401 }))
+  await pass('b', 3)
+  const [{ issue }] = await sql`select issue from mychats.channels where channel='instagram'`
+  assert.match(issue, /Reconnect/)
+  await sql`update mychats.channels set issue=null where channel='instagram'`
+
+  // 11. A reply under a comment, keyword or not, gets nothing and leaves no trace.
   await ingest([ev('9', 'comment', { parent: 'c1' }), ev('1', 'comment', { parent: 'c1', media: '92' })])
   await drain()
   assert.equal(got.get('9'), undefined)

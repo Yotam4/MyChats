@@ -631,7 +631,8 @@ export async function drainSoon() {
         or status='queued' and next_attempt <= now() + interval '10 seconds')`
     if (!due?.at) return
     await new Promise((done) =>
-      setTimeout(done, Math.min(Math.max(+due.at - Date.now(), 0), 6000, until - Date.now())),
+      // Due but held back by another message to them: look again shortly, not nonstop.
+      setTimeout(done, Math.min(Math.max(+due.at - Date.now(), 400), 6000, until - Date.now())),
     )
   } while (Date.now() < until)
   await drain(share)
@@ -719,7 +720,9 @@ const FOLLOW_UP_MARGIN = 5 * 60000
 // After a "not yet" the follow is checked again by itself: a minute later, then each time as long
 // again as they have waited (at most an hour), for this long.
 const RECHECK_FOR = 6 * 3600000
-const recheckIn = (waited: number) => Math.min(Math.max(waited, 60000), 3600000)
+// Up to a quarter longer, so a busy post's rechecks don't all come at once.
+const recheckIn = (waited: number) =>
+  Math.min(Math.max(waited, 60000), 3600000) * (1 + Math.random() / 4)
 type Due =
   | { step: 'remind' | 'nudge' | 'final'; message: Message; choice?: number }
   | { skip: string; note?: string }
@@ -756,12 +759,23 @@ async function followUpMessage(
   try {
     // The owner removed the follow step meanwhile: nothing left to check.
     const following = !r.steps?.gate || (await follows(thread.account, token, thread.person))
-    await steady`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
+    if (r.steps?.gate)
+      await steady`update mychats.channels set follow_issue=null where channel=${thread.channel} and follow_issue is not null`
     const choice = hasChoice(r, flow.choice) ? flow.choice : 0
     if (following) return { step: 'final', message: finalOf(r, choice), choice }
   } catch (e) {
-    // A recheck sends nothing after this, so it is what tells the channel to slow down.
-    if (kind === 'recheck' && e instanceof Throttled) throw e
+    if (kind === 'recheck') {
+      // No send follows that would find out the access is gone.
+      if (e instanceof AccessRevoked) throw e
+      // Meta asked to slow down: rechecks can wait, live replies go on.
+      if (e instanceof Throttled) {
+        const until = new Date(Date.now() + Math.max(e.wait ?? 0, 15 * 60000))
+        await steady`update mychats.events set next_attempt=${until},occurred=${until} where id in (
+          select id from mychats.events where status='queued' and step='recheck' and next_attempt<${until}
+          order by id for update skip locked)`
+        return { wait: +until - Date.now() }
+      }
+    }
     note = e instanceof Rejected ? refusal(e) : 'no answer from Instagram'
     // Follow status unknown: the reminder goes as planned. A permission answer warns the owner.
     if (e instanceof Rejected && FOLLOW_BLOCKED.has(e.code))
@@ -792,7 +806,7 @@ async function queueFollowUp(event: Record<string, any>, step: string | null) {
     await steady`insert into mychats.events(thread,external,kind,body,occurred,rule_id,step,status,lane,next_attempt)
       values(${event.thread},${'recheck:' + r.id + ':' + +row.flow_started},'followup','',${at},${r.id!},'recheck','queued',2,${at})
       on conflict (thread,kind,external) do update set status='queued',step='recheck',reason=null,outcome='open',
-        review_note=null,finished=null,attempts=0,next_attempt=excluded.next_attempt,occurred=excluded.occurred
+        review_note=null,reply=null,message=null,choice=null,finished=null,attempts=0,next_attempt=excluded.next_attempt,occurred=excluded.occurred
         where events.status in ('queued','skipped','failed')`
   }
   const after =
@@ -943,6 +957,16 @@ async function deliverOne(task: Task) {
       await steady`update mychats.events set status='skipped',reason=${due.skip},outcome='resolved',
           review_note=${'Follow-up: ' + due.skip + (due.note ? ' (' + due.note + ')' : '')},finished=now() where id=${event.id}`
       return
+    }
+    // They commented again while Instagram was asked: that comment's steps count now.
+    if (gated || due) {
+      const [stale] = await steady`select 1 from mychats.events e join mychats.flows f
+        on f.thread=e.thread and f.rule_id=e.rule_id where e.id=${event.id} and f.started>e.created`
+      if (stale) {
+        await steady`update mychats.events set status='skipped',reason='Steps started over',outcome='resolved',
+            review_note=${(gated ? 'Tap: ' : 'Follow-up: ') + 'Steps started over'},finished=now() where id=${event.id}`
+        return
+      }
     }
     if (due) {
       Object.assign(message, due.message)
