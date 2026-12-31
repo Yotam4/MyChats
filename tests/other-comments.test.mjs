@@ -127,7 +127,7 @@ test('other comments: a public reply without a DM, from the same automation', as
   // 6. Nothing for a blocked word, another post, a reply under a comment, or someone who opted out.
   assert.deepEqual(await send(ev('e', 'ספאם')), [])
   assert.deepEqual(await send(ev('e', 'יפה', { media: '91' })), [])
-  assert.deepEqual(await send(ev('e', 'יפה', { nested: true })), [])
+  assert.deepEqual(await send(ev('e', 'יפה', { parent: 'x1' })), [])
   await send(ev('f', 'עצור', { kind: 'dm', media: '' }))
   assert.deepEqual(await send(ev('f', 'יפה')), [])
 
