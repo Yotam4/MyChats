@@ -691,7 +691,8 @@ export function StepsEditor({
                       <Count id="again-count" value={flow.again} max={MESSAGE_MAX} />
                     </div>
                     <p className="note">
-                      Each tap checks again. After 5 taps we stop answering; a new comment starts over.
+                      Each tap checks again, and we keep checking for 6 hours. On the 3rd tap they get
+                      the link anyway.
                     </p>
                     <FollowUpCard
                       id="remind"
@@ -848,7 +849,6 @@ type Line =
       // The opening message's buttons: one per choice.
       choices?: { title: string; id: number; live: boolean }[]
       links?: Flow['links']
-      note?: string
     }
 // What the person did in the preview, in order: a tap (and whether they followed at that
 // moment; `choice` for an opening button), a click on a link, or time passing until the
@@ -882,7 +882,7 @@ export function replay(
   const button = flow.followButton || 'Button'
   const lines: Line[] = []
   // opening: waits for the opening tap; gating: waits for "I followed"; done: link sent.
-  let stage = (open ? 'opening' : 'done') as 'opening' | 'gating' | 'done' | 'stopped'
+  let stage = (open ? 'opening' : 'done') as 'opening' | 'gating' | 'done'
   let taps = 0
   let pending = null as Pending
   let clicked = false
@@ -901,23 +901,18 @@ export function replay(
     if (links.length) nudgeLinks = links
     pending = nudgeOn && !used.nudge && nudgeLinks.length ? 'nudge' : null
   }
-  const ask = (text: string, note?: string) => {
-    lines.push({ kind: 'card', text, tap: { title: button, live: false }, note })
+  const ask = (text: string) => {
+    lines.push({ kind: 'card', text, tap: { title: button, live: false } })
     pending = remindOn && !used.remind ? 'remind' : null
   }
   // "I followed", or another opening button while the follow check waits.
   const followed = (a: { follows: boolean }) => {
     taps++
-    if (taps > 5) {
-      lines.push({ kind: 'quiet', text: 'No reply: stopped after 5 taps. A new comment starts over.' })
-      stage = 'stopped'
-      pending = null
-    } else if (a.follows) sendFinal(waiting)
-    else
-      ask(
-        flow.again || 'Write what they get if they don’t follow yet',
-        taps === 5 ? '5th tap: the next tap gets no reply' : undefined,
-      )
+    if (a.follows) sendFinal(waiting)
+    else if (taps >= 3) {
+      lines.push({ kind: 'quiet', text: '3rd tap: they get the link anyway' })
+      sendFinal(waiting)
+    } else ask(flow.again || 'Write what they get if they don’t follow yet')
   }
   if (open)
     lines.push({
@@ -934,8 +929,7 @@ export function replay(
       if (a.choice !== undefined || stage === 'opening') {
         const id = index < 0 ? 0 : a.choice!
         lines.push({ kind: 'me', text: title(choices[Math.max(index, 0)], Math.max(index, 0)) })
-        if (stage === 'stopped') lines.push({ kind: 'quiet', text: 'No reply: stopped after 5 taps.' })
-        else if (got.has(id)) lines.push({ kind: 'quiet', text: 'No reply: they already got this one.' })
+        if (got.has(id)) lines.push({ kind: 'quiet', text: 'No reply: they already got this one.' })
         else if (stage === 'done' || !gate) sendFinal(id)
         else if (stage === 'opening') {
           waiting = id
@@ -974,7 +968,7 @@ export function replay(
   // Only the newest tap button can still be tapped; with choices, the opening's other
   // buttons stay live.
   const opening = lines.find((l) => l.kind === 'card' && l.choices)
-  if (opening?.kind === 'card' && opening.choices && stage !== 'stopped')
+  if (opening?.kind === 'card' && opening.choices)
     for (const c of opening.choices)
       c.live = stage === 'opening' || (multi && (stage === 'gating' || !got.has(c.id)))
   if (stage === 'gating') {
@@ -1137,7 +1131,6 @@ export function StepsPreview({
                   </a>
                 ))}
               </div>
-              {m.note && <p className="meta">{m.note}</p>}
             </div>
           ) : (
             <div

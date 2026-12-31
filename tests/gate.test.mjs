@@ -5,7 +5,7 @@ import { start } from './fixture.mjs'
 // A Reel with a follow-gated automation and 300 commenters:
 // 180 already follow, 70 follow after one or two taps (20 of them type "עקבתי"),
 // 30 never follow and keep tapping, 10 opted out, 10 hit the cap and come back on another Reel.
-test('follow gate: 300 commenters, one link per follower, none for the rest', async (t) => {
+test('follow gate: 300 commenters, one link each, on the third tap at the latest', async (t) => {
   const { sql, pending } = await start(t)
   const { drain, ingest, saveSecret, GATE_TAPS } = await import('../supabase/functions/mychats/store.ts')
   const ref = await saveSecret(sql, { access: 'token' })
@@ -94,8 +94,9 @@ test('follow gate: 300 commenters, one link per follower, none for the rest', as
   async function run() {
     for (let i = 0; i < 200; i++) {
       await sql`update mychats.events set next_attempt=now()-interval '1 second'
-        where status='queued' and next_attempt>now()`
-      const [{ c }] = await sql`select count(*)::int as c from mychats.events where status='queued'`
+        where status='queued' and kind<>'followup' and next_attempt>now()`
+      const [{ c }] = await sql`select count(*)::int as c from mychats.events
+        where status='queued' and kind<>'followup'`
       if (!c) return
       await drain()
     }
@@ -171,7 +172,7 @@ test('follow gate: 300 commenters, one link per follower, none for the rest', as
   row('follow after 2 taps', twoTaps)
   row('never follow', never)
   row('opted out', optedOut)
-  row('cap, then new comment', restart)
+  row('third tap, then new comment', restart)
 
   // Followers: one opening, one link, never a follow message.
   for (const p of already) {
@@ -182,12 +183,15 @@ test('follow gate: 300 commenters, one link per follower, none for the rest', as
   assert.equal(await reasons(doubles, 'Already checking'), 20)
   for (const p of oneTap) assert.deepEqual(sent.get(p), ['opening', 'follow', 'link'], p)
   for (const p of twoTaps) assert.deepEqual(sent.get(p), ['opening', 'follow', 'again', 'link'], p)
-  // Never: the follow message, then "not yet" for each of the first 5 taps, then silence.
+  // Never: the follow message, "not yet" twice, and the link on the third tap. Then silence.
   for (const p of never) {
-    assert.deepEqual(sent.get(p), ['opening', 'follow', ...Array(GATE_TAPS).fill('again')], p)
-    assert.equal(count(p, 'link'), 0)
+    assert.deepEqual(
+      sent.get(p),
+      ['opening', 'follow', ...Array(GATE_TAPS - 1).fill('again'), 'link'],
+      p,
+    )
   }
-  assert.equal(await reasons(never, 'Stopped after 5 taps'), 30 * 2)
+  assert.equal(await reasons(never, 'Link already sent'), 30 * (7 - GATE_TAPS))
   // Capped and repeated taps need nothing from the owner: none waits in review.
   const [review] = await sql`select count(*)::int as n from mychats.events
     where kind='tap' and status='skipped' and outcome='open'`
@@ -195,16 +199,16 @@ test('follow gate: 300 commenters, one link per follower, none for the rest', as
   for (const p of optedOut) assert.equal(sent.get(p), undefined)
   // Their STOP message and their comment.
   assert.equal(await reasons(optedOut, 'Opted out'), 20)
-  // The cap, then a new comment starts over: a second opening and the link.
+  // The third tap, then a new comment starts over: a second opening and the link.
   for (const p of restart)
     assert.deepEqual(
       sent.get(p),
-      ['opening', 'follow', ...Array(GATE_TAPS).fill('again'), 'opening', 'link'],
+      ['opening', 'follow', ...Array(GATE_TAPS - 1).fill('again'), 'link', 'opening', 'link'],
       p,
     )
   // Nothing left half-done, and each link went out once.
-  const [{ open }] =
-    await sql`select count(*)::int as open from mychats.events where status in ('queued','sending','unknown','failed')`
+  const [{ open }] = await sql`select count(*)::int as open from mychats.events where kind<>'followup'
+      and status in ('queued','sending','unknown','failed')`
   assert.equal(open, 0)
   const typedRows =
     await sql`select count(*)::int as c from mychats.events where kind='dm' and step in ('gate','final','again','follow')`

@@ -143,7 +143,8 @@ test('follow-ups: settings, turned off mid-wait, refusals, retries past the wind
   const followUps = async (person) =>
     (
       await sql`select e.step,e.status,e.reason,e.outcome,e.review_note,extract(epoch from e.next_attempt-e.created)::int as wait from mychats.events e
-        join mychats.threads t on t.id=e.thread where t.person=${person} and e.kind='followup' order by e.created`
+        join mychats.threads t on t.id=e.thread where t.person=${person} and e.kind='followup'
+        and e.external not like 'recheck:%' order by e.created`
     ).map((r) => ({ ...r }))
   // Someone who taps the opening and is not following: a reminder waits.
   const stuck = async (person) => {

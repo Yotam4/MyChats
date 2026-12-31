@@ -1,7 +1,7 @@
 // Stats per automation, in people: one person counts once per step, however many times they
 // commented or tapped. A step counts the people who commented in the range (the cohort).
 import type { Range, Stats } from './engine.ts'
-import { GATE_TAPS, type DB } from './store.ts'
+import { type DB } from './store.ts'
 
 const since = (range: Range) =>
   range === 'all' ? null : new Date(Date.now() - Number(range) * 86400000).toISOString()
@@ -16,7 +16,8 @@ const TAP_REASONS = [
   'Already checking',
   'Automation turned off',
   'Button no longer in this automation',
-  'Stopped after ' + GATE_TAPS + ' taps',
+  // From before the third tap got the link.
+  'Stopped after 5 taps',
 ]
 
 // The automation's events in the range (by when they happened), each marked as its trigger

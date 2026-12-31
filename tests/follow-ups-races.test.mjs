@@ -96,7 +96,7 @@ test('follow-ups: races with taps, restarted waits, nudge paths', async (t) => {
         from mychats.events e join mychats.threads t on t.id=e.thread where t.person=${person} and ${where}
         order by e.created`
     ).map((r) => ({ ...r }))
-  const followUps = (person) => rows(person, sql`e.kind='followup'`)
+  const followUps = (person) => rows(person, sql`e.kind='followup' and e.external not like 'recheck:%'`)
   const comment = async (person) => {
     await ingest([ev(person, 'comment')])
     await run()
@@ -123,14 +123,17 @@ test('follow-ups: races with taps, restarted waits, nudge paths', async (t) => {
   assert.ok(f[0].wait > 3500, 'waits a full hour again after "Not yet": ' + f[0].wait)
   results.push({ case: '"not yet" restarts the wait', result: f[0].wait + ' s' })
 
-  // 2. After 5 taps the steps stop: the reminder is skipped too.
+  // 2. The third tap gets the link, follow or not: the reminder is no longer needed.
   await stuck('902')
-  await sql`update mychats.flows f set stage='quiet' from mychats.threads t where t.id=f.thread and t.person='902'`
+  for (let i = 0; i < 3; i++) {
+    await tap('902', 'mc:followed:' + saved.id)
+    await run()
+  }
   await due()
   await run()
   f = await followUps('902')
-  assert.deepEqual([f[0].status, f[0].reason], ['skipped', 'Steps stopped'])
-  results.push({ case: 'stopped after 5 taps', result: f[0].reason })
+  assert.deepEqual([f[0].status, f[0].reason], ['skipped', 'Already got the link'])
+  results.push({ case: 'link on the third tap', result: f[0].reason })
 
   // 3. A tap is being checked: the reminder waits for it, and never doubles "follow us".
   await stuck('903')

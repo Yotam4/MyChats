@@ -166,10 +166,11 @@ test('preview: each follow-up path, as the server would send it', () => {
   const quiet = { ...on, remind: { ...on.remind, on: false }, nudge: { ...on.nudge, on: false } }
   assert.equal(say(quiet, [tap(false)]).pending, null)
   assert.equal(say(quiet, [tap(true)]).pending, null)
-  // After 5 "not yet" taps we stop answering, and no reminder waits.
-  const stopped = say(on, [tap(false), ...Array(6).fill(tap(false))])
-  assert.equal(stopped.pending, null)
-  assert.match(stopped.lines.at(-1)!, /stopped after 5 taps/)
+  // The third "I followed" gets the link even when the follow doesn't show, and no reminder waits.
+  assert.equal(say(quiet, Array(3).fill(tap(false))).lines.at(-1), 'card:' + on.again)
+  const third = say(quiet, Array(4).fill(tap(false)))
+  assert.equal(third.pending, null)
+  assert.match(third.lines.at(-2)!, /they get the link anyway/)
 })
 
 test('editor choices: saved with ids, refused when unclear, replayed like the server', () => {

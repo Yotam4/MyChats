@@ -133,8 +133,8 @@ export type Inbound = {
   media: string
   body: string
   time: number
-  // A comment written as a reply under another comment.
-  nested?: boolean
+  // Set when the comment is a reply under another comment: that comment's id.
+  parent?: string
 }
 export const day = 86400000
 // Emoji tokens: flag pairs, keycaps (1️⃣) and pictographs. Everything else is words.
@@ -451,7 +451,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
     time: number,
     media = '',
     tap?: string,
-    nested = false,
+    parent = '',
   ) {
     if (
       !account ||
@@ -475,7 +475,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
       media,
       kind: tap !== undefined ? 'tap' : media ? 'comment' : 'dm',
       ...(tap !== undefined ? { payload: tap.slice(0, 1000) } : {}),
-      ...(nested ? { nested } : {}),
+      ...(parent ? { parent } : {}),
     })
   }
   for (const p of many(data)) {
@@ -548,7 +548,7 @@ export function parseEvents(channel: Channel, data: Payload): Inbound[] {
             ms(c.timestamp ?? e.time),
             media,
             undefined,
-            !!c.parent_id,
+            id(c.parent_id),
           )
         }
       }

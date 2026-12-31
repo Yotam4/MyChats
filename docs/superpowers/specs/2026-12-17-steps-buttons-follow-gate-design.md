@@ -11,7 +11,7 @@ Later parts: 2b is follow-up, 2c is stats and templates, 3 is the editor redesig
 - An optional **follow gate**: the person taps "I followed". We check, and either send the link or ask again.
   - The gate is strict. They must tap; every tap checks again.
   - When they still don't follow, they get the follow message again in a second wording.
-  - After **5 taps per person per automation** we stop answering. A new comment starts over.
+  - Changed 2026-12-31: the **3rd tap** on "I followed" gets the link even if the follow doesn't show, and after each "not yet" the follow is checked again by itself for 6 hours. (Before: 5 taps, then silence.)
 - The **final message** has text and up to 3 link buttons.
 - Mimic ManyChat's Quick Automation, keep our own decisions, and improve where it is weak:
   - the gate re-checks after a short wait, which fixes ManyChat's loop where people who already followed get asked again;
@@ -69,7 +69,7 @@ One row per (thread, rule). Columns:
 
 - **A reply that opens the flow** resets the row: stage `opened`, taps 0. That is a comment (or DM) matched to an automation that has an opening message.
 - **Taps change the stage.** The count lives here, not in the button, so an old button can't reset the cap.
-- **The cap:** the 6th tap on "I followed" gets no reply. Its event is `skipped` with the reason "Stopped after 5 taps", and the stage becomes `quiet`.
+- **The cap (until 2026-12-31, see § 1):** the 6th tap on "I followed" gets no reply. Its event is `skipped` with the reason "Stopped after 5 taps", and the stage becomes `quiet`.
 - **After the link is sent** (stage `done`), more taps are `skipped` with "Link already sent".
 - A row cascades when its thread or rule is deleted. Retention follows threads (31 days).
 
